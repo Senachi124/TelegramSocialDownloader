@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Instagram downloads now read explicit PQ, HLG and SDR transfer characteristics in VP9 and AV1 renditions. The HDR preference applies within the requested resolution, including silent Reels. Completion notices distinguish a confirmed SDR file from one with missing color metadata. The worker checks the downloaded video stream before reporting its range.
+
 ## 1.2.3.dev1 — 2026-11-27
 
 - Update yt-dlp from 2026.10.21 to 2026.11.23 for YouTube and TikTok downloads.

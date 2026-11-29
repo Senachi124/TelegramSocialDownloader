@@ -5,6 +5,7 @@ credential isolation; FFmpeg only merges streams, never tone-maps or encodes.
 """
 import copy
 from pathlib import Path
+import re
 import shutil
 import time
 from urllib.parse import urlsplit
@@ -13,19 +14,58 @@ from .. import download_size,media_preferences
 from .limits import extend_cooldown
 
 
+# Explicit transfer characteristics in ISO/IEC 23091-2 (CICP). An absent
+# transfer is unknown, even when the codec profile supports ten-bit video.
+_TRANSFERS = {'01': 'SDR', '06': 'SDR', '13': 'SDR', '16': 'HDR10', '18': 'HLG'}
+_VP9 = re.compile(r'vp09(?:\.[0-9]{2}){5}\.([0-9]{2})(?:\.[0-9]{2}){2}', re.I)
+_AV1 = re.compile(r'av01\.[0-2]\.[0-9]{2}[MH]\.(?:08|10|12)\.[01]\.[01]{2}[0-3]'
+                  r'\.[0-9]{2}\.([0-9]{2})\.[0-9]{2}\.[01]', re.I)
+
+
+def codec_range(codec):
+    for name in str(codec or '').split(','):
+        name = name.strip()
+        match = _VP9.fullmatch(name) or _AV1.fullmatch(name)
+        if match:
+            return _TRANSFERS.get(match[1])
+        if re.fullmatch(r'(?:dvhe|dvh1)\.[0-9]{2}\.[0-9]{2}', name, re.I):
+            return 'DV'
+    return None
+
+
 def dynamic_range(item):
-    value=str(item.get('dynamic_range') or '').upper()
-    if value in ('HDR','HDR10','HDR10+','HLG','DV'):return value
-    if item.get('is_hdr') is True:return 'HDR'
-    return 'SDR' if value=='SDR' or item.get('is_hdr') is False else None
+    value = str(item.get('dynamic_range') or '').upper()
+    if value in ('SDR', 'HDR', 'HDR10', 'HDR10+', 'HLG', 'DV'):
+        return value
+    if type(item.get('is_hdr')) is bool:
+        return 'HDR' if item['is_hdr'] else 'SDR'
+    return codec_range(item.get('video_codec') or item.get('vcodec') or item.get('codecs'))
 
 
-def rank(item,preferences):
-    hdr=bool(dynamic_range(item) not in (None,'SDR'))
-    prefer=(preferences or {}).get('prefer_hdr',True)
-    width=int(item.get('width') or 0);height=int(item.get('height') or 0)
-    return (hdr if prefer else not hdr,min(width,height),width*height,
-            float(item.get('fps') or 0),float(item.get('bitrate') or item.get('bandwidth') or 0))
+def record_selected_range(result, preferences, value):
+    hdr = value not in (None, 'SDR')
+    result['hdr_selected'] = bool(result.get('hdr_selected') or hdr)
+    result['hdr_available'] = bool(result.get('hdr_available') or hdr)
+    if preferences.get('prefer_hdr', True):
+        label = {'HLG': 'HDR（HLG）', 'HDR10': 'HDR（PQ）', 'DV': 'HDR（Dolby Vision）'}.get(value, value)
+        notice = (f'此次下載的影片標示為 {label}。' if label
+                  else '無法確認此次下載影片的 HDR 或 SDR 色彩標記。')
+        media_preferences.record_notice(result, notice)
+
+
+def rank(item, preferences):
+    value = dynamic_range(item)
+    prefer = (preferences or {}).get('prefer_hdr', True)
+    # An unknown direct rendition remains an SDR fallback ahead of confirmed HDR.
+    if prefer:
+        range_order = int(value not in (None, 'SDR'))
+    else:
+        range_order = 2 if value == 'SDR' else int(value is None)
+    width = int(item.get('width') or 0)
+    height = int(item.get('height') or 0)
+    return (range_order, media_preferences.native_mp4_variant(item), min(width, height),
+            width * height, float(item.get('fps') or 0),
+            float(item.get('bitrate') or item.get('bandwidth') or 0))
 
 
 def prepare_post(post,preferences):
@@ -48,37 +88,52 @@ def prepare_post(post,preferences):
             if not eligible:
                 nearest=min(int(v.get('height') or 0) for v in videos)
                 eligible=[v for v in videos if int(v.get('height') or 0)==nearest]
-            item['video_versions']=sorted(eligible or videos,key=lambda v:(media_preferences.native_mp4_variant(v),rank(v,preferences)))
+            item['video_versions']=sorted(eligible or videos,key=lambda v:rank(v,preferences))
     return post
 
 
 def annotate_manifest_formats(root,formats):
     """CICP transfer 16=PQ, 18=HLG. Inherit adaptation-set declarations."""
-    ranges={};sizes={}
-    def transfer(node,inherited=None):
-        value=inherited
+    def transfer(node):
         for child in node:
-            if child.tag.rsplit('}',1)[-1] not in ('EssentialProperty','SupplementalProperty'):continue
-            scheme=child.get('schemeIdUri','')
-            if scheme=='urn:mpeg:mpegB:cicp:TransferCharacteristics':
-                value={'16':'HDR10','18':'HLG','1':'SDR','6':'SDR','13':'SDR'}.get(child.get('value'),value)
-        return value
+            if child.tag.rsplit('}', 1)[-1] in ('EssentialProperty', 'SupplementalProperty'):
+                if child.get('schemeIdUri') == 'urn:mpeg:mpegB:cicp:TransferCharacteristics':
+                    return _TRANSFERS.get(child.get('value', '').strip().zfill(2))
+        return None
+
+    by_id = {}
     for adaptation in root.iter():
-        if adaptation.tag.rsplit('}',1)[-1]!='AdaptationSet':continue
-        inherited=transfer(adaptation)
+        if adaptation.tag.rsplit('}', 1)[-1] != 'AdaptationSet':
+            continue
+        inherited = transfer(adaptation) or codec_range(adaptation.get('codecs'))
         for representation in adaptation:
-            if representation.tag.rsplit('}',1)[-1]!='Representation':continue
-            value=transfer(representation,inherited)
-            if value:ranges[representation.get('id','')]=value
-            size=representation.get('FBContentLength','')
-            if size.isdecimal():sizes[representation.get('id','')]=int(size)
+            ident = representation.get('id')
+            if not ident or representation.tag.rsplit('}', 1)[-1] != 'Representation':
+                continue
+            value = (transfer(representation) or codec_range(representation.get('codecs'))
+                     or inherited)
+            by_id['dash-' + ident] = (value, representation.get('FBContentLength', ''))
+
     for fmt in formats:
-        key=str(fmt.get('format_id',''))
-        matches=[value for ident,value in ranges.items() if ident and key in (ident,'dash-'+ident)]
-        if matches:fmt['dynamic_range']=matches[0]
-        size_matches=[value for ident,value in sizes.items() if ident and key in (ident,'dash-'+ident)]
-        if size_matches:fmt['filesize']=size_matches[0]
+        key = str(fmt.get('format_id', ''))
+        value, size = by_id.get(key, by_id.get('dash-' + key, (None, '')))
+        if fmt.get('vcodec') != 'none':
+            # yt-dlp infers HDR from a profile and later defaults unknown to SDR.
+            # Preserve our own evidence through format selection for the receipt.
+            fmt['_instagram_range'] = fmt['dynamic_range'] = value
+        if size.isdecimal():
+            fmt['filesize'] = int(size)
     return formats
+
+
+def cdn_url(url):
+    try:
+        parsed = urlsplit(url)
+        return (parsed.scheme == 'https' and not parsed.username and not parsed.password
+                and parsed.port in (None, 443)
+                and (parsed.hostname or '').endswith(('.cdninstagram.com', '.fbcdn.net')))
+    except (TypeError, ValueError):
+        return False
 
 
 def install(result,preferences=None):
@@ -111,15 +166,25 @@ def install(result,preferences=None):
         files=value.get('_files',[])
         has_images=any(not f.get('video_url') and not f.get('audio_url') for f in files)
         image_positions=[f['num'] for f in files if not f.get('video_url') and not f.get('audio_url')]
-        for file in files:
-            file['_preference_has_images']=has_images
-            file['_preference_image_indices']=image_positions
-        for item in prepared.get('items') or prepared.get('carousel_media') or [prepared]:
-            versions=item.get('video_versions') or []
+        items = prepared.get('items') or prepared.get('carousel_media') or [prepared]
+        direct = {}
+        for item in items:
+            versions = item.get('video_versions') or []
             if versions:
-                result['hdr_available']=bool(result.get('hdr_available') or any(dynamic_range(v) not in (None,'SDR') for v in versions))
-                if not item.get('video_dash_manifest'):
-                    result['hdr_selected']=bool(result.get('hdr_selected') or dynamic_range(versions[-1]) not in (None,'SDR'))
+                variant = versions[-1]
+                if item.get('has_audio') is False:
+                    variant = {**variant, 'acodec': 'none'}
+                direct[str(item.get('pk'))] = variant
+                if any(dynamic_range(v) not in (None, 'SDR') for v in versions):
+                    result['hdr_available'] = True
+        for file in files:
+            file['_preference_has_images'] = has_images
+            file['_preference_image_indices'] = image_positions
+            variant = direct.get(str(file.get('media_id')))
+            if variant and file.get('video_url') == variant.get('url'):
+                file['_instagram_range'] = dynamic_range(variant)
+                if file.get('_ytdl_manifest_data'):
+                    file['_instagram_direct_variant'] = variant
         return value
     def extract(downloader,ydl,url,data):
         if data.get('_ytdl_manifest')!='dash':return old_extract(downloader,ydl,url,data)
@@ -130,15 +195,26 @@ def install(result,preferences=None):
         generic=ydl.get_info_extractor('Generic')
         formats,subtitles=generic._parse_mpd_formats_and_subtitles(root,mpd_id='dash')
         annotate_manifest_formats(root,formats)
-        result['hdr_available']=bool(result.get('hdr_available') or any(f.get('dynamic_range') not in (None,'SDR') for f in formats))
+        direct = data.get('_instagram_direct_variant')
+        if direct and direct.get('url') == data.get('video_url'):
+            direct_range = dynamic_range(direct)
+            # Some Reels expose separate video tracks but keep audio only in the
+            # progressive MP4. Include that file before falling back to silent DASH.
+            dash_has_audio = any(f.get('acodec') not in (None, 'none') for f in formats)
+            if cdn_url(direct['url']) and (direct_range or not dash_has_audio):
+                formats.append(dict(format_id='progressive', url=direct['url'], protocol='https', ext='mp4',
+                                    width=direct.get('width'), height=direct.get('height'),
+                                    vcodec=direct.get('video_codec') or direct.get('vcodec'),
+                                    acodec=direct.get('acodec') or direct.get('audio_codec'),
+                                    dynamic_range=direct_range, _instagram_range=direct_range))
+        if any(f.get('_instagram_range') not in (None, 'SDR') for f in formats):
+            result['hdr_available'] = True
         info=ydl.process_ie_result({'id':str(data.get('media_id') or 'instagram'),
             'title':'Instagram','extractor':'','formats':formats,'subtitles':subtitles},download=False)
         chosen=info.get('requested_formats') or [info]
         if (cap:=media_preferences.quality(preferences)) and int(info.get('height') or 0)>cap:
             media_preferences.record_notice(result,'來源沒有偏好的畫質，已改為下載最接近的可用畫質。')
-        result['hdr_selected']=bool(result.get('hdr_selected') or any(f.get('dynamic_range') not in (None,'SDR') for f in chosen))
-        if preferences.get('prefer_hdr',True) and not any(f.get('dynamic_range') not in (None,'SDR') for f in chosen):
-            media_preferences.record_notice(result,'所選下載版本沒有可識別的 HDR 標記。')
+        data['_instagram_range'] = next((f.get('_instagram_range') for f in chosen if f.get('vcodec') != 'none'), None)
         return info
     def download(downloader,ydl,pathfmt,info):
         active.clear()
@@ -150,8 +226,7 @@ def install(result,preferences=None):
         return result_value
     def urlopen(ydl,request):
         url=request if isinstance(request,str) else getattr(request,'url',None) or request.get_full_url()
-        parsed=urlsplit(url)
-        if parsed.scheme!='https' or parsed.username or parsed.password or parsed.port not in (None,443) or not (parsed.hostname or '').endswith(('.cdninstagram.com','.fbcdn.net')):
+        if not cdn_url(url):
             raise ValueError('Instagram DASH media host invalid')
         result['requests']+=1
         try:response=old_open(ydl,request)
@@ -181,7 +256,7 @@ def install(result,preferences=None):
         config.set(('extractor','instagram'),'videos',True)
         config.set(('downloader','ytdl'),'forward-cookies',False)
         config.set(('downloader','ytdl'),'raw-options',dict(
-            format=media_preferences.selector(preferences,prefer_mp4=True),format_sort=media_preferences.sort(preferences),
+            format=media_preferences.selector(preferences,prefer_mp4=True,instagram=True),format_sort=media_preferences.sort(preferences),
             format_sort_force=True,progress_hooks=[progress],cachedir=False,cookiefile=None,usenetrc=False,
             skip_unavailable_fragments=False))
     InstagramExtractor._parse_post=parse

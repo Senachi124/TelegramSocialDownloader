@@ -10,6 +10,16 @@ import stat
 import subprocess
 
 
+def _probe(path, demuxer, entries, *, limits=()):
+    command = [
+        'ffprobe', '-v', 'quiet', '-protocol_whitelist', 'file', '-f', demuxer,
+        *limits, '-select_streams', 'V:0', '-show_entries', entries, '-of', 'json',
+        str(Path(path).resolve()),
+    ]
+    output = subprocess.run(command, capture_output=True, text=True, timeout=10, check=True)
+    return json.loads(output.stdout)
+
+
 def attributes(path):
     """Return Bot API video attributes, or {} to send an unprobed file as a document.
 
@@ -18,18 +28,39 @@ def attributes(path):
     """
     demuxer = VIDEO_DEMUXERS.get(Path(path).suffix.lower(), 'mov')
     try:
-        result = subprocess.run([
-            'ffprobe', '-v', 'error', '-protocol_whitelist', 'file', '-f', demuxer,
-            '-select_streams', 'V:0', '-show_entries',
+        data = _probe(path, demuxer,
             'stream=width,height,sample_aspect_ratio,duration:stream_tags=rotate:'
-            'stream_side_data=rotation:format=duration', '-of', 'json',
-            str(Path(path).resolve()),
-        ], capture_output=True, text=True, timeout=10, check=True)
-        data = json.loads(result.stdout)
+            'stream_side_data=rotation:format=duration')
         stream = data['streams'][0]
         return _display_attributes(stream, data.get('format', {}).get('duration'))
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, IndexError, ZeroDivisionError):
         return {}
+
+
+def file_dynamic_range(path):
+    """Read explicit transfer or Dolby Vision metadata from a completed local video."""
+    path = Path(path)
+    demuxer = VIDEO_DEMUXERS.get(path.suffix.lower())
+    if not demuxer or is_playback_derivative(path):
+        return None
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            return None
+        data = _probe(path, demuxer,
+            'stream=color_transfer:stream_side_data=side_data_type,dv_profile,rpu_present_flag,bl_present_flag',
+            limits=('-probesize', '1048576', '-analyzeduration', '1000000', '-max_streams', '64'))
+        stream = data['streams'][0]
+        for side in stream.get('side_data_list', []):
+            if (side.get('side_data_type') == 'DOVI configuration record'
+                    and side.get('rpu_present_flag') == 1 and side.get('bl_present_flag') == 1
+                    and side.get('dv_profile') in (4, 5, 7, 8, 9, 10)):
+                return 'DV'
+        return {
+            'smpte2084': 'HDR10', 'arib-std-b67': 'HLG', 'bt709': 'SDR',
+            'smpte170m': 'SDR', 'iec61966-2-1': 'SDR',
+        }.get(stream.get('color_transfer'))
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, TypeError):
+        return None
 
 
 def _display_attributes(stream, format_duration):

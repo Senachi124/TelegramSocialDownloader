@@ -65,9 +65,13 @@ def native_mp4_variant(variant):
             and (acodec == 'none' or bool(re.fullmatch(_AAC_CODEC, str(acodec), re.I))))
 
 
-def selector(preferences, *, merge=True, direct=False, prefer_mp4=False):
+def selector(preferences, *, merge=True, direct=False, prefer_mp4=False, instagram=False):
     cap = quality(preferences)
     ceilings = [f'[height<={cap}]', ''] if cap else ['']
+    if instagram:
+        # Keep the height cap first, then the requested range, then native MP4.
+        signal = '[_instagram_range!=SDR]' if (preferences or {}).get('prefer_hdr', True) else '[_instagram_range=SDR]'
+        ceilings = [band + marker for band in ceilings for marker in (signal, '')]
     alternatives = []
     compatible_video = f"[ext=mp4][vcodec~='(?i)^{_VIDEO_CODEC}$']"
     compatible_audio = f"[acodec~='(?i)^{_AAC_CODEC}$']"
@@ -86,6 +90,9 @@ def selector(preferences, *, merge=True, direct=False, prefer_mp4=False):
             if merge and not direct:
                 alternatives.append('bestvideo*' + ceiling + '+bestaudio')
             alternatives.append(best)
+    if instagram:
+        # A silent Reel can have a DASH manifest with video representations only.
+        alternatives.extend('bestvideo' + band for band in ceilings)
     return '/'.join(alternatives)
 
 

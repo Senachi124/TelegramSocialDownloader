@@ -92,15 +92,21 @@ def main():
             elif any(x in message for x in ('not available','not found','could not be found')):result['failure']='unavailable'
     handler=Errors();logging.getLogger().addHandler(handler)
     original_download=job.DownloadJob.download
+    completed_transfer = None
     def download(self,url):
+        nonlocal completed_transfer
         try:
             if c.reserve_media(platform,str(Path(self.pathfmt.realpath).resolve())):result['media_attempts']+=1
         except c.RateLimited as error:
             result.update(retry_at=error.until,wait_reason='quota');raise StopDownload()
-        return original_download(self,url)
+        success = original_download(self,url)
+        if platform == 'instagram' and success and self.pathfmt.temppath:
+            completed_transfer = (Path(self.pathfmt.realpath), url)
+        return success
     job.DownloadJob.download=download
     ordered=[];handle_url=job.DownloadJob.handle_url
     def handle(self,url,data):
+        nonlocal completed_transfer
         position=int(data.get('num') or 1)
         total=data.get('count')
         if platform=='tiktok':
@@ -117,11 +123,22 @@ def main():
             if data.get('_ytdl_manifest'):
                 # A failed manifest must not silently bypass the selected HDR variant.
                 data.pop('_fallback',None)
+                data.pop('_instagram_range', None)
             elif (cap:=media_preferences.quality(preferences)) and int(data.get('height') or 0)>cap:
                 media_preferences.record_notice(result,'來源沒有偏好的畫質，已改為下載最接近的可用畫質。')
+        completed_transfer = None
         value=handle_url(self,url,data)
         path=Path(self.pathfmt.realpath)
-        if path.is_file() and not path.is_symlink() and path not in ordered:ordered.append(path)
+        if path.is_file() and not path.is_symlink() and path not in ordered:
+            ordered.append(path)
+            if (platform == 'instagram' and is_video and not data.get('audio_url')
+                    and path.suffix.lower() in video.VIDEO_DEMUXERS
+                    and not video.is_playback_derivative(path)):
+                from .instagram.quality import record_selected_range
+                recorded = video.file_dynamic_range(path)
+                if recorded is None and completed_transfer == (path, url):
+                    recorded = data.get('_instagram_range')
+                record_selected_range(result, preferences, recorded)
         return value
     job.DownloadJob.handle_url=handle
     restore_adapter=lambda:None

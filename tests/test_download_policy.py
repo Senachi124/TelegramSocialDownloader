@@ -34,10 +34,11 @@ class PreferenceTests(unittest.TestCase):
             result={};restore=instagram_quality.install(result,preferences)
             try:
                 with YoutubeDL({'quiet':True,**config.get(('downloader','ytdl'),'raw-options')}) as ydl:
-                    info=YoutubeDLDownloader._extract_manifest(Mock(),ydl,'https://www.instagram.com/p/fixture/1.mp4',
-                        {'media_id':'1','_ytdl_manifest':'dash','_ytdl_manifest_data':manifest})
+                    data = {'media_id':'1','_ytdl_manifest':'dash','_ytdl_manifest_data':manifest}
+                    info=YoutubeDLDownloader._extract_manifest(Mock(),ydl,'https://www.instagram.com/p/fixture/1.mp4',data)
                     self.assertEqual(info['format_id'],wanted)
-                    self.assertEqual(result['hdr_selected'],wanted.startswith('dash-hdr'))
+                    self.assertEqual(data['_instagram_range'] == 'HDR10', wanted.startswith('dash-hdr'))
+                    self.assertNotIn('hdr_selected', result)
                     self.assertEqual(list(ydl.cookiejar),[])
             finally:restore()
 
@@ -158,14 +159,15 @@ class PreferenceTests(unittest.TestCase):
         try:
             with YoutubeDL({'quiet':True,**config.get(('downloader','ytdl'),'raw-options')}) as ydl:
                 for _ in range(2):
-                    info=YoutubeDLDownloader._extract_manifest(Mock(),ydl,'https://www.instagram.com/p/fixture/1.mp4',
-                        {'media_id':'1','_ytdl_manifest':'dash','_ytdl_manifest_data':MANIFEST.replace('value="16"','value="1"')})
+                    data = {'media_id':'1','_ytdl_manifest':'dash','_ytdl_manifest_data':MANIFEST.replace('value="16"','value="1"')}
+                    info=YoutubeDLDownloader._extract_manifest(Mock(),ydl,'https://www.instagram.com/p/fixture/1.mp4',data)
                     self.assertEqual(info['height'],1080)
+                    instagram_quality.record_selected_range(result, prefs, data['_instagram_range'])
             notices=result['preference_notice'].splitlines()
             self.assertEqual(len(notices),3)
             self.assertIn(index_notice,notices)
             self.assertTrue(any('最接近' in note for note in notices))
-            self.assertTrue(any('HDR' in note for note in notices))
+            self.assertTrue(any('SDR' in note for note in notices))
         finally:restore()
 
 

@@ -21,6 +21,29 @@ class ErrorLogTests(unittest.TestCase):
         self.enterContext(patch.object(core, 'DATA', root))
         core.initialize()
 
+    def test_download_uncertainty_records_one_sanitized_reason_per_transition(self):
+        from media_bot.processing import delivery
+        for index, (error, acknowledged, reason) in enumerate((
+            (requests.Timeout('PRIVATE'), False, 'send_timeout'),
+            (requests.ConnectionError('PRIVATE'), False, 'send_connection'),
+            (api.InvalidTelegramResponse(200), False, 'send_response'),
+            (api.AmbiguousAlbumError('PRIVATE'), False, 'send_album_error'),
+            (delivery.MissingReceipt('PRIVATE'), False, 'send_receipt'),
+            (api.TelegramError(502), False, 'send_server_error'),
+            (RuntimeError('PRIVATE'), True, 'send_checkpoint'),
+            (RuntimeError('PRIVATE'), False, 'download_receipt'),
+        )):
+            job = {'id': str(index)}
+            with core.db() as db:
+                db.execute("INSERT INTO jobs(id,platform,state) VALUES (?,'threads','sending')", (job['id'],))
+                db.execute("INSERT INTO files(job,path,state) VALUES (?,'fixture','uncertain')", (job['id'],))
+            delivery._mark_delivery_uncertain(job, error, acknowledged=acknowledged)
+            with core.db() as db:
+                row = db.execute('SELECT source,reason FROM admin_errors ORDER BY id DESC LIMIT 1').fetchone()
+                self.assertEqual(tuple(row), ('download_telegram', reason))
+                self.assertEqual(db.execute('SELECT count(*) FROM admin_errors').fetchone()[0], index + 1)
+                self.assertNotIn('PRIVATE', db.execute('SELECT message FROM jobs WHERE id=?', (job['id'],)).fetchone()[0])
+
     def test_instagram_wait_sources_are_deduplicated_without_owner_alerts(self):
         deadline = 1800000000
         for reason in ('local_media_quota', 'http_429', 'upstream_restriction', 'http_503',

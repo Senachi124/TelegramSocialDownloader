@@ -505,6 +505,18 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual([self.file_state(f) for f in (preview, original)], ['preview_failed', 'sent'])
         self.assertEqual(c.job_by_id(job['id'])['state'], 'partial')
 
+    def test_invalid_single_or_duplicate_album_receipts_remain_uncertain(self):
+        cases = [({'message_id': True}, ['photo.jpg']),
+                 ({'message_id': '123'}, ['photo.jpg']),
+                 ([{'message_id': 7}, {'message_id': 7}], ['one.jpg', 'two.jpg'])]
+        for index, (reply, names) in enumerate(cases):
+            with self.subTest(reply=reply):
+                job = self.job(key=f'invalid-receipt-{index}')
+                files = [self.file(job, name) for name in names]
+                self.telegram.side_effect = lambda method, *args: reply if method in ('sendPhoto', 'sendMediaGroup') else {'message_id': 101}
+                w.deliver(job)
+                self.assertEqual([self.file_state(f) for f in files], ['uncertain'] * len(files))
+
     def test_album_delivery_records_all_receipts(self):
         job = self.job(); files = [self.file(job, name=f'image{i}.jpg') for i in range(2)]
         self.telegram.side_effect = lambda method, *args: [{'message_id': 1}, {'message_id': 2}] if method == 'sendMediaGroup' else {'message_id': 101}
@@ -563,6 +575,68 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual([doc['type'] for doc in docs], ['document', 'document'])
         self.assertTrue(all(doc['disable_content_type_detection'] for doc in docs))
         self.assertEqual(self.file_state(failed_preview), 'preview_failed')
+
+    def test_threads_webps_are_sent_as_individual_original_documents(self):
+        job = self.job('https://www.threads.com/@example/post/ExamplePost')
+        images = [self.file(job, f'image{i}.webp') for i in range(8)]
+
+        def send(method, data, attachments=None):
+            if not attachments:
+                return {'message_id': 100}
+            self.assertEqual(method, 'sendDocument')
+            self.assertIs(data['disable_content_type_detection'], True)
+            name, stream, mime = attachments['document']
+            self.assertEqual(mime, 'application/octet-stream')
+            self.assertIsNone(w._local_file_payload(data, attachments, method))
+            self.assertEqual(stream.read(), b'synthetic fixture')
+            return {'message_id': 200 + int(name[5]), 'document': {'file_id': name}}
+
+        self.telegram.side_effect = send
+        with patch.dict(os.environ, MEDIA_BOT_API_BASE='http://127.0.0.1:8081', MEDIA_BOT_LOCAL_FILE_UPLOADS='1'):
+            w.deliver(job)
+        sends = [call.args[2]['document'][0] for call in self.telegram.call_args_list if call.args[0] == 'sendDocument']
+        self.assertEqual(sends, [image['name'] for image in images])
+        with c.db() as db:
+            receipts = db.execute('SELECT state,telegram_id FROM files WHERE job=? ORDER BY id', (job['id'],))
+            self.assertEqual([tuple(r) for r in receipts], [('sent', str(200 + i)) for i in range(8)])
+
+    def test_mixed_batch_separates_only_threads_webp_documents(self):
+        urls = ['https://x.com/example/status/123', 'https://www.threads.com/@example/post/ExamplePost',
+                'https://x.com/example/status/456']
+        key = c.enqueue_batch('mixed-webp', 123, urls, 10)
+        with c.db() as db:
+            db.execute("UPDATE batch_items SET state='done' WHERE job=?", (key,))
+            db.execute("UPDATE jobs SET platform='twitter' WHERE id=?", (key,))
+        job = c.job_by_id(key)
+        names_by_item = [
+            ('a.webp', 'b.jpg', 'c.webp', 'd.jpg'),
+            ('threads1.webp', 'threads2.webp'),
+            ('e.jpg', 'f.webp', 'g.jpg', 'h.webp'),
+        ]
+        for position, names in enumerate(names_by_item):
+            folder = self.root / 'media' / key / f'item-{position}'
+            folder.mkdir(parents=True)
+            for name in names:
+                path = folder / name
+                path.write_bytes(b'synthetic fixture')
+                w.add_files(job, [dict(path=str(path), name=path.name, size=path.stat().st_size)])
+        calls = self.record_media_calls()
+        w.deliver(job)
+        self.assertEqual(calls, [('sendMediaGroup', ['a.webp', 'c.webp']), ('sendMediaGroup', ['b.jpg', 'd.jpg']),
+                                 ('sendDocument', ['threads1.webp']), ('sendDocument', ['threads2.webp']),
+                                 ('sendMediaGroup', ['e.jpg', 'g.jpg']), ('sendMediaGroup', ['f.webp', 'h.webp'])])
+
+    def test_threads_uncertain_single_is_not_automatically_resent(self):
+        job = self.job('https://www.threads.com/@example/post/ExamplePost')
+        files = [self.file(job, f'{i}.webp') for i in range(3)]
+        def reject(method, members):
+            if members == ['1.webp']:
+                raise TimeoutError()
+        calls = self.record_media_calls(reject)
+        w.deliver(job)
+        w.deliver(c.job_by_id(job['id']))
+        self.assertEqual(calls, [('sendDocument', ['0.webp']), ('sendDocument', ['1.webp'])])
+        self.assertEqual([self.file_state(f) for f in files], ['sent', 'uncertain', 'pending'])
 
     def test_cloud_oversize_keeps_other_photos_in_album(self):
         job = self.job()

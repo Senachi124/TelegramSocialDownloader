@@ -85,7 +85,9 @@ def initialize():
     uncertain = "EXISTS(SELECT 1 FROM files WHERE job=NEW.id AND state='uncertain')"
     rejected = "NEW.message='Telegram 拒絕傳送，檔案保留待重試'"
     diagnostic_source = f"CASE WHEN {uncertain} OR {rejected} THEN 'download_telegram' ELSE {platform} END"
-    diagnostic_reason = (f"CASE WHEN {uncertain} THEN 'download_receipt' WHEN {rejected} THEN 'send_rejected' "
+    send_cases = ' '.join(f"WHEN '{message}' THEN '{code}'" for code, message in error_log.DOWNLOAD_SEND_MESSAGES.items())
+    uncertain_reason = f"CASE NEW.message {send_cases} ELSE 'download_receipt' END"
+    diagnostic_reason = (f"CASE WHEN {uncertain} THEN {uncertain_reason} WHEN {rejected} THEN 'send_rejected' "
                          + ' '.join(conditions) + ' ELSE NEW.state END')
     diagnostic = ("INSERT INTO admin_errors(observed,source,reason) "
                   f"VALUES (strftime('%s','now'),{diagnostic_source},{diagnostic_reason});")

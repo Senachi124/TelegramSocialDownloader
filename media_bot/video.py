@@ -10,10 +10,10 @@ import stat
 import subprocess
 
 
-def _probe(path, demuxer, entries, *, limits=()):
+def _probe(path, demuxer, entries, *, limits=(), stream_selector='V:0'):
     command = [
         'ffprobe', '-v', 'quiet', '-protocol_whitelist', 'file', '-f', demuxer,
-        *limits, '-select_streams', 'V:0', '-show_entries', entries, '-of', 'json',
+        *limits, '-select_streams', stream_selector, '-show_entries', entries, '-of', 'json',
         str(Path(path).resolve()),
     ]
     output = subprocess.run(command, capture_output=True, text=True, timeout=10, check=True)
@@ -37,6 +37,29 @@ def attributes(path):
         return {}
 
 
+_PROBE_LIMITS = ('-probesize', '1048576', '-analyzeduration', '1000000', '-max_streams', '64')
+
+
+def file_has_audio(path):
+    """Return True/False for an inspected local video, or None when probing failed."""
+    path = Path(path)
+    demuxer = VIDEO_DEMUXERS.get(path.suffix.lower())
+    if not demuxer or is_playback_derivative(path):
+        return None
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            return None
+        # ffprobe can successfully parse a streamless container or cover art.
+        # V:0 selects a playable video and excludes attached pictures.
+        picture = _probe(path, demuxer, 'stream=codec_type', limits=_PROBE_LIMITS)
+        if not picture['streams']:
+            return None
+        audio = _probe(path, demuxer, 'stream=codec_type', limits=_PROBE_LIMITS, stream_selector='a:0')
+        return bool(audio['streams'])
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return None
+
+
 def file_dynamic_range(path):
     """Read explicit transfer or Dolby Vision metadata from a completed local video."""
     path = Path(path)
@@ -48,7 +71,7 @@ def file_dynamic_range(path):
             return None
         data = _probe(path, demuxer,
             'stream=color_transfer:stream_side_data=side_data_type,dv_profile,rpu_present_flag,bl_present_flag',
-            limits=('-probesize', '1048576', '-analyzeduration', '1000000', '-max_streams', '64'))
+            limits=_PROBE_LIMITS)
         stream = data['streams'][0]
         for side in stream.get('side_data_list', []):
             if (side.get('side_data_type') == 'DOVI configuration record'

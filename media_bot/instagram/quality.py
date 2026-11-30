@@ -42,6 +42,23 @@ def dynamic_range(item):
     return codec_range(item.get('video_codec') or item.get('vcodec') or item.get('codecs'))
 
 
+def source_mute_notice(item):
+    """Classify the provider's per-video music policy without displaying upstream text."""
+    if item.get('has_audio') is not False:
+        return None
+    info = item.get('clips_metadata')
+    for key in ('music_info', 'music_consumption_info'):
+        if not isinstance(info, dict):
+            return None
+        info = info.get(key)
+    if not isinstance(info, dict) or info.get('should_mute_audio') is not True:
+        return None
+    reason = info.get('should_mute_audio_reason')
+    if reason == "This music can't be played due to recent licensing changes with the rights holder.":
+        return 'Instagram 因音樂授權異動而將這支影片靜音。'
+    return 'Instagram 已將這支影片的配樂靜音。'
+
+
 def record_selected_range(result, preferences, value):
     hdr = value not in (None, 'SDR')
     result['hdr_selected'] = bool(result.get('hdr_selected') or hdr)
@@ -174,15 +191,17 @@ def install(result,preferences=None):
                 variant = versions[-1]
                 if item.get('has_audio') is False:
                     variant = {**variant, 'acodec': 'none'}
-                direct[str(item.get('pk'))] = variant
+                direct[str(item.get('pk'))] = variant, source_mute_notice(item)
                 if any(dynamic_range(v) not in (None, 'SDR') for v in versions):
                     result['hdr_available'] = True
         for file in files:
             file['_preference_has_images'] = has_images
             file['_preference_image_indices'] = image_positions
-            variant = direct.get(str(file.get('media_id')))
+            variant, mute_notice = direct.get(str(file.get('media_id')), (None, None))
             if variant and file.get('video_url') == variant.get('url'):
                 file['_instagram_range'] = dynamic_range(variant)
+                if mute_notice:
+                    file['_instagram_mute_notice'] = mute_notice
                 if file.get('_ytdl_manifest_data'):
                     file['_instagram_direct_variant'] = variant
         return value

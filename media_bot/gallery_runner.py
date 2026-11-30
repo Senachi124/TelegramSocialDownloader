@@ -139,6 +139,8 @@ def main():
                 if recorded is None and completed_transfer == (path, url):
                     recorded = data.get('_instagram_range')
                 record_selected_range(result, preferences, recorded)
+                if data.get('_instagram_mute_notice') and video.file_has_audio(path) is False:
+                    media_preferences.record_notice(result, data['_instagram_mute_notice'])
         return value
     job.DownloadJob.handle_url=handle
     restore_adapter=lambda:None

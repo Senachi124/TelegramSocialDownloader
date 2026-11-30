@@ -47,6 +47,16 @@ FANCLUB = {
     'fanclub_format': 'The provider could not prepare the Fanclub content.',
     'translation': 'The provider could not translate the Fanclub content.',
 }
+# The job status trigger maps only these fixed messages to persistent diagnostics.
+DOWNLOAD_SEND_MESSAGES = {
+    'send_timeout': 'Telegram 傳送逾時，送達結果待確認。',
+    'send_connection': 'Telegram 傳送時連線中斷，送達結果待確認。',
+    'send_response': 'Telegram 回應格式異常，送達結果待確認。',
+    'send_album_error': 'Telegram 回報群組傳送錯誤，各檔案的送達結果待確認。',
+    'send_receipt': 'Telegram 回應缺少完整的訊息編號，送達結果待確認。',
+    'send_checkpoint': '已收到 Telegram 訊息編號，但儲存傳送紀錄失敗。',
+    'send_server_error': 'Telegram 服務回報錯誤，送達結果待確認。',
+}
 SEND = {
     'send_timeout': 'The Telegram send timed out before the Bot obtained a delivery receipt.',
     'send_connection': 'The Telegram send failed because a connection could not be established or maintained.',
@@ -55,6 +65,9 @@ SEND = {
     'send_failure': 'The Bot could not complete the Telegram send. No more specific cause was recorded.',
     'send_token': 'The Bot could not send because no Telegram bot token was configured.',
     'send_rejected': 'Telegram rejected the send request.',
+    'send_album_error': 'Telegram returned an album error without confirming the outcome of each attachment.',
+    'send_checkpoint': 'Telegram returned message IDs but the downloader could not save the receipts.',
+    'send_server_error': 'Telegram reported a server error before delivery could be confirmed.',
     'download_receipt': 'The downloader has a Telegram send without a saved delivery receipt.',
 }
 

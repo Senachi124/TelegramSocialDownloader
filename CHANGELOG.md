@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Instagram completion messages explain when Instagram muted the music and the downloaded video has no audio track. A licensing notice is shown when Instagram gives that specific reason.
+- Threads WebP originals are uploaded as individual documents. Each successful upload has its own receipt. An unconfirmed send stops further delivery for the job. The downloader error log distinguishes transport failures, ambiguous album replies, missing message IDs and failures to save a receipt.
+
 - Instagram downloads now read explicit PQ, HLG and SDR transfer characteristics in VP9 and AV1 renditions. The HDR preference applies within the requested resolution, including silent Reels. Completion notices distinguish a confirmed SDR file from one with missing color metadata. The worker checks the downloaded video stream before reporting its range.
 
 ## 1.2.3.dev1 — 2026-11-27

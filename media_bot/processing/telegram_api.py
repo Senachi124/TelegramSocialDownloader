@@ -20,6 +20,10 @@ class TelegramError(Exception):
         self.diagnostic = diagnostic
 
 
+class AmbiguousAlbumError(ValueError):
+    """Telegram did not confirm individual outcomes for the album."""
+
+
 class InvalidTelegramResponse(ValueError):
     def __init__(self, status):
         super().__init__('Unrecognized Telegram response')
@@ -147,7 +151,7 @@ def telegram(method, data, files=None):
                     or 'failed to send message #' in description
                     or 'group send failed' in description
                 ):
-                    raise ValueError('Album delivery could be partial')
+                    raise AmbiguousAlbumError('Album delivery could be partial')
                 if p.get('error_code') == 401:
                     _transport.token_until = 0
                 raise TelegramError(code, delay, http_status=status)

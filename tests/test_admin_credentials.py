@@ -81,6 +81,36 @@ class CredentialViewTests(unittest.TestCase):
         self.assertIn('name="youtube_cookie_file"', youtube)
         self.assertIn('name="instagram_cookie_file"', page)
 
+    def test_browser_switch_uses_current_account_verification_state(self):
+        item = dict(id='first', label='Private', enabled=True, revision=4, last_result='unknown', cookie_set=True,
+                    owned_profile='instagram-5', profile_generation='c' * 32, browser_state='ready')
+        key = ('instagram', item['id'])
+        check = dict(state='queued', revision=4, candidate_profile='instagram-5', retry_at=0)
+
+        def display(checks):
+            return views._account_record('instagram', '', item, False, checks=checks, gateway=True)
+
+        switch = 'Switch to browser · Instagram 5'
+        for other in ({('instagram', 'other'): check}, {key: dict(check, revision=3)},
+                      {key: dict(check, candidate_profile='')}, {key: dict(check, candidate_profile='instagram-6')}):
+            html = display(other)
+            self.assertIn(switch, html)
+            self.assertNotIn('Refresh switch status', html)
+        queued = display({key: check})
+        self.assertIn('Browser verification is queued', queued)
+        self.assertIn('Close noVNC', queued)
+        self.assertIn('Refresh switch status', queued)
+        self.assertIn('<dd>Imported cookies</dd>', queued)
+        self.assertNotIn(switch, queued)
+        failed = dict(check, state='login_required', retry_at=180)
+        with patch.object(views.time, 'time', return_value=120):
+            waiting = display({key: failed})
+            self.assertIn('Sign in to the provider', waiting)
+            self.assertIn('Try again after <time', waiting)
+            self.assertNotIn(switch, waiting)
+        with patch.object(views.time, 'time', return_value=200):
+            self.assertIn(switch, display({key: failed}))
+
     def test_key_actions_match_enabled_and_primary_state(self):
         keys = [{'id': 'one', 'label': 'Primary', 'primary': True, 'enabled': True},
                 {'id': 'two', 'label': 'Spare', 'primary': False, 'enabled': False}]

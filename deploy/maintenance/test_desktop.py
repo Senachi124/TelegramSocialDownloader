@@ -284,6 +284,19 @@ class ProxyTests(unittest.IsolatedAsyncioTestCase):
             self.assertIs(config(platform)['AllowFileSelectionDialogs'], False)
             self.assertEqual(config(platform)['DownloadRestrictions'], 3)
 
+    def test_instagram_cross_app_login_destinations(self):
+        policy = config('instagram')
+        self.assertEqual(policy['URLBlocklist'], ['*'])
+        for suffix in ('facebook.com', 'connect.facebook.net', 'auth.meta.com',
+                       'accounts.meta.com', 'accountscenter.meta.com'):
+            self.assertIn('https://' + suffix, policy['URLAllowlist'])
+            self.assertTrue(egress.allowed(suffix, 'instagram'))
+            self.assertFalse(egress.allowed(suffix, 'youtube'))
+        self.assertTrue(egress.allowed('accountscenter.facebook.com', 'instagram'))
+        for host in ('auth.meta.com.example.org', 'notfacebook.com', 'unrelated.meta.com'):
+            self.assertFalse(egress.allowed(host, 'instagram'))
+        self.assertTrue(all(rule.startswith('https://') for rule in policy['URLAllowlist']))
+
     async def test_scope_and_private_dns(self):
         self.assertTrue(egress.allowed('accounts.google.com', 'youtube'))
         self.assertTrue(egress.allowed('www.instagram.com', 'instagram'))

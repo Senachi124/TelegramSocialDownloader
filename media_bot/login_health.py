@@ -190,11 +190,11 @@ def run_next():
         except Exception as error:
             logging.getLogger(__name__).warning('Downloader sign-in check incomplete (%s)', type(error).__name__)
             state, retry = 'unverified', 0
-        now = time.time()
+        finished_at = 0 if state == 'queued' else time.time()
         core.retry_write(lambda db: db.execute("""UPDATE account_check_requests
                          SET state=?, finished_at=?, retry_at=MAX(retry_at,?)
                          WHERE platform=? AND account_id=? AND revision=? AND requested_at=? AND candidate_profile=? AND state='running'""",
-                         (state, now, retry, row['platform'], row['account_id'], row['revision'], row['requested_at'], row['candidate_profile'])))
+                         (state, finished_at, retry, row['platform'], row['account_id'], row['revision'], row['requested_at'], row['candidate_profile'])))
 
 
 def run_requests(stop):

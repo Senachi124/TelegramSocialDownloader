@@ -33,7 +33,9 @@ def probe(row, account):
     outcome = profile_client.check(platform, slot, generation)
     state = outcome['state']
     if state == 'busy':
-        return 'deferred', outcome['retry_at']
+        # A viewer and the verifier need exclusive use of the same profile.
+        # Keep the owner's switch request until the viewer closes or the queue TTL expires.
+        return ('queued' if candidate else 'deferred'), outcome['retry_at']
     if state == 'rate_limited':
         return 'deferred', core.platform_cooldown(platform)[0]
     if state == 'verified' and not outcome.get('subject'):

@@ -248,27 +248,56 @@ _ACCOUNT_RESULTS = {
 }
 
 
-def _browser_controls(platform, item, entry, gateway):
+_SWITCH_RESULT = {
+    'queued': 'Browser verification is queued. Close noVNC when you finish signing in. The request waits up to 10 minutes for this browser.',
+    'running': 'Checking the browser sign-in.',
+    'deferred': 'Verification was deferred. Close any open noVNC viewer for this account and retry when checks are available.',
+    'login_required': 'Sign in to the provider in this account’s browser, then close noVNC and try again.',
+    'challenge': 'Complete the provider’s verification in this account’s browser, then close noVNC and try again.',
+    'identity_unavailable': 'The provider did not identify the signed-in account. Check the active account in noVNC.',
+    'identity_mismatch': 'The signed-in account differs from the one linked to this browser. Check the active account in noVNC.',
+    'forbidden': 'The provider refused the browser sign-in check.',
+    'unverified': 'The downloader could not verify the browser sign-in.',
+    'cancelled': 'The browser verification request was cancelled.',
+}
+
+
+def _browser_controls(platform, item, entry, gateway, check):
     slot = item.get('owned_profile', '')
     generation = item.get('profile_generation', '')
     if not browser_profiles.valid_slot(platform, slot):
         return '<p class="muted">A dedicated browser is currently unavailable for this account.</p>'
+    refresh = escape(c.BASE + accounts_path(platform, account_id=item['id']), quote=True)
     if item.get('browser_state') == 'waiting':
-        url = escape(c.BASE + accounts_path(platform, account_id=item['id']), quote=True)
-        return f'<p class="muted">Preparing this account’s browser. <a href="{url}">Refresh status</a></p>'
+        return f'<p class="muted">Preparing this account’s browser. <a href="{refresh}">Refresh status</a></p>'
     if (item.get('browser_state') != 'ready' or not isinstance(generation, str)
             or not re.fullmatch('[0-9a-f]{32}', generation)):
         return '<p class="muted">This browser is currently unavailable.</p>'
+    browser_name = f'{accounts.LABELS[platform]} {slot.partition("-")[2] or "1"}'
+    candidate = check.get('candidate_profile') == slot and check.get('revision') == item['revision']
+    state = check.get('state') if candidate else ''
+    pending = state in ('queued', 'running')
+    retry_at = (check.get('retry_at') or 0) if candidate else 0
+    cooling = retry_at > time.time()
+    can_switch = not item.get('browser_profile') and (item['enabled'] or item.get('pending_profile'))
+    controls = ''
+    if can_switch and not (pending or cooling):
+        controls += form('maintenance/use-profile', entry, button(f'Switch to browser · {browser_name}'))
     if gateway:
         url = f'{c.BASE}maintenance/desktop/{slot}/{generation}/'
-        body = f'<a class="browser-link" href="{url}" target="_blank" rel="noopener">Open account browser ↗</a>'
+        controls += f'<a class="browser-link" href="{url}" target="_blank" rel="noopener">Open {browser_name} in noVNC ↗</a>'
     else:
-        body = '<p class="muted">The browser gateway is offline.</p>'
-    if not item.get('browser_profile') and (item['enabled'] or item.get('pending_profile')):
-        body += form('maintenance/use-profile', entry, button('Verify and use dedicated browser'))
+        controls += '<p class="muted">The browser gateway is offline.</p>'
+    if can_switch:
+        message = _SWITCH_RESULT.get(state, 'Finish signing in to this account in noVNC, then close the viewer.')
+        if cooling and not pending:
+            message += ' Try again after ' + account_maintenance.date(retry_at) + '.'
+        if pending or cooling:
+            message += f' <a href="{refresh}">Refresh switch status</a>'
+        controls += f'<p class="method-feedback">{message}</p>'
         if item.get('cookie_set'):
-            body += '<p class="muted">Downloads continue using saved cookies until browser verification succeeds.</p>'
-    return body
+            controls += '<p class="muted">Successful verification replaces the imported cookies with this browser for downloads.</p>'
+    return controls
 
 
 def _account_record(platform, prefix, item, primary, maintenance=None, *, checks=None, gateway=False, session_fields=''):
@@ -300,13 +329,17 @@ def _account_record(platform, prefix, item, primary, maintenance=None, *, checks
     status = account_maintenance.STATUS_TEXT[maintenance['status']] if maintenance else ''
     detail = ' · '.join(dict.fromkeys(filter(None, (status, result))))
     facts.append(f'<div><dt>Latest status</dt><dd>{escape(detail)}</dd></div>')
+    if has_browser:
+        body += '<div class="account-signin" role="group" aria-label="Download sign-in method">'
     body += '<dl class="account-facts">' + ''.join(facts) + '</dl>'
     if has_browser:
-        body += '<div class="account-browser-tools">' + _browser_controls(platform, item, entry, gateway) + '</div>'
+        check = (checks or {}).get((platform, item['id']), {})
+        body += '<div class="account-browser-tools">' + _browser_controls(platform, item, entry, gateway, check) + '</div>'
+        switching = item.get('browser_profile') or item.get('pending_profile')
+        title = 'Switch to imported cookies' if switching else 'Update imported cookies'
+        body += (f'<details class="cookie-method"><summary>{title}</summary>'
+                 + _account_edit(platform, entry, item) + '</details></div>')
     body += '<div class="account-details">'
-    if has_browser:
-        title = 'Use imported cookies' if item.get('browser_profile') or item.get('pending_profile') else 'Update imported cookies'
-        body += f'<details><summary>{title}</summary>' + _account_edit(platform, entry, item) + '</details>'
     if maintenance:
         body += ('<details><summary>Sign-in checks and dates</summary><div class="account-checks">'
                  + maintenance_console.account_checks(maintenance, session_fields, checks or {}, True)

@@ -6,6 +6,8 @@ The installer provisions four isolated browser slots per platform by default. Th
 
 The viewer supports interactive sign-in and normal website operations. Chromium’s file picker and file downloads are disabled. A separately installed account operation service can use the selected profile with the application’s stock client. This requires a matching application release supporting profile-bound requests. Existing HTTPS cookie-import and credential-broker jobs retain their own account records.
 
+Instagram desktops allow HTTPS to Facebook Login, the Facebook Login SDK and the Meta account and Accounts Center hosts listed in `deploy/maintenance/platforms.py`. The Chromium navigation policy and the HTTPS proxy use the same list. When updating an installation, apply both layers and reopen the viewer after the host update so Chromium reads its new policy. [Meta account and connected apps](https://www.meta.com/account/)
+
 ## Install on Linux
 
 Use a Linux host with systemd, functioning unprivileged Chromium sandbox support, an active web Unix socket, and a TLS reverse proxy. The installer targets Debian or Ubuntu hosts with `debootstrap`, `debian-archive-keyring`, `ca-certificates` and `python3-aiohttp`. Keep a few GiB free for each browser image. Build a fresh image on a root-owned local filesystem. Existing instances can continue to use their previous image during the build. The script checks the Debian archive signatures and installs security updates from `trixie-security`.

@@ -267,8 +267,35 @@ class NativeProfile(unittest.TestCase):
             result = native.capture('youtube', YT_URL, 'post', {'_profile_subject': native._subject('youtube', CHANNEL_ID)}, self.root)
         self.assertEqual(result['failure'], '')
         self.assertEqual(result['media_attempts'], 1)
+        self.assertEqual(result['profile_diagnostic'], {'stage': 'complete', 'reason': 'complete'})
         self.budget.assert_called_once_with('media', 1)
         self.assertEqual(Path(result['files'][0]['path']).read_bytes(), original)
+
+    def test_stock_error_stage_distinguishes_format_restrictions_and_human_verification(self):
+        self.youtube_transport(settings(CHANNEL_ID))
+        for message, hint, failure, reason in (
+                ("Sign in to confirm you're not a bot", '', 'challenge', 'human_verification'),
+                ('Requested format is not available', 'Only images are available', 'unsupported_media', 'provider_format_restricted'),
+                ('Requested format is not available', '', 'unsupported_media', 'no_direct_formats')):
+            with self.subTest(reason=reason):
+                def extract(client, *args, **kwargs):
+                    client.params['logger'].warning(hint)
+                    client.params['logger'].error(message + ' https://private.invalid/marker')
+                with patch.object(YoutubeDL, 'extract_info', extract):
+                    result = native.capture('youtube', YT_URL, 'post', {'_profile_subject': native._subject('youtube', CHANNEL_ID)}, self.root)
+                self.assertEqual(result['profile_diagnostic'], {'stage': 'provider_extraction', 'reason': reason})
+                self.assertEqual((result['failure'], result['media_attempts']), (failure, 0))
+                self.assertNotIn('private.invalid', json.dumps(result))
+
+    def test_storystreams_without_media_are_reported_before_quota(self):
+        self.youtube_transport(settings(CHANNEL_ID))
+        def extract(client, *args, **kwargs):
+            client.process_video_result({'id': 'aaaaaaaaaaa', 'formats': [
+                {'url': 'https://unknown.invalid/storyboard', 'ext': 'jpg', 'vcodec':'none', 'acodec':'none'}]})
+        with patch.object(YoutubeDL, 'extract_info', extract):
+            outcome = native.capture('youtube', YT_URL, 'post', {'_profile_subject': native._subject('youtube', CHANNEL_ID)}, self.root)
+        self.assertEqual(outcome['profile_diagnostic'], {'stage': 'format_selection', 'reason': 'no_direct_formats'})
+        self.budget.assert_not_called()
 
     def test_target_and_scratch_reject_unbounded_inputs(self):
         for invalid in ('https://evil.example/p/abc/', 'https://www.instagram.com/accounts/login/',

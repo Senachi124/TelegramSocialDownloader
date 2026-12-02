@@ -340,6 +340,25 @@ def _outcome(result, root, *, platform, public, deadline):
         return 'failed', f'Instagram redirected the request (HTTP {status}).'
     if type(status) is int and 400 <= status <= 599:
         return 'failed', f'Instagram returned HTTP {status}.'
+    profile = result.get('profile_diagnostic') or {}
+    if result.get('code') and profile.get('stage') in ('provider_extraction', 'format_selection', 'media_transfer', 'file_validation'):
+        explanations = {
+            'human_verification': 'the provider requested human verification for the video.',
+            'upstream_login': 'the provider requested another sign-in for this video.',
+            'upstream_forbidden': 'the provider refused access to the video.',
+            'provider_unavailable': 'the provider reported that the video is unavailable.',
+            'provider_format_restricted': 'the provider restricted the available media formats.',
+            'no_direct_formats': 'the provider did not offer a supported media format.',
+            'destination_denied': 'the video requested a destination outside this browser profile’s network policy.',
+            'transport_error': 'the media connection failed.',
+            'provider_client_error': 'the downloader could not read the video information.',
+            'missing_output': 'the downloader produced no finished media file.',
+        }
+        explanation = explanations.get(profile.get('reason'))
+        if explanation:
+            return 'failed', 'The browser account was verified, but ' + explanation
+        if result.get('failure') == 'unknown':
+            return 'failed', 'The browser account was verified. The downloader could not finish retrieving this video.'
     if result.get('oversize'):
         return 'failed', FAILURES['too_large']
     if result.get('auth_required'):

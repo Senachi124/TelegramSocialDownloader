@@ -33,9 +33,10 @@ CHECK_STATES = {'verified', 'login_required', 'challenge', 'rate_limited', 'forb
 class _Stop(BaseException):
     """Escape the clients' broad retry and fallback handlers."""
 
-    def __init__(self, state, retry_at=0):
+    def __init__(self, state, retry_at=0, reason=''):
         self.state = state
         self.retry_at = retry_at
+        self.reason = reason
 
 
 class _NoChannelId(_Stop):
@@ -116,7 +117,7 @@ def _endpoint(url, platform):
     parsed = urlsplit(url)
     host = parsed.hostname or ''
     if parsed.scheme != 'https' or parsed.username is not None or parsed.password is not None or parsed.port not in (443, None):
-        raise _Stop('unknown')
+        raise _Stop('unknown', reason='destination_denied')
     if host in {'accounts.google.com', 'consent.youtube.com', 'consent.google.com'}:
         raise _Stop('challenge' if 'challenge' in parsed.path or host.startswith('consent.') else 'login_required')
     if host in {'www.google.com', 'google.com'} and parsed.path.startswith('/sorry/'):
@@ -132,7 +133,7 @@ def _endpoint(url, platform):
     domains = ('googlevideo.com',) if platform == 'youtube' else ('cdninstagram.com', 'fbcdn.net')
     if any(host == domain or host.endswith('.' + domain) for domain in domains):
         return 'media'
-    raise _Stop('unknown')
+    raise _Stop('unknown', reason='destination_denied')
 
 
 def _http(code, headers):
@@ -525,25 +526,39 @@ def _owner_page(client, url):
 
 def _youtube(result, target, preferences, root):
     from yt_dlp import YoutubeDL
-    from yt_dlp.networking.exceptions import HTTPError
-    from yt_dlp.utils import determine_protocol
+    from yt_dlp.networking.exceptions import HTTPError, RequestError
+    from yt_dlp.utils import DownloadError, determine_protocol
     from .yt_runner import _final_video
 
     video_id = target.rsplit('=', 1)[1] if target else None
     transferred = {}
+    diagnostic = result['profile_diagnostic']
+    format_restricted = False
 
     class Logger:
         def debug(self, message):
             pass
 
         def warning(self, message):
+            nonlocal format_restricted
             value = message.lower()
-            if any(marker in value for marker in ('not a bot', 'not a robot', 'captcha', 'verify you are human')):
-                raise _Stop('challenge')
+            if any(marker in value for marker in ('not a bot', 'not a robot', 'captcha', 'verify you are human',
+                                                  "confirm you're human", 'confirm you’re human', 'confirm your age',
+                                                  'verify your age')):
+                raise _Stop('challenge', reason='human_verification')
             if any(marker in value for marker in ('login required', 'sign in to', 'log in to')):
                 raise _Stop('login_required')
+            if any(marker in value for marker in ('po token', 'signature solving failed', 'n challenge solving failed',
+                                                  'no supported javascript runtime', 'only images are available')):
+                format_restricted = True
 
-        error = warning
+        def error(self, message):
+            self.warning(message)
+            value = message.lower()
+            if 'requested format is not available' in value or 'no video formats' in value:
+                raise _Stop('unsupported_media', reason='provider_format_restricted' if format_restricted else 'no_direct_formats')
+            if 'private video' in value or 'video unavailable' in value or 'has been removed' in value:
+                raise _Stop('unavailable', reason='provider_unavailable')
 
     class Client(YoutubeDL):
         def urlopen(self, request):
@@ -558,6 +573,8 @@ def _youtube(result, target, preferences, root):
                 finally:
                     exc.response.close()
                 raise
+            except RequestError:
+                raise _Stop('network_error', reason='transport_error') from None
             try:
                 _endpoint(response.url, 'youtube')
                 _http(response.status, response.headers)
@@ -567,21 +584,37 @@ def _youtube(result, target, preferences, root):
                 raise
 
         def process_video_result(self, info, download=True):
+            diagnostic['stage'] = 'format_selection'
             if info.get('id') != video_id or info.get('is_live') or info.get('live_status') in {'is_live', 'is_upcoming', 'post_live'}:
-                raise _Stop('unavailable')
-            info['formats'] = [f for f in info.get('formats', ())
-                               if f.get('url') and determine_protocol(f) == 'https'
-                               and not f.get('fragments') and not f.get('has_drm')
-                               and _endpoint(f['url'], 'youtube') == 'media']
+                raise _Stop('unavailable', reason='provider_unavailable')
+            eligible = []
+            for fmt in info.get('formats') or ():
+                if not fmt.get('url') or determine_protocol(fmt) != 'https' or fmt.get('fragments') or fmt.get('has_drm'):
+                    continue
+                # Thumbnail/storyboard formats are not video or audio. A provider may
+                # return these on a different origin alongside a perfectly usable stream.
+                if fmt.get('vcodec') == fmt.get('acodec') == 'none':
+                    continue
+                try:
+                    if _endpoint(fmt['url'], 'youtube') == 'media':
+                        eligible.append(fmt)
+                except _Stop as exc:
+                    if exc.reason != 'destination_denied':
+                        raise
+            if not eligible:
+                raise _Stop('unsupported_media', reason='provider_format_restricted' if format_restricted else 'no_direct_formats')
+            info['formats'] = eligible
             return super().process_video_result(info, download)
 
         def process_info(self, info):
+            diagnostic['stage'] = 'quota'
             if result['media_attempts'] or info.get('id') != video_id:
-                raise _Stop('unknown')
+                raise _Stop('extractor_error', reason='unexpected_client_result')
             streams = info.get('requested_formats') or [info]
             _space(root, sum(f.get('filesize') or 0 for f in streams))
             _reserve('media', 1)
             result['media_attempts'] = 1
+            diagnostic['stage'] = 'media_transfer'
             return super().process_info(info)
 
     def progress(event):
@@ -608,17 +641,26 @@ def _youtube(result, target, preferences, root):
         _bind_subject(result, subject, preferences.get('_profile_subject'))
         if root is not None:
             from yt_dlp.extractor.youtube import YoutubeIE
+            diagnostic['stage'] = 'provider_extraction'
             client.add_info_extractor(YoutubeIE())
-            info = client.extract_info(target, ie_key='Youtube', download=True)
+            try:
+                info = client.extract_info(target, ie_key='Youtube', download=True)
+            except DownloadError:
+                if format_restricted and diagnostic['stage'] in {'provider_extraction', 'format_selection'}:
+                    raise _Stop('unsupported_media', reason='provider_format_restricted') from None
+                raise _Stop('extractor_error', reason='provider_client_error') from None
+            diagnostic['stage'] = 'file_validation'
             path = _final_video(root, info or {}, video_id, allow_legacy_name=False)
             if path is None:
-                raise _Stop('unknown')
+                raise _Stop('extractor_error', reason='missing_output')
             _register(result, root, path)
 
 
 def _run(platform, target=None, mode=None, preferences=None, root=None):
     result = {'code': 1, 'engine': 'profile', 'failure': 'unknown', 'auth_required': False, 'subject': '',
-              'retry_at': 0, 'wait_reason': '', 'files': [], 'requests': 0, 'media_attempts': 0}
+              'retry_at': 0, 'wait_reason': '', 'files': [], 'requests': 0, 'media_attempts': 0,
+              'profile_diagnostic': {'stage': 'admission', 'reason': 'unclassified'}}
+    diagnostic = result['profile_diagnostic']
     previous = logging.root.manager.disable
     logging.disable(logging.CRITICAL)
     try:
@@ -631,7 +673,8 @@ def _run(platform, target=None, mode=None, preferences=None, root=None):
             if not re.fullmatch(r'[0-9a-f]{64}', preferences.get('_profile_subject') or ''):
                 raise _Stop('account_mismatch')
         if not PROFILE.is_dir() or PROFILE.resolve() != PROFILE:
-            raise _Stop('unknown')
+            raise _Stop('unknown', reason='profile_unavailable')
+        diagnostic['stage'] = 'account_verification'
         if platform == 'youtube':
             _youtube(result, target, preferences or {}, root)
         else:
@@ -639,17 +682,28 @@ def _run(platform, target=None, mode=None, preferences=None, root=None):
         if not result['subject'] or (root is not None and not result['files']):
             raise _Stop('unknown')
         result.update(code=0, failure='')
+        diagnostic.update(stage='complete', reason='complete')
     except _Stop as exc:
         result['failure'] = 'unsupported_media' if exc.state in {'unsupported_target', 'too_many_items'} else exc.state
         result['retry_at'] = exc.retry_at
+        diagnostic['reason'] = exc.reason or {
+            'challenge': 'human_verification', 'login_required': 'upstream_login', 'rate_limited': 'upstream_limit',
+            'forbidden': 'upstream_forbidden', 'unavailable': 'provider_unavailable', 'storage_error': 'storage_error',
+            'account_mismatch': 'account_mismatch', 'identity_unavailable': 'identity_unavailable',
+            'quota': 'quota_refused', 'unsupported_target': 'unsupported_target',
+        }.get(exc.state, 'unclassified')
     except download_size.DownloadTooLarge:
         download_size.mark(result)
+        diagnostic['reason'] = 'size_limit'
     except OSError as exc:
-        if exc.errno == errno.ENOSPC:
+        if exc.errno in {errno.ENOSPC, errno.EACCES, errno.EROFS}:
             result['failure'] = 'storage_error'
+            diagnostic['reason'] = 'storage_error'
+        else:
+            diagnostic['reason'] = 'os_error'
     except Exception:
         # Upstream messages can contain URLs, provider metadata or session details.
-        pass
+        diagnostic['reason'] = 'unexpected_client_result'
     finally:
         logging.disable(previous)
     if result['code']:
@@ -661,6 +715,8 @@ def _run(platform, target=None, mode=None, preferences=None, root=None):
         result['wait_reason'] = 'quota'
     state = result['failure'] if result['code'] else 'verified'
     result['state'] = state if state in CHECK_STATES else 'unknown'
+    if platform != 'youtube' or target is None:
+        result.pop('profile_diagnostic')
     return result
 
 

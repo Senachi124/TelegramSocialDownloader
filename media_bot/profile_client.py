@@ -132,7 +132,8 @@ def operate(platform, slot, operation, *, root=None, subject=None):
                 failure = 'extractor_error'
             return dict(code=int(bool(failure)), retry_at=until, auth_required=failure in ('login_required', 'account_mismatch'),
                         failure=failure, wait_reason='platform' if until else '', files=files,
-                        cookie_used=state == 'verified', oversize=failure == 'too_large')
+                        cookie_used=state == 'verified', oversize=failure == 'too_large',
+                        **wire.capture_diagnostic(result.get('profile_diagnostic')))
 
 
 def check(platform, slot):

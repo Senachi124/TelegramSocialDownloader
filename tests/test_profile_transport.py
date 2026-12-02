@@ -50,6 +50,17 @@ class ProfileTransportTests(unittest.TestCase):
         with self.assertRaises(OSError):
             service.output(self.root, result, True)
 
+    def test_capture_diagnostics_only_forward_finite_metadata(self):
+        expected = {'stage': 'provider_extraction', 'reason': 'human_verification'}
+        result = {'code': 1, 'failure': 'challenge', 'profile_diagnostic': dict(expected, url='private-marker')}
+        header, streams = service.output(self.root, result, True)
+        self.assertEqual(header['profile_diagnostic'], expected)
+        self.assertFalse(streams)
+        self.assertNotIn('private-marker', str(header))
+        for invalid in ({'stage': [], 'reason': 'complete'}, {'stage':'private-marker', 'reason':'complete'},
+                        {'stage':'complete', 'reason':'private-marker'}):
+            self.assertEqual(wire.capture_diagnostic(invalid), {})
+
     def test_truncated_or_conflicting_transfer_does_not_replace_job_media(self):
         files = [dict(name='a.jpg',size=2),dict(name='b.jpg',size=2)]
         with self.assertRaises(ValueError):
@@ -108,6 +119,15 @@ class ProfileTransportTests(unittest.TestCase):
             client._reserve('instagram', self.root, {'budget':'media', 'position':3})
         self.assertEqual(reserve.call_count, 2)
         sleep.assert_called_once_with(10)
+
+    def test_media_denial_is_distinct_from_rejected_profile(self):
+        from media_bot import pool_checks
+        state, detail = pool_checks._outcome(dict(code=1, failure='unknown', files=[],
+            profile_diagnostic={'stage':'provider_extraction', 'reason':'human_verification'}),
+            self.root, platform='youtube', public=False, deadline=0)
+        self.assertEqual(state, 'failed')
+        self.assertIn('browser account was verified', detail)
+        self.assertIn('human verification for the video', detail)
 
     def test_identity_switch_discards_media(self):
         result = self.run_capture('a' * 64)

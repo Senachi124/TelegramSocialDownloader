@@ -14,6 +14,23 @@ EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.gif', '.mp4', '.webm', '.mkv',
 MAX_FILES = 100
 MAX_TOTAL = 3 * 1024**3
 LINE_LIMIT = 32 * 1024
+STAGES = {'admission', 'account_verification', 'provider_extraction', 'format_selection',
+          'quota', 'media_transfer', 'file_validation', 'service', 'complete'}
+REASONS = {'unclassified', 'complete', 'unsupported_target', 'profile_unavailable', 'identity_unavailable',
+           'account_mismatch', 'human_verification', 'upstream_login', 'upstream_limit', 'upstream_forbidden',
+           'provider_unavailable', 'destination_denied', 'transport_error', 'provider_format_restricted',
+           'no_direct_formats', 'provider_client_error', 'unexpected_client_result', 'missing_output', 'size_limit',
+           'storage_error', 'os_error', 'quota_refused', 'child_exit', 'invalid_outcome'}
+
+
+def capture_diagnostic(data):
+    """Project private diagnostics onto allowed finite values at each IPC boundary."""
+    if not isinstance(data, dict):
+        return {}
+    stage, reason = data.get('stage'), data.get('reason')
+    if isinstance(stage, str) and isinstance(reason, str) and stage in STAGES and reason in REASONS:
+        return {'profile_diagnostic': {'stage': stage, 'reason': reason}}
+    return {}
 
 
 def slot_platform(slot):

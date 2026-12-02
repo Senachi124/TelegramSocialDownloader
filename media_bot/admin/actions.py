@@ -115,7 +115,12 @@ def manage(route, form):
             raise FormError('Supply negative numeric Telegram group IDs.')
         c.setting('translation_groups',list(dict.fromkeys(map(int,values))))
     elif route=='account':
-        result = c.rpc(c.SECRET_SOCKET,'/accounts',{k:form.get(k,'') for k in ('platform','action','id','label','cookie','policy')})
+        if form.get('action') not in ('save', 'enable', 'disable', 'delete', 'primary', 'policy'):
+            raise FormError('Unknown account operation.')
+        payload = {k: form.get(k, '') for k in ('platform', 'action', 'id', 'label', 'cookie', 'policy', 'use_cookies')}
+        if 'revision' in form:
+            payload['revision'] = int(form['revision'])
+        result = c.rpc(c.SECRET_SOCKET, '/accounts', payload)
         if form.get('action') in ('save','enable','primary'):
             resume_accounts(form['platform'],result.get('id',''))
     elif route.startswith('pool-check/'):

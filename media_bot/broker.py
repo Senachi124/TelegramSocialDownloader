@@ -4,7 +4,9 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import socketserver
+import struct
 import time
 import tempfile
 from . import api_keys, config, local_socket
@@ -154,6 +156,11 @@ def save_local_api(request):
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self,*args):pass
     def setup(self):super().setup();self.connection.settimeout(10)
+    def profile_worker(self):
+        # The deployed worker uses the broker socket's primary group. The web
+        # server can connect through a supplementary group but cannot commit a bind.
+        peer = self.connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i'))
+        return struct.unpack('3i', peer)[2] == int(os.environ.get('MEDIA_BOT_SECRET_SOCKET_GID', os.getegid()))
     def reply(self,data,status=200):
         raw=json.dumps(data).encode();self.send_response(status);self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
     def do_GET(self):
@@ -195,6 +202,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             n=int(self.headers.get('Content-Length','0'))
             if not 0<n<=300000:raise ValueError('資料太大')
             p=json.loads(self.rfile.read(n))
+            if self.path == '/accounts' and p.get('action') == 'bind-profile' and not self.profile_worker():
+                return self.reply({'error': 'Worker required'}, 403)
             if self.path=='/local-api':return self.reply(save_local_api(p))
             old=load()
             if self.path == '/recover-login':
@@ -221,10 +230,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.reply({'status': status})
             if self.path=='/translation/keys':
                 result=api_keys.edit(old,p);save(old);return self.reply(result)
+            if self.path == '/accounts' and p.get('action') == 'bind-profile':
+                result = accounts.edit(old, p, parse_cookies)
+                if result.get('changed'):
+                    save(old)
+                return self.reply(result)
             if self.path!='/settings':
                 operation={'/accounts':lambda:accounts.edit(old,p,parse_cookies),
                            '/select':lambda:accounts.select(old,p),'/report':lambda:accounts.report(old,p)}
-                result=operation[self.path]();save(old);return self.reply(result)
+                result=operation[self.path]()
+                if self.path == '/select' and result.get('browser_profile') and not self.profile_worker():
+                    return self.reply({'error': 'Worker required'}, 403)
+                save(old);return self.reply(result)
             token=p.get('token','').strip()
             if token:
                 if not re.fullmatch(r'\d{5,15}:[A-Za-z0-9_-]{25,100}',token):raise ValueError('Bot token 格式無效')

@@ -12,6 +12,7 @@ HKT = ZoneInfo('Asia/Hong_Kong')
 STATUS_TEXT = {
     'disabled': 'Disabled',
     'login_required': 'Sign-in required',
+    'pending_profile': 'Awaiting browser profile verification',
     'review_due': 'Review due',
     'unverified': 'Awaiting sign-in verification',
     'verified': 'Sign-in verified',
@@ -35,7 +36,9 @@ def list_accounts(pools=None):
             baseline = verified or updated
             review_dates = [date for date in (expiry, baseline + REVIEW_INTERVAL if baseline else None) if date]
             due = min(review_dates) if item['enabled'] and review_dates else None
-            if not item['enabled']:
+            if item.get('pending_profile'):
+                status = 'pending_profile'
+            elif not item['enabled']:
                 status = 'disabled'
             elif item.get('last_result') == 'auth_required' or failed > (verified or 0) or (expiry and expiry <= now):
                 status = 'login_required'
@@ -46,6 +49,7 @@ def list_accounts(pools=None):
             else:
                 status = 'unverified'
             records.append(dict(platform=platform, id=item['id'], label=item['label'], enabled=item['enabled'],
+                                revision=item['revision'], browser_profile=item.get('browser_profile', ''),
                                 updated_at=updated, verified_at=verified, expires_at=expiry, review_at=due, status=status))
     return records
 
@@ -64,7 +68,7 @@ def _date(stamp):
 def dates(row):
     return ('<dl><dt>Last credential update</dt><dd>' + _date(row['updated_at'])
             + '</dd><dt>Last verified sign-in for these credentials</dt><dd>' + _date(row['verified_at'])
-            + '</dd><dt>Last stored sign-in cookie expires</dt><dd>' + _date(row['expires_at'])
+            + '</dd><dt>Last stored sign-in cookie expires</dt><dd>' + ('Managed by the browser' if row.get('browser_profile') else _date(row['expires_at']))
             + '</dd><dt>Next review</dt><dd>' + (_date(row['review_at']) if row['enabled'] else 'Disabled')
             + '</dd></dl>')
 

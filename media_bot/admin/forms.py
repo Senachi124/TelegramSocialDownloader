@@ -28,7 +28,7 @@ def parse_form(content_type, raw, *, allow_upload=False, unique_fields=False):
 
     fields = {}
     upload = None
-    allowed_fields = {'csrf', 'platform', 'action', 'id', 'label', 'cookie', 'policy'}
+    allowed_fields = {'csrf', 'platform', 'action', 'id', 'label', 'cookie', 'policy', 'revision', 'use_cookies'}
     try:
         headers = f'Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n'.encode('ascii')
         message = BytesParser(policy=default).parsebytes(headers + raw)

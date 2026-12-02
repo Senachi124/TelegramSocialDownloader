@@ -183,6 +183,8 @@ def users(hidden, offset):
 
 def _credential_actions(item, primary, noun):
     label = item['label']
+    if item.get('pending_profile'):
+        return button('Delete', 'delete', kind='danger', aria_label=f'Delete {noun} {label}')
     if item['enabled']:
         controls = ''
         if not primary:
@@ -213,7 +215,10 @@ def _account_edit(platform, entry, item=None):
         hint = 'Paste a Cookie header, browser cookie JSON or Netscape cookies.txt export.'
     else:
         hint = 'Paste a Cookie header or Netscape cookies.txt export.'
-    if item:
+    if item and (item.get('browser_profile') or item.get('pending_profile')):
+        hint += ' To use a cookie import for downloads, confirm the change below.'
+        controls += '<label><input type="checkbox" name="use_cookies" value="1"> Switch this account to imported cookies</label>'
+    elif item:
         hint += ' Leave blank to keep the saved cookies.'
     required = ' required' if item is None and platform != 'youtube' else ''
     hint_id = f'cookie-format-{platform}-{item["id"] if item else "new"}'
@@ -235,12 +240,17 @@ _ACCOUNT_RESULTS = {
 
 
 def _account_record(platform, prefix, item, primary, maintenance=None):
-    entry = prefix + hidden_field('id', item['id'])
+    entry = prefix + hidden_field('id', item['id']) + hidden_field('revision', item['revision'])
     label = escape(item['label'])
     result = _ACCOUNT_RESULTS.get(item['last_result'], 'Unknown')
     if platform == 'instagram' and item['last_result'] in ('http_429', 'upstream_restriction'):
         result = instagram_limit_message(item['last_result'], 'en')
     result_text = f'{result} · Cookie revision {item["revision"]}'
+    if item.get('browser_profile'):
+        result = 'Sign in again in the bound browser profile' if item['last_result'] == 'auth_required' else result
+        result_text = f'{result} · Browser profile {item["browser_profile"]} · Revision {item["revision"]}'
+    elif item.get('pending_profile'):
+        result_text = 'Awaiting browser profile verification'
     return ('<div class="record"><div class="record-info">'
             + f'<strong>{label}</strong> ' + _credential_state(item['enabled'], primary)
             + f'<p class="muted">{escape(result_text)}</p>'

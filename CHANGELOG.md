@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Owners can verify and link a separate server browser to each downloader account. Profile-backed jobs and sign-in checks use the selected browser profile on the server.
+- Let owners verify and bind an isolated browser profile to an Instagram or YouTube downloader account. Existing cookie-based accounts can switch explicitly after verification.
 
 - Add an owner-only mode for account maintenance. Owners can open the server browser, check downloader credentials and retry eligible jobs using their usual web login.
 

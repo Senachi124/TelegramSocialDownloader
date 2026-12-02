@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Display the login result once when both account health and the latest check confirm the same status.
 - Manage each Instagram and YouTube account's login source, dedicated browser and sign-in checks on the Accounts page. Removing an account retires its browser and clears its private profile before reuse.
 - Share Instagram's scheduled sign-in cooldown with the downloader and honor the upstream retry time across accounts.
 

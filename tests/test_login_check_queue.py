@@ -121,3 +121,17 @@ class CheckQueueTests(unittest.TestCase):
             checks.run_next()
         after = checks.check_requests()[key]
         self.assertEqual((after['state'], after['revision']), ('queued', 2))
+
+    def test_spacing_is_shared_across_accounts_on_each_platform(self):
+        keys = [('youtube', 'a'), ('youtube', 'b'), ('instagram', 'c')]
+        for key in keys:
+            self.add(*key)
+            checks.request_check(*key)
+        with patch.object(checks, '_probe', return_value=('verified', 0)) as probe:
+            for _ in keys:
+                checks.run_next()
+            self.assertEqual(probe.call_count, 2)
+            self.assertEqual(checks.check_requests()[('youtube', 'b')]['state'], 'queued')
+            self.clock.return_value += checks.PLATFORM_INTERVAL
+            checks.run_next()
+            self.assertEqual(probe.call_count, 3)

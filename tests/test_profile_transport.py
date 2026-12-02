@@ -120,6 +120,15 @@ class ProfileTransportTests(unittest.TestCase):
         self.assertEqual(reserve.call_count, 2)
         sleep.assert_called_once_with(10)
 
+    def test_media_denial_is_distinct_from_rejected_profile(self):
+        from media_bot import pool_checks
+        state, detail = pool_checks._outcome(dict(code=1, failure='unknown', files=[],
+            profile_diagnostic={'stage':'provider_extraction', 'reason':'human_verification'}),
+            self.root, platform='youtube', public=False, deadline=0)
+        self.assertEqual(state, 'failed')
+        self.assertIn('browser account was verified', detail)
+        self.assertIn('human verification for the video', detail)
+
     def test_identity_switch_discards_media(self):
         result = self.run_capture('a' * 64)
         self.assertTrue(result['auth_required'])

@@ -1,0 +1,561 @@
+"""One operation in an isolated UID with a single service-owned browser profile."""
+from contextlib import contextmanager
+from email.utils import parsedate_to_datetime
+import errno
+import hashlib
+import hmac
+from html.parser import HTMLParser
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import shutil
+import time
+from urllib.parse import parse_qs, urljoin, urlsplit
+
+from . import download_size, media_preferences
+
+
+PROFILE = Path('/profile/chromium/Default')
+YT_SETTINGS = 'https://www.youtube.com/account_advanced?hl=en'
+MAX_METADATA = 8 * 1024 * 1024
+MAX_ITEMS = 100
+MAX_REQUESTS = 350
+CHANNEL = re.compile(r'UC[A-Za-z0-9_-]{22}')
+EXTENSIONS = {'mp4', 'm4v', 'webm', 'mkv', 'jpg', 'jpeg', 'png', 'gif', 'webp'}
+CHECK_STATES = {'verified', 'login_required', 'challenge', 'rate_limited', 'unknown'}
+
+
+class _Stop(BaseException):
+    """Escape the clients' broad retry and fallback handlers."""
+
+    def __init__(self, state, retry_at=0):
+        self.state = state
+        self.retry_at = retry_at
+
+
+def _subject(platform, identifier):
+    return hashlib.sha256(f'{platform}:{identifier}'.encode('ascii')).hexdigest()
+
+
+def _scratch(root):
+    path = Path(root)
+    direct = path.parent == Path('/tmp') and re.fullmatch(r'capture-[\w-]+', path.name)
+    nested = (path.name == 'media' and path.parent.parent == Path('/tmp')
+              and re.fullmatch(r'profile-job-[\w-]+', path.parent.name))
+    if not (direct or nested) or path.resolve(strict=True) != path or not path.is_dir():
+        raise _Stop('storage_error')
+    if nested and (path.parent.stat().st_uid != os.geteuid() or path.parent.stat().st_mode & 0o077):
+        raise _Stop('storage_error')
+    info = path.stat()
+    if info.st_uid != os.geteuid() or info.st_mode & 0o077 or any(path.iterdir()):
+        raise _Stop('storage_error')
+    return path
+
+
+def _target(platform, url, mode, preferences):
+    if len(url) > 2048 or any(ord(char) < 33 for char in url):
+        raise _Stop('unsupported_target')
+    parsed = urlsplit(url)
+    if (parsed.scheme != 'https' or parsed.username is not None or parsed.password is not None
+            or parsed.port not in (443, None)):
+        raise _Stop('unsupported_target')
+    if platform == 'youtube' and mode == 'post':
+        if parsed.hostname not in {'www.youtube.com', 'm.youtube.com', 'youtube.com', 'youtu.be'}:
+            raise _Stop('unsupported_target')
+        if parsed.path == '/watch' and parsed.hostname != 'youtu.be':
+            values = parse_qs(parsed.query, keep_blank_values=True).get('v', ())
+            video_id = values[0] if len(values) == 1 else ''
+        else:
+            pattern = r'/([^/]+)/?' if parsed.hostname == 'youtu.be' else r'/shorts/([^/]+)/?'
+            match = re.fullmatch(pattern, parsed.path)
+            video_id = match[1] if match else ''
+        if not re.fullmatch(r'[A-Za-z0-9_-]{11}', video_id):
+            raise _Stop('unsupported_target')
+        return 'https://www.youtube.com/watch?v=' + video_id
+    if platform != 'instagram' or parsed.hostname not in {'instagram.com', 'www.instagram.com'}:
+        raise _Stop('unsupported_target')
+    post = re.fullmatch(r'/(p|reels?|tv)/([A-Za-z0-9_-]{1,28})/?', parsed.path)
+    if mode in {'post', 'stories'} and post:
+        return 'https://www.instagram.com' + parsed.path
+    if mode == 'stories':
+        story = re.fullmatch(r'/(?:stories/)?([A-Za-z0-9._]{1,30})(?:/([0-9]{1,22}))?/?', parsed.path)
+        if story and story[1].lower() not in {'accounts', 'challenge', 'direct', 'explore', 'reels', 'stories'}:
+            item = (story[2] + '/') if story[2] and preferences.get('story_scope') == 'single' else ''
+            return f'https://www.instagram.com/stories/{story[1]}/{item}'
+    raise _Stop('unsupported_target')
+
+
+def _endpoint(url, platform):
+    """Only the site's normal HTTPS origins and provider media CDNs."""
+    parsed = urlsplit(url)
+    host = parsed.hostname or ''
+    if parsed.scheme != 'https' or parsed.username is not None or parsed.password is not None or parsed.port not in (443, None):
+        raise _Stop('unknown')
+    if host in {'accounts.google.com', 'consent.youtube.com', 'consent.google.com'}:
+        raise _Stop('challenge' if 'challenge' in parsed.path or host.startswith('consent.') else 'login_required')
+    first_party = ({'www.youtube.com', 'youtube.com', 'youtubei.googleapis.com'} if platform == 'youtube'
+                   else {'www.instagram.com', 'instagram.com', 'i.instagram.com'})
+    if host in first_party:
+        if re.search(r'/(?:challenge|checkpoint|sorry)(?:[/?]|$)', parsed.path):
+            raise _Stop('challenge')
+        if re.search(r'/(?:accounts/login|signin)(?:[/?]|$)', parsed.path):
+            raise _Stop('login_required')
+        return 'site'
+    domains = ('googlevideo.com',) if platform == 'youtube' else ('cdninstagram.com', 'fbcdn.net')
+    if any(host == domain or host.endswith('.' + domain) for domain in domains):
+        return 'media'
+    raise _Stop('unknown')
+
+
+def _http(code, headers):
+    if code == 429:
+        now = time.time()
+        value = headers.get('Retry-After', '')
+        try:
+            until = (now + int(value) if str(value).isascii() and str(value).isdecimal()
+                     else parsedate_to_datetime(value).timestamp())
+        except (ValueError, TypeError, OverflowError):
+            until = 0
+        raise _Stop('rate_limited', max(now + 900, min(253402300799, until)))
+    if code in (401, 403, 404):
+        raise _Stop({401: 'login_required', 403: 'forbidden', 404: 'unavailable'}[code])
+    if code >= 400:
+        raise _Stop('unknown')
+
+
+def _ig_status(data):
+    if not isinstance(data, dict):
+        return
+    message = str(data.get('message', '')).lower()
+    if (any(data.get(k) for k in ('challenge', 'checkpoint_url', 'checkpoint_required'))
+            or message in {'challenge_required', 'checkpoint_required', 'captcha_required'}):
+        raise _Stop('challenge')
+    if data.get('login_required') or message == 'login_required':
+        raise _Stop('login_required')
+    if (data.get('error_type') == 'rate_limit_error' or
+            any(word in message for word in ('feedback_required', 'please wait a few minutes', 'rate limit', 'too many requests'))):
+        raise _Stop('rate_limited')
+
+
+def _reserve(kind, position):
+    from .profile_budget import reserve, ProfileBudgetLimited
+
+    try:
+        reserve(kind, position)
+    except ProfileBudgetLimited as exc:
+        # The worker retains the authoritative cooldown and reason.
+        raise _Stop('quota') from exc
+
+
+def _tick(result):
+    result['requests'] += 1
+    if result['requests'] > MAX_REQUESTS:
+        raise _Stop('unknown')
+
+
+def _space(root, size):
+    download_size.check(size)
+    if size and size > shutil.disk_usage(root).free:
+        raise _Stop('storage_error')
+
+
+def _register(result, root, path):
+    if (path.parent != root or path.is_symlink() or not path.is_file()
+            or path.suffix[1:].lower() not in EXTENSIONS):
+        raise _Stop('unknown')
+    size = path.stat().st_size
+    download_size.check(size)
+    if not size:
+        raise _Stop('unknown')
+    result['files'].append({'name': path.name, 'size': size, 'path': str(path)})
+
+
+def _bind_subject(result, subject, expected):
+    result['subject'] = subject
+    if expected and (not isinstance(expected, str) or not hmac.compare_digest(expected, subject)):
+        raise _Stop('account_mismatch')
+
+
+@contextmanager
+def _instagram_client(url, result):
+    from gallery_dl import config
+    from gallery_dl.extractor.instagram import InstagramPostExtractor, InstagramStoriesExtractor
+
+    # This module runs in a fresh process per request. No user config is loaded.
+    config.clear()
+    options = {'cookies': ['chromium', str(PROFILE), None, None, '.instagram.com'],
+               'cookies-update': False, 'user-cache': 'memory', 'browser': False,
+               'user-agent': 'gallery-dl', 'proxy-env': True, 'retries': 0, 'timeout': 15,
+               'netrc': False, 'videos': 'merged', 'audio': False, 'previews': False}
+    config.set(('extractor',), 'instagram', options)
+    config.set(('cache',), 'file', ':memory:')
+    cls = InstagramStoriesExtractor if '/stories/' in url else InstagramPostExtractor
+    extractor = cls.from_url(url)
+    extractor.initialize()
+    session = extractor.session
+    adapter = session.get_adapter('https://')
+    previous = vars(adapter).get('send')
+    original_send = adapter.send
+
+    def send(request, **kwargs):
+        _tick(result)
+        kind = _endpoint(request.url, 'instagram')
+        if kind == 'site':
+            _reserve('instagram_request', 0)
+        response = original_send(request, **kwargs)
+        try:
+            if 300 <= response.status_code < 400:
+                _endpoint(urljoin(request.url, response.headers.get('Location', '')), 'instagram')
+            if response.status_code == 429:
+                _http(429, response.headers)
+            if kind == 'site' and not 300 <= response.status_code < 400:
+                content = bytearray()
+                for chunk in response.iter_content(65536):
+                    if len(content) + len(chunk) > MAX_METADATA:
+                        raise _Stop('unknown')
+                    content.extend(chunk)
+                # Preserve the body for the stock extractor after the bounded read.
+                response._content = bytes(content)
+                try:
+                    if 'json' in response.headers.get('Content-Type', '').lower():
+                        _ig_status(response.json())
+                except ValueError:
+                    pass
+            _http(response.status_code, response.headers)
+            return response
+        except BaseException:
+            response.close()
+            raise
+
+    adapter.send = send
+    try:
+        yield extractor
+    finally:
+        if previous is None:
+            del adapter.send
+        else:
+            adapter.send = previous
+        session.close()
+
+
+def _instagram(result, target, preferences, root, mode):
+    from gallery_dl.extractor.message import Message
+    from gallery_dl.extractor.instagram import InstagramStoriesExtractor
+    from .instagram.quality import prepare_post, record_selected_range
+    from .video import file_dynamic_range
+
+    with _instagram_client(target or 'https://www.instagram.com/p/check/', result) as extractor:
+        # Fixed read-only provider route using the same configured extractor session.
+        data = extractor.api._call('/v1/accounts/current_user/', params={'edit': 'true'})
+        _ig_status(data)
+        user = data.get('user') if isinstance(data, dict) and data.get('status') == 'ok' else None
+        identifier = str(user.get('pk', '')) if isinstance(user, dict) else ''
+        if not re.fullmatch(r'[1-9][0-9]{0,24}', identifier):
+            raise _Stop('unknown')
+        _bind_subject(result, _subject('instagram', identifier), preferences.get('_profile_subject'))
+        if root is None:
+            return
+
+        if mode == 'stories' and '/stories/' not in urlsplit(target).path:
+            # The existing "author's stories" choice resolves through this same
+            # account. Reject an unrelated post or an unconfirmed author.
+            shortcode = urlsplit(target).path.strip('/').split('/')[-1]
+            listing = extractor.api.media(shortcode)
+            try:
+                post = next(listing, None)
+            finally:
+                listing.close()
+            author = (post.get('user') or {}).get('username') if post and post.get('code') == shortcode else None
+            if not isinstance(author, str) or not re.fullmatch(r'[A-Za-z0-9._]{1,30}', author):
+                raise _Stop('story_unavailable')
+            stories = InstagramStoriesExtractor.from_url(f'https://www.instagram.com/stories/{author}/')
+            stories.session = extractor.session
+            stories.initialize()
+            extractor = stories
+        parse_post = extractor._parse_post
+        extractor._parse_post = lambda post: parse_post(prepare_post(post, preferences))
+        entries = []
+        for kind, url, item in extractor:
+            if kind == Message.Url:
+                entries.append((url, item))
+                if len(entries) > MAX_ITEMS:
+                    raise _Stop('too_many_items')
+        images = {pos for pos, (_, item) in enumerate(entries, 1) if not item.get('video_url')}
+        for position, (url, item) in enumerate(entries, 1):
+            extension = str(item.get('extension', '')).lower()
+            if extension not in EXTENSIONS or _endpoint(url, 'instagram') != 'media':
+                raise _Stop('unknown')
+            if not media_preferences.include(preferences, position, video=bool(item.get('video_url')),
+                                             total=len(entries), has_images=bool(images), image_positions=images, result=result):
+                continue
+            _reserve('media', position)
+            result['media_attempts'] += 1
+            path = root / f'media_{position:03d}.{extension}'
+            partial = path.with_suffix(path.suffix + '.part')
+            with extractor.session.get(url, stream=True, timeout=15) as response:
+                if _endpoint(response.url, 'instagram') != 'media' or response.status_code != 200:
+                    raise _Stop('unknown')
+                media_type = response.headers.get('Content-Type', '').partition(';')[0].lower()
+                if not media_type.startswith(('image/', 'video/')) and media_type != 'application/octet-stream':
+                    raise _Stop('unknown')
+                _space(root, download_size.declared(response.headers))
+                size = 0
+                with partial.open('xb') as out:
+                    for chunk in response.iter_content(128 * 1024):
+                        size += len(chunk)
+                        download_size.check(size)
+                        out.write(chunk)
+            partial.rename(path)
+            _register(result, root, path)
+            if item.get('video_url'):
+                record_selected_range(result, preferences, file_dynamic_range(path))
+                ceiling = media_preferences.quality(preferences)
+                if ceiling and int(item.get('height') or 0) > ceiling:
+                    media_preferences.record_notice(result, '來源沒有偏好的畫質，已改為下載最接近的可用畫質。')
+        if mode == 'stories' and not result['files']:
+            raise _Stop('story_unavailable')
+
+
+class _SettingsData(HTMLParser):
+    """Read the settings bootstrap only from an executable inline script."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=False)
+        self.script = False
+        self.inert = []
+        self.data = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag in {'noscript', 'template', 'iframe', 'textarea', 'style', 'title'}:
+            self.inert.append(tag)
+        if tag == 'script':
+            attrs = dict(attrs)
+            self.script = (not self.inert and 'src' not in attrs and 'nomodule' not in attrs
+                           and (attrs.get('type') or '').lower() in {'', 'text/javascript', 'application/javascript'})
+
+    def handle_endtag(self, tag):
+        if self.inert and self.inert[-1] == tag:
+            self.inert.pop()
+        if tag == 'script':
+            self.script = False
+
+    def handle_data(self, text):
+        if not self.script:
+            return
+        match = re.match(r'\s*(?:var\s+ytInitialData|window\["ytInitialData"\])\s*=\s*', text)
+        if match:
+            try:
+                value, end = json.JSONDecoder().raw_decode(text, match.end())
+            except (ValueError, RecursionError):
+                return
+            if isinstance(value, dict) and text[end:].strip() in ('', ';'):
+                self.data = value
+
+
+def _youtube_subject(page):
+    from .youtube_bootstrap import ConfigParser
+
+    parser = ConfigParser()
+    parser.feed(page)
+    parser.close()
+    if parser.signed_in is False:
+        raise _Stop('login_required')
+    if parser.signed_in is not True:
+        raise _Stop('unknown')
+    # Read structured settings data. Other pages can contain unrelated creators'
+    # channel IDs. Only pair a field explicitly labelled "Channel ID" with its value.
+    settings = _SettingsData()
+    settings.feed(page)
+    settings.close()
+    data = settings.data or {}
+    identifiers = set()
+
+    def walk(value, depth):
+        if depth > 48:
+            return
+        if isinstance(value, list):
+            for child in value:
+                yield from walk(child, depth + 1)
+        if isinstance(value, dict):
+            for child in value.values():
+                yield from walk(child, depth + 1)
+        if isinstance(value, str):
+            yield value
+
+    def fields(node, depth=0):
+        if depth > 40:
+            return
+        if isinstance(node, list):
+            for child in node:
+                fields(child, depth + 1)
+        if not isinstance(node, dict):
+            return
+        labels = ('label', 'title', 'labelText', 'name', 'primaryText', 'fieldLabel', 'settingLabel')
+        if any(any(re.sub(r'[\s_-]', '', text.casefold()) in {'channelid', 'youtubechannelid'}
+                   for text in walk(node.get(key), 0)) for key in labels):
+            values = {text for text in walk(node, 0) if CHANNEL.fullmatch(text)}
+            if len(values) == 1:
+                identifiers.update(values)
+        for child in node.values():
+            fields(child, depth + 1)
+
+    fields(data.get('contents', {}))
+    if len(identifiers) != 1:
+        raise _Stop('unknown')
+    return _subject('youtube', identifiers.pop())
+
+
+def _youtube(result, target, preferences, root):
+    from yt_dlp import YoutubeDL
+    from yt_dlp.networking.exceptions import HTTPError
+    from yt_dlp.utils import determine_protocol
+    from .yt_runner import _final_video
+
+    video_id = target.rsplit('=', 1)[1] if target else None
+    transferred = {}
+
+    class Logger:
+        def debug(self, message):
+            pass
+
+        def warning(self, message):
+            value = message.lower()
+            if any(marker in value for marker in ('not a bot', 'not a robot', 'captcha', 'verify you are human')):
+                raise _Stop('challenge')
+            if any(marker in value for marker in ('login required', 'sign in to', 'log in to')):
+                raise _Stop('login_required')
+
+        error = warning
+
+    class Client(YoutubeDL):
+        def urlopen(self, request):
+            _tick(result)
+            _endpoint(request if isinstance(request, str) else request.url, 'youtube')
+            try:
+                response = super().urlopen(request)
+            except HTTPError as exc:
+                try:
+                    _endpoint(exc.response.url, 'youtube')
+                    _http(exc.status, exc.response.headers)
+                finally:
+                    exc.response.close()
+                raise
+            try:
+                _endpoint(response.url, 'youtube')
+                _http(response.status, response.headers)
+                return response
+            except BaseException:
+                response.close()
+                raise
+
+        def process_video_result(self, info, download=True):
+            if info.get('id') != video_id or info.get('is_live') or info.get('live_status') in {'is_live', 'is_upcoming', 'post_live'}:
+                raise _Stop('unavailable')
+            info['formats'] = [f for f in info.get('formats', ())
+                               if f.get('url') and determine_protocol(f) == 'https'
+                               and not f.get('fragments') and not f.get('has_drm')
+                               and _endpoint(f['url'], 'youtube') == 'media']
+            return super().process_video_result(info, download)
+
+        def process_info(self, info):
+            if result['media_attempts'] or info.get('id') != video_id:
+                raise _Stop('unknown')
+            streams = info.get('requested_formats') or [info]
+            _space(root, sum(f.get('filesize') or 0 for f in streams))
+            _reserve('media', 1)
+            result['media_attempts'] = 1
+            return super().process_info(info)
+
+    def progress(event):
+        if event.get('status') in {'downloading', 'finished'}:
+            download_size.check(event.get('total_bytes'))
+            name = event.get('filename')
+            transferred[name] = max(transferred.get(name, 0), event.get('downloaded_bytes') or 0)
+            download_size.check(sum(transferred.values()))
+
+    params = {'cookiesfrombrowser': ('chromium', str(PROFILE)), 'cookiefile': None, 'cachedir': False,
+              'logger': Logger(), 'quiet': True, 'noprogress': True, 'noplaylist': True, 'usenetrc': False,
+              'socket_timeout': 15, 'retries': 0, 'fragment_retries': 0, 'extractor_retries': 0,
+              'js_runtimes': {}, 'remote_components': [], 'geo_bypass': False,
+              'extractor_args': {'youtube': {'player_client': ['web']}}}
+    if root:
+        params.update(outtmpl=str(root / '%(id)s_00_.%(ext)s'),
+                      format=media_preferences.selector(preferences, merge=bool(shutil.which('ffmpeg')), prefer_mp4=True),
+                      format_sort=media_preferences.sort(preferences), format_sort_force=True, progress_hooks=[progress])
+    with Client(params, auto_init=False) as client:
+        with client.urlopen(YT_SETTINGS) as response:
+            if urlsplit(response.url).path != '/account_advanced':
+                raise _Stop('unknown')
+            page = response.read(MAX_METADATA + 1)
+            if len(page) > MAX_METADATA:
+                raise _Stop('unknown')
+            _bind_subject(result, _youtube_subject(page.decode('utf-8')), preferences.get('_profile_subject'))
+        if root is not None:
+            from yt_dlp.extractor.youtube import YoutubeIE
+            client.add_info_extractor(YoutubeIE())
+            info = client.extract_info(target, ie_key='Youtube', download=True)
+            path = _final_video(root, info or {}, video_id, allow_legacy_name=False)
+            if path is None:
+                raise _Stop('unknown')
+            _register(result, root, path)
+
+
+def _run(platform, target=None, mode=None, preferences=None, root=None):
+    result = {'code': 1, 'engine': 'profile', 'failure': 'unknown', 'auth_required': False, 'subject': '',
+              'retry_at': 0, 'wait_reason': '', 'files': [], 'requests': 0, 'media_attempts': 0}
+    previous = logging.root.manager.disable
+    logging.disable(logging.CRITICAL)
+    try:
+        if platform not in {'instagram', 'youtube'}:
+            raise _Stop('unsupported_target')
+        if target is not None:
+            root = _scratch(root)
+            preferences = media_preferences.effective(preferences, target, mode, platform=platform, result=result)
+            target = _target(platform, target, mode, preferences)
+            if not re.fullmatch(r'[0-9a-f]{64}', preferences.get('_profile_subject') or ''):
+                raise _Stop('account_mismatch')
+        if not PROFILE.is_dir() or PROFILE.resolve() != PROFILE:
+            raise _Stop('unknown')
+        if platform == 'youtube':
+            _youtube(result, target, preferences or {}, root)
+        else:
+            _instagram(result, target, preferences or {}, root, mode)
+        if not result['subject'] or (root is not None and not result['files']):
+            raise _Stop('unknown')
+        result.update(code=0, failure='')
+    except _Stop as exc:
+        result['failure'] = 'unsupported_media' if exc.state in {'unsupported_target', 'too_many_items'} else exc.state
+        result['retry_at'] = exc.retry_at
+    except download_size.DownloadTooLarge:
+        download_size.mark(result)
+    except OSError as exc:
+        if exc.errno == errno.ENOSPC:
+            result['failure'] = 'storage_error'
+    except Exception:
+        # Upstream messages can contain URLs, provider metadata or session details.
+        pass
+    finally:
+        logging.disable(previous)
+    if result['code']:
+        result['files'] = []
+    result['auth_required'] = result['failure'] == 'login_required'
+    if result['failure'] == 'rate_limited':
+        result.update(retry_at=max(result['retry_at'], time.time() + 900), wait_reason='platform')
+    if result['failure'] == 'quota':
+        result['wait_reason'] = 'quota'
+    state = result['failure'] if result['code'] else 'verified'
+    result['state'] = state if state in CHECK_STATES else 'unknown'
+    return result
+
+
+def check(platform):
+    result = _run(platform)
+    return {'state': result['state'], 'subject': result['subject']}
+
+
+def capture(platform, canonical_url, mode, preferences, root):
+    if not isinstance(canonical_url, str) or not canonical_url:
+        canonical_url = 'invalid'
+    return _run(platform, canonical_url, mode, preferences, root)

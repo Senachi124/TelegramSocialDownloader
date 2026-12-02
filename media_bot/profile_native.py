@@ -582,14 +582,22 @@ def _youtube(result, target, preferences, root):
     video_id = target.rsplit('=', 1)[1] if target else None
     transferred = {}
     diagnostic = result['profile_diagnostic']
-    format_restricted = False
+    format_hints = set()
+
+    def format_failure():
+        if 'protected_formats' in format_hints:
+            return 'protected_formats'
+        if 'local_runtime_unavailable' in format_hints:
+            return 'local_runtime_unavailable'
+        if 'local_format_processing' in format_hints:
+            return 'local_format_processing'
+        return 'no_direct_formats'
 
     class Logger:
         def debug(self, message):
             pass
 
         def warning(self, message):
-            nonlocal format_restricted
             value = message.lower()
             if any(marker in value for marker in ('not a bot', 'not a robot', 'captcha', 'verify you are human',
                                                   "confirm you're human", 'confirm you’re human', 'confirm your age',
@@ -597,15 +605,23 @@ def _youtube(result, target, preferences, root):
                 raise _Stop('challenge', reason='human_verification')
             if any(marker in value for marker in ('login required', 'sign in to', 'log in to')):
                 raise _Stop('login_required')
-            if any(marker in value for marker in ('po token', 'signature solving failed', 'n challenge solving failed',
-                                                  'no supported javascript runtime', 'only images are available')):
-                format_restricted = True
+            if ('formats require a gvs po token which was not provided' in value
+                    or 'formats have been skipped as they are drm protected' in value
+                    or 'this video is drm protected' in value):
+                format_hints.add('protected_formats')
+            if 'no supported javascript runtime' in value:
+                format_hints.add('local_runtime_unavailable')
+            if 'signature solving failed' in value or 'n challenge solving failed' in value:
+                format_hints.add('local_format_processing')
 
         def error(self, message):
             self.warning(message)
             value = message.lower()
-            if 'requested format is not available' in value or 'no video formats' in value:
-                raise _Stop('unsupported_media', reason='provider_format_restricted' if format_restricted else 'no_direct_formats')
+            if any(marker in value for marker in ('requested format is not available', 'no video formats',
+                                                  'this video is drm protected')):
+                reason = ('no_matching_format' if diagnostic['stage'] == 'format_selection'
+                          else format_failure())
+                raise _Stop('unsupported_media', reason=reason)
             if 'private video' in value or 'video unavailable' in value or 'has been removed' in value:
                 raise _Stop('unavailable', reason='provider_unavailable')
 
@@ -634,10 +650,14 @@ def _youtube(result, target, preferences, root):
 
         def process_video_result(self, info, download=True):
             diagnostic['stage'] = 'format_selection'
-            if info.get('id') != video_id or info.get('is_live') or info.get('live_status') in {'is_live', 'is_upcoming', 'post_live'}:
-                raise _Stop('unavailable', reason='provider_unavailable')
+            if info.get('id') != video_id:
+                raise _Stop('extractor_error', reason='unexpected_client_result')
+            if info.get('is_live') or info.get('live_status') in {'is_live', 'is_upcoming', 'post_live'}:
+                raise _Stop('live_unsupported', reason='live_unsupported')
             eligible = []
             for fmt in info.get('formats') or ():
+                if fmt.get('has_drm') is True:
+                    format_hints.add('protected_formats')
                 if not fmt.get('url') or determine_protocol(fmt) != 'https' or fmt.get('fragments') or fmt.get('has_drm'):
                     continue
                 # Thumbnail/storyboard formats are not video or audio. A provider may
@@ -651,7 +671,11 @@ def _youtube(result, target, preferences, root):
                     if exc.reason != 'destination_denied':
                         raise
             if not eligible:
-                raise _Stop('unsupported_media', reason='provider_format_restricted' if format_restricted else 'no_direct_formats')
+                raise _Stop('unsupported_media', reason=format_failure())
+            # yt-dlp can fall back to audio-only for "best" on audio-only inputs.
+            # The Telegram video path cannot deliver those as completed videos.
+            if all(fmt.get('vcodec') == 'none' for fmt in eligible):
+                raise _Stop('unsupported_media', reason='no_matching_format')
             info['formats'] = eligible
             return super().process_video_result(info, download)
 
@@ -695,8 +719,6 @@ def _youtube(result, target, preferences, root):
             try:
                 info = client.extract_info(target, ie_key='Youtube', download=True)
             except DownloadError:
-                if format_restricted and diagnostic['stage'] in {'provider_extraction', 'format_selection'}:
-                    raise _Stop('unsupported_media', reason='provider_format_restricted') from None
                 raise _Stop('extractor_error', reason='provider_client_error') from None
             diagnostic['stage'] = 'file_validation'
             path = _final_video(root, info or {}, video_id, allow_legacy_name=False)

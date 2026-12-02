@@ -19,7 +19,9 @@ STAGES = {'admission', 'account_verification', 'provider_extraction', 'format_se
 REASONS = {'unclassified', 'complete', 'unsupported_target', 'profile_unavailable', 'identity_unavailable',
            'account_mismatch', 'human_verification', 'upstream_login', 'upstream_limit', 'upstream_forbidden',
            'provider_unavailable', 'destination_denied', 'transport_error', 'provider_format_restricted',
-           'no_direct_formats', 'provider_client_error', 'unexpected_client_result', 'missing_output', 'size_limit',
+           'no_direct_formats', 'no_matching_format', 'local_format_processing', 'local_runtime_unavailable',
+           'protected_formats', 'live_unsupported',
+           'provider_client_error', 'unexpected_client_result', 'missing_output', 'size_limit',
            'storage_error', 'os_error', 'quota_refused', 'child_exit', 'invalid_outcome'}
 
 

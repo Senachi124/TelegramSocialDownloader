@@ -327,7 +327,12 @@ class NativeProfile(unittest.TestCase):
         self.youtube_transport(settings(CHANNEL_ID))
         for message, hint, failure, reason in (
                 ("Sign in to confirm you're not a bot", '', 'challenge', 'human_verification'),
-                ('Requested format is not available', 'Only images are available', 'unsupported_media', 'provider_format_restricted'),
+                ('Requested format is not available', 'Only images are available', 'unsupported_media', 'no_direct_formats'),
+                ('Requested format is not available', 'Some subtitles require a PO Token which was not provided.', 'unsupported_media', 'no_direct_formats'),
+                ('Requested format is not available', 'web client https formats require a GVS PO Token which was not provided.', 'unsupported_media', 'protected_formats'),
+                ('This video is DRM protected', '', 'unsupported_media', 'protected_formats'),
+                ('Requested format is not available', 'No supported JavaScript runtime could be found', 'unsupported_media', 'local_runtime_unavailable'),
+                ('Requested format is not available', 'Signature solving failed: Some formats may be missing.', 'unsupported_media', 'local_format_processing'),
                 ('Requested format is not available', '', 'unsupported_media', 'no_direct_formats')):
             with self.subTest(reason=reason):
                 def extract(client, *args, **kwargs):
@@ -338,6 +343,39 @@ class NativeProfile(unittest.TestCase):
                 self.assertEqual(result['profile_diagnostic'], {'stage': 'provider_extraction', 'reason': reason})
                 self.assertEqual((result['failure'], result['media_attempts']), (failure, 0))
                 self.assertNotIn('private.invalid', json.dumps(result))
+
+    def test_unrelated_extraction_error_after_format_warning_keeps_its_stage(self):
+        from yt_dlp.utils import DownloadError
+        self.youtube_transport(settings(CHANNEL_ID))
+        def extract(client, *args, **kwargs):
+            client.params['logger'].warning('No supported JavaScript runtime could be found')
+            raise DownloadError('Another failure with private details')
+        with patch.object(YoutubeDL, 'extract_info', extract):
+            result = native.capture('youtube', YT_URL, 'post', {'_profile_subject': native._subject('youtube', CHANNEL_ID)}, self.root)
+        self.assertEqual(result['profile_diagnostic'], {'stage':'provider_extraction', 'reason':'provider_client_error'})
+        self.assertNotIn('private details', json.dumps(result))
+
+    def test_selector_rejecting_eligible_streams_is_a_local_selection_failure(self):
+        self.youtube_transport(settings(CHANNEL_ID))
+        fixture = {'id': 'aaaaaaaaaaa', 'title': 'offline', 'formats': [
+            {'url': 'https://fixture.googlevideo.com/audio', 'ext': 'm4a', 'vcodec':'none', 'acodec':'aac'}]}
+        with (patch.object(YoutubeIE, 'initialize'),
+              patch.object(YoutubeDL, 'cookiejar', new_callable=PropertyMock, return_value=YoutubeDLCookieJar()),
+              patch.object(YoutubeIE, '_real_extract', return_value=fixture)):
+            result = native.capture('youtube', YT_URL, 'post', {'_profile_subject': native._subject('youtube', CHANNEL_ID)}, self.root)
+        self.assertEqual(result['profile_diagnostic'], {'stage':'format_selection', 'reason':'no_matching_format'})
+        self.budget.assert_not_called()
+
+    def test_live_video_and_mismatched_extractor_result_do_not_imply_unavailable(self):
+        self.youtube_transport(settings(CHANNEL_ID))
+        for info, reason in ((dict(id='aaaaaaaaaaa', is_live=True), 'live_unsupported'),
+                             (dict(id='bbbbbbbbbbb'), 'unexpected_client_result')):
+            def extract(client, *args, **kwargs):
+                client.process_video_result(info)
+            with self.subTest(reason=reason), patch.object(YoutubeDL, 'extract_info', extract):
+                result = native.capture('youtube', YT_URL, 'post', {'_profile_subject': native._subject('youtube', CHANNEL_ID)}, self.root)
+                self.assertEqual(result['profile_diagnostic'], {'stage': 'format_selection', 'reason': reason})
+        self.budget.assert_not_called()
 
     def test_storystreams_without_media_are_reported_before_quota(self):
         self.youtube_transport(settings(CHANNEL_ID))

@@ -21,6 +21,8 @@ STATE = Path('/var/lib/telegram-maintenance')
 ETC = Path('/etc/telegram-maintenance')
 UNITS = Path('/etc/systemd/system')
 PLATFORMS = tuple(DOMAINS)
+INSTAGRAM_VIEWER_PROXY = 'instagram-viewer'
+INSTAGRAM_VIEWER_UNIT = f'tsm-egress@{INSTAGRAM_VIEWER_PROXY}.service'
 
 
 def run(*args):
@@ -51,8 +53,11 @@ def account(name, home='/nonexistent'):
     return row
 
 
-def config(platform):
-    return {'URLBlocklist': ['*'], 'URLAllowlist': ['https://' + h for h in DOMAINS[platform]],
+def config(platform, instagram_viewer_public_https=False):
+    allowlist = ['https://' + h for h in DOMAINS[platform]]
+    if platform == 'instagram' and instagram_viewer_public_https:
+        allowlist = ['https://*']
+    return {'URLBlocklist': ['*'], 'URLAllowlist': allowlist,
             'DeveloperToolsAvailability': 2, 'DownloadRestrictions': 3, 'AllowFileSelectionDialogs': False,
             'BrowserSignin': 0,
             'SyncDisabled': True, 'PasswordManagerEnabled': False, 'BrowserGuestModeEnabled': False,
@@ -157,6 +162,10 @@ def render_unit(template, values):
     return template
 
 
+def viewer_egress(platform, public_https):
+    return INSTAGRAM_VIEWER_PROXY if platform == 'instagram' and public_https else platform
+
+
 def preflight(args):
     from gateway import validate
     validate(vars(args))
@@ -232,6 +241,13 @@ def install(args):
     previous = read_inventory(REGISTRY) if REGISTRY.exists() else {}
     if not previous.keys() <= slots.keys():
         raise ValueError('Refusing to remove previously provisioned accounts')
+    proxy_unit = UNITS / INSTAGRAM_VIEWER_UNIT
+    installed_public_https = proxy_unit.is_file()
+    public_https = args.instagram_viewer_public_https
+    if public_https is None:
+        public_https = installed_public_https
+    if args.expand_only and public_https != installed_public_https:
+        raise ValueError('Changing Instagram viewer egress requires a full maintenance installation')
     cfg = {'origin': args.origin, 'base': args.base, 'web_socket': args.web_socket,
            'gateway_socket': '/run/tsm-gateway/web.sock', 'assets': str(root / 'opt/novnc'),
            'run_dir': '/run', 'profiles_file': str(REGISTRY), 'account_lifecycle': bool(ops)}
@@ -242,6 +258,8 @@ def install(args):
             raise ValueError('Expansion requires the matching installed multi-profile release and settings')
         if (UNITS / 'tsm-profile-op@.socket').exists() != bool(ops):
             raise ValueError('Use the installed profile-operation options when expanding')
+        if json.loads((ETC / 'instagram.json').read_text()) != config('instagram', public_https):
+            raise ValueError('Expansion requires the installed Instagram viewer policy to match')
     elif not ops and (UNITS / 'tsm-profile-op@.socket').exists():
         raise ValueError('An existing operation installation requires its explicit runtime settings')
     if args.check:
@@ -257,6 +275,10 @@ def install(args):
                          *(f'{svc}@{s}.{ext}' for svc in ('tsm-profile-op', 'tsm-profile-lifecycle')
                            for s in slots for ext in ('service', 'socket') if ops))):
             raise ValueError('Close the viewers, then stop the maintenance gateway, browser sockets and services before updating')
+        if installed_public_https:
+            run('systemctl', 'stop', INSTAGRAM_VIEWER_UNIT)
+            if not public_https:
+                proxy_unit.unlink()
     for directory in (APP, STATE, ETC, STATE / 'control'):
         directory.mkdir(parents=True, exist_ok=True, mode=0o755)
     if not args.expand_only:
@@ -279,7 +301,9 @@ def install(args):
     for platform in PLATFORMS:
         system_group('tsm-egress-' + platform)
         if not args.expand_only:
-            publish(ETC / (platform + '.json'), json.dumps(config(platform)) + '\n')
+            publish(ETC / (platform + '.json'), json.dumps(config(platform, public_https)) + '\n')
+    if public_https:
+        system_group('tsm-egress-' + INSTAGRAM_VIEWER_PROXY)
     if args.expand_only:
         legacy_unit = (UNITS / 'tsm-browser@.service').read_text()
         apparmor = 'AppArmorProfile=tsm-maintenance-browser' if 'AppArmorProfile=tsm-maintenance-browser' in legacy_unit else ''
@@ -288,7 +312,8 @@ def install(args):
         publish(ETC / 'gateway.json', json.dumps(cfg, indent=2) + '\n')
         publish(ETC / 'nginx-location.conf', nginx_location(args.base, args.origin))
     substitutions = {'ROOTFS': str(root), 'PROXY_GROUP': args.proxy_group, 'WEB_GROUP': args.web_group,
-                     'APPARMOR': apparmor, 'PLATFORM': '%i',
+                     'APPARMOR': apparmor, 'PLATFORM': '%i', 'VIEWER_EGRESS': '%i',
+                     'EGRESS_SCOPE': 'First-party', 'EGRESS_PLATFORM': '%i', 'EGRESS_ARGS': '',
                      'LIFECYCLE_BIND': ('Environment=TSM_MANAGED=1\nBindReadOnlyPaths=/var/lib/telegram-maintenance/lifecycle/%i:/slot-lifecycle' if ops else '')}
     templates = ['tsm-gateway.service', 'tsm-egress@.service', 'tsm-browser@.service',
                  'tsm-browser@.socket', 'tsm-browsers.slice']
@@ -297,8 +322,11 @@ def install(args):
         substitutions.update(ops)
         templates.extend(('tsm-profile-op@.socket', 'tsm-profile-op@.service',
                           'tsm-profile-lifecycle@.socket', 'tsm-profile-lifecycle@.service'))
-    for name in templates:
-        text = render_unit((HERE / name).read_text(), substitutions)
+    files = {name: render_unit((HERE / name).read_text(), substitutions) for name in templates}
+    if public_https:
+        files[INSTAGRAM_VIEWER_UNIT] = render_unit((HERE / 'tsm-egress@.service').read_text(), substitutions | {
+            'EGRESS_SCOPE': 'Public', 'EGRESS_PLATFORM': 'instagram', 'EGRESS_ARGS': ' --public-https'})
+    for name, text in files.items():
         if args.expand_only:
             if (UNITS / name).read_text() != text:
                 raise ValueError('Expansion requires matching installed unit settings')
@@ -325,10 +353,16 @@ def install(args):
         else:
             os.chown(state, identity.pw_uid, identity.pw_gid)
             fresh = True
+        # The base Instagram slot normally inherits the generic browser template.
+        # Give it an instance unit too so switching modes updates every viewer.
+        if slot != platform or platform == 'instagram':
+            unit = render_unit((HERE / 'tsm-browser@.service').read_text(), substitutions | {
+                'PLATFORM': platform, 'VIEWER_EGRESS': viewer_egress(platform, public_https)})
+            publish(UNITS / f'tsm-browser@{slot}.service', unit)
         if slot != platform:
-            for service in ('tsm-browser', 'tsm-profile-op') if ops else ('tsm-browser',):
-                unit = render_unit((HERE / f'{service}@.service').read_text(), substitutions | {'PLATFORM': platform})
-                publish(UNITS / f'{service}@{slot}.service', unit)
+            if ops:
+                unit = render_unit((HERE / 'tsm-profile-op@.service').read_text(), substitutions | {'PLATFORM': platform})
+                publish(UNITS / f'tsm-profile-op@{slot}.service', unit)
             activated.append(f'tsm-browser@{slot}.socket')
         if ops:
             identity_key(ETC / 'identity-keys', slot, identity.pw_gid)
@@ -352,6 +386,8 @@ if __name__ == '__main__':
     parser.add_argument('--web-group', default='www-data')
     parser.add_argument('--profiles-per-platform', type=int, default=4)
     parser.add_argument('--expand-only', action='store_true', help='Add slots without restarting existing viewers')
+    parser.add_argument('--instagram-viewer-public-https', action=argparse.BooleanOptionalAction,
+                        help='Allow all public HTTPS domains in Instagram viewers (default: retain installed mode)')
     parser.add_argument('--app-python', help='Installed root-owned application venv interpreter for local profile operations')
     parser.add_argument('--worker-group', help='Dedicated worker group allowed to invoke private profile operations')
     parser.add_argument('--deno', help='Trusted Deno executable; defaults to the application release tools/deno')

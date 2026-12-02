@@ -1,6 +1,7 @@
 """Linux-only offline smoke tests for the opt-in desktop components."""
 
 import asyncio
+import errno
 import json
 import os
 import shutil
@@ -8,7 +9,7 @@ from pathlib import Path
 import socket
 import tempfile
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from aiohttp import ClientSession, UnixConnector, WSMsgType, WSServerHandshakeError, web
 from aiohttp.test_utils import TestServer
@@ -20,6 +21,7 @@ import lifecycle
 from browser import reserve
 from install import HERE, config, identity_key, nginx_location, render_unit
 from profiles import inventory, parse_inventory, viewer_socket
+from test_viewer_policy import ViewerInstallationTests
 
 
 class GatewayTests(unittest.IsolatedAsyncioTestCase):
@@ -296,6 +298,77 @@ class ProxyTests(unittest.IsolatedAsyncioTestCase):
         for host in ('auth.meta.com.example.org', 'notfacebook.com', 'unrelated.meta.com'):
             self.assertFalse(egress.allowed(host, 'instagram'))
         self.assertTrue(all(rule.startswith('https://') for rule in policy['URLAllowlist']))
+
+    def test_public_hostnames_only_for_opted_in_instagram(self):
+        for host in ('sso.example.org', 'xn--bcher-kva.example', 'a.' + 'a' * 63):
+            self.assertTrue(egress.allowed(host, 'instagram', public_https=True))
+            self.assertFalse(egress.allowed(host, 'instagram'))
+            self.assertFalse(egress.allowed(host, 'youtube'))
+            self.assertFalse(egress.allowed(host, 'youtube', public_https=True))
+        for host in ('singlelabel', '127.1', '0177.0.0.1', '0x7f.0x0.0x0.0x1', '2130706433',
+                     '127.0.0.1', '::1', '[::1]', 'localhost', 'host.localhost', 'nas.home.arpa',
+                     'bad-.example', '-bad.example', 'bad_foo.example', 'bad..example',
+                     'a' * 64 + '.example', '.'.join(['a' * 63] * 4)):
+            self.assertFalse(egress.allowed(host, 'instagram', public_https=True), host)
+
+    async def test_viewer_connect_request_constraints(self):
+        for platform, opted_in, first, accepted in (
+            ('instagram', True, 'CONNECT sso.Example.org.:443 HTTP/1.1', True),
+            ('instagram', False, 'CONNECT sso.example.org:443 HTTP/1.1', False),
+            ('youtube', True, 'CONNECT sso.example.org:443 HTTP/1.1', False),
+            ('instagram', True, 'CONNECT sso.example.org:80 HTTP/1.1', False),
+            ('instagram', True, 'GET https://sso.example.org/ HTTP/1.1', False),
+        ):
+            with self.subTest(first=first, platform=platform, opted_in=opted_in):
+                reader = asyncio.StreamReader()
+                reader.feed_data((first + '\r\n\r\n').encode())
+                writer = MagicMock()
+                writer.drain = AsyncMock()
+                with patch.object(egress, 'connect_public', return_value=(reader, MagicMock())) as connect, \
+                        patch.object(egress, 'bridge', new_callable=AsyncMock):
+                    await egress.serve_connection(platform, reader, writer, public_https=opted_in)
+                    if accepted:
+                        connect.assert_awaited_once_with('sso.example.org')
+                        self.assertIn(b'200', writer.write.call_args.args[0])
+                    else:
+                        connect.assert_not_awaited()
+                        self.assertIn(b'403', writer.write.call_args.args[0])
+
+    async def test_dns_pinning_rejects_local_and_mixed_answers(self):
+        public = (socket.AF_INET, socket.SOCK_STREAM, 6, '', ('1.1.1.1', 443))
+        loop = asyncio.get_running_loop()
+        for ip, scope, locally_owned in (
+            ('10.0.0.1', 0, False), ('100.64.1.1', 0, False), ('169.254.169.254', 0, False),
+            ('192.0.0.42', 0, False), ('ff0e::1', 0, False), ('fec0::1', 0, False),
+            ('64:ff9b::a00:1', 0, False), ('64:ff9b:1::1', 0, False),
+            ('::ffff:7f00:1', 0, False), ('2002:7f00:1::', 0, False),
+            ('2606:4700:4700::1111', 1, False), ('8.8.8.8', 0, True),
+        ):
+            family, addr = (socket.AF_INET6, (ip, 443, 0, scope)) if ':' in ip else (socket.AF_INET, (ip, 443))
+            answers = [public, (family, socket.SOCK_STREAM, 6, '', addr)]
+            with self.subTest(ip=ip), patch.object(loop, 'getaddrinfo', return_value=answers), \
+                    patch.object(egress, 'is_local_address', side_effect=lambda _, a: a == ip and locally_owned), \
+                    patch.object(asyncio, 'open_connection', new_callable=AsyncMock) as connect:
+                with self.assertRaises(ValueError):
+                    await egress.connect_public('sso.example.org')
+                connect.assert_not_awaited()
+        with patch.object(loop, 'getaddrinfo', return_value=[public]) as dns, \
+                patch.object(egress, 'is_local_address', return_value=False), \
+                patch.object(asyncio, 'open_connection', new_callable=AsyncMock) as connect:
+            await egress.connect_public('sso.example.org')
+            dns.assert_awaited_once_with('sso.example.org.', 443, type=socket.SOCK_STREAM)
+            connect.assert_awaited_once_with('1.1.1.1', 443, family=socket.AF_INET, flags=socket.AI_NUMERICHOST)
+
+    def test_local_interface_probe_fails_closed_on_unexpected_errors(self):
+        with patch.object(socket, 'socket') as factory:
+            probe = factory.return_value.__enter__.return_value
+            self.assertTrue(egress.is_local_address(socket.AF_INET, '1.1.1.1'))
+            probe.bind.assert_called_once_with(('1.1.1.1', 0))
+            probe.bind.side_effect = OSError(errno.EADDRNOTAVAIL, 'nonlocal')
+            self.assertFalse(egress.is_local_address(socket.AF_INET, '1.1.1.1'))
+            probe.bind.side_effect = PermissionError(errno.EACCES, 'denied')
+            with self.assertRaises(PermissionError):
+                egress.is_local_address(socket.AF_INET, '1.1.1.1')
 
     async def test_scope_and_private_dns(self):
         self.assertTrue(egress.allowed('accounts.google.com', 'youtube'))

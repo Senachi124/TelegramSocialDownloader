@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Let operators enable public HTTPS domains for Instagram’s interactive sign-in browser while keeping account checks and downloads on the platform allowlist.
+
 - Fetch the latest account verification or download-check status on every refresh and show the recorded Instagram cooldown reason when browser switching is paused.
 
 - Switch an account's download sign-in method from its card and see its browser verification result there. A switch requested while the dedicated browser is busy stays queued for up to ten minutes.

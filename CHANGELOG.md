@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix the optional maintenance desktop getting stuck on “Connecting” behind a restrictive nginx policy or when loading its browser modules in parallel. Keep a connection available for revoking an open viewer.
+
 - Let a paired maintenance operator request an account-specific downloader sign-in check after a repair and see its outcome before retrying jobs. Checks for separate accounts on one platform are spaced apart.
 
 - Add owner-approved NotSena maintenance devices for Instagram and YouTube. The console shows account verification and review dates, preserves HTTPS cookie import for the owner, and limits retries to eligible sign-in failures.

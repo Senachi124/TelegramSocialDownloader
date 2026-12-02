@@ -99,6 +99,30 @@ def browser_apparmor(root):
     return 'AppArmorProfile=tsm-maintenance-browser'
 
 
+def nginx_location(base, origin):
+    from gateway import validate, viewer_headers
+    validate({'base': base, 'origin': origin})
+    # nginx 1.28 inherits the virtual host's entire add_header set when the
+    # location has none. Emit the viewer policy once, including on proxy errors.
+    headers = '\n'.join(f'    proxy_hide_header {name};\n    add_header {name} "{value}" always;'
+                        for name, value in viewer_headers(origin).items())
+    return f'''# Include inside the existing TLS virtual host.
+location ^~ {base}maintenance/desktop/ {{
+    proxy_pass http://unix:/run/tsm-gateway/web.sock;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Authorization "";
+    proxy_buffering off;
+    proxy_read_timeout 1h;
+    access_log off;
+{headers}
+}}
+'''
+
+
 def install(args):
     root = preflight(args)
     if args.check:
@@ -139,21 +163,7 @@ def install(args):
     for name in ('tsm-gateway.service', 'tsm-egress@.service', 'tsm-browser@.service'):
         unit = (HERE / name).read_text().replace('@ROOTFS@', str(root)).replace('@PROXY_GROUP@', args.proxy_group).replace('@WEB_GROUP@', args.web_group).replace('@APPARMOR@', apparmor)
         (UNITS / name).write_text(unit)
-    prefix = args.base + 'maintenance/desktop/'
-    (ETC / 'nginx-location.conf').write_text(f'''# Include inside the existing TLS virtual host.
-location ^~ {prefix} {{
-    proxy_pass http://unix:/run/tsm-gateway/web.sock;
-    proxy_http_version 1.1;
-    proxy_set_header Host $http_host;
-    proxy_set_header X-Forwarded-Proto $scheme;
-    proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection "upgrade";
-    proxy_set_header Authorization "";
-    proxy_buffering off;
-    proxy_read_timeout 1h;
-    access_log off;
-}}
-''')
+    (ETC / 'nginx-location.conf').write_text(nginx_location(args.base, args.origin))
     run('systemctl', 'daemon-reload')
     run('systemctl', 'enable', '--now', 'tsm-gateway.service', *units)
 

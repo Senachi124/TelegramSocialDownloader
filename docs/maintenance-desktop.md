@@ -27,6 +27,8 @@ Use the instance’s actual HTTPS origin, base, and web socket path. `--proxy-gr
 
 Include `/etc/telegram-maintenance/nginx-location.conf` in the existing **HTTPS** virtual host, validate with `nginx -t` and reload through the instance’s deployment procedure. For a `/media-bot/` mount the two public paths end in `/media-bot/maintenance/desktop/instagram/` and `/media-bot/maintenance/desktop/youtube/`. Use the links from the signed-in maintenance page. Both the page and the WebSocket require the operator’s current web session. Pass that session using its secure cookie. URLs with query parameters are rejected. [noVNC deployment](https://novnc.com/noVNC/docs/EMBEDDING.html)
 
+The desktop nginx location sends one Content Security Policy for the viewer and its WebSocket. A portal can keep a stricter policy on its other pages. If the virtual host sets site-specific response headers such as HSTS, repeat those site-specific headers in the desktop location. Check the public viewer response for a single policy allowing same-origin scripts and the configured WSS origin.
+
 ## Runtime and verification
 
 - `/run/tsm-gateway/web.sock` is the nginx upstream. The gateway validates the public Host, HTTPS transport declaration and WebSocket Origin. It checks the application session before the RFB connection and again every two seconds during viewing. A two-second timeout or a failed authorization ends the stream. Access logging on this location is off.

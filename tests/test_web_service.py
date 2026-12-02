@@ -115,6 +115,14 @@ class WebServiceTests(unittest.TestCase):
         self.assertIn('Login incident history', page)
         self.assertNotIn('Approve device', page)
         op_csrf = re.search('name="csrf" value="([^"]+)"', page)[1]
+        check_form = {'platform': 'youtube', 'id': 'test-account', 'csrf': op_csrf}
+        with patch('media_bot.login_health.request_check') as schedule:
+            self.assertEqual(self.request('maintenance/check', form=check_form)[0], 401)
+            self.assertEqual(self.request('maintenance/check', cookie=operator, form=dict(check_form, csrf=''))[0], 403)
+            self.assertEqual(self.request('maintenance/check', cookie=operator, form=dict(check_form, platform='twitter'))[0], 400)
+            schedule.assert_not_called()
+            self.assertEqual(self.request('maintenance/check', cookie=operator, form=check_form)[0], 303)
+            schedule.assert_called_once_with('youtube', 'test-account')
         self.assertEqual(self.request('accounts', cookie=operator)[0], 303)
         self.assertEqual(self.request('account', cookie=operator, form={'csrf': op_csrf})[0], 401)
         self.assertEqual(self.request('maintenance/revoke', cookie=operator, form={'csrf': op_csrf})[0], 403)

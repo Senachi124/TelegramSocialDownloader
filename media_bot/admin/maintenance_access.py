@@ -120,7 +120,8 @@ def main():
     parser = argparse.ArgumentParser(description='Approve a NotSena maintenance device on this installation.')
     parser.add_argument('action', choices=['approve'])
     parser.parse_args()
-    c.initialize()
+    if not (c.DATA / 'state.sqlite3').is_file():
+        parser.exit(1, 'Set MEDIA_BOT_DATA to the existing service database directory.\n')
     if not approve(getpass.getpass('Code shown on the intended Grok computer: ')):
         parser.exit(1, 'Pairing request is invalid or expired.\n')
     print('Maintenance device approved.')

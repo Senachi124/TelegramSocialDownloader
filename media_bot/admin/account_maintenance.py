@@ -69,7 +69,7 @@ def dates(row):
             + '</dd></dl>')
 
 
-def render_accounts(rows):
+def render_accounts(rows, controls=None):
     body = ['<p>Review enabled accounts seven days after the last verified sign-in, or after the '
             'credential update if a sign-in has yet to be verified. An earlier final sign-in cookie expiry '
             'advances the review date. The provider can end a session at any time.</p>']
@@ -81,5 +81,7 @@ def render_accounts(rows):
         for row in platform_rows:
             body.append(f'<h3>{escape(row["label"])}</h3><p><strong>{STATUS_TEXT[row["status"]]}</strong></p>')
             body.append(dates(row))
+            if controls is not None:
+                body.append(controls(row))
         body.append('</section>')
     return ''.join(body)

@@ -665,11 +665,12 @@ def platform_loop(platform,stop=None):
 
 
 def _ensure_workers(workers):
-    from . import admin_notifications, maintenance_incidents
+    from . import admin_notifications, login_health, maintenance_incidents
     specs=[('telegram-poll',poll,(STOP,))]
     specs += [('telegram-translation',_translation_loop,())]
     specs += [('admin-notifications',admin_notifications.run,(telegram,STOP))]
     specs += [('maintenance-incidents',maintenance_incidents.run,(STOP,))]
+    specs += [('maintenance-checks',login_health.run_requests,(STOP,))]
     specs += [('telegram-inbox-'+str(i),inbox.loop,(partial(handle_update,from_inbox=True),STOP)) for i in range(4)]
     specs += [('download-'+p,platform_loop,(p,STOP)) for p in accounts.DOWNLOAD_PLATFORMS]
     for name,target,args in specs:

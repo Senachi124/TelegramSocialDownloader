@@ -114,6 +114,10 @@ def initialize():
         CREATE TABLE IF NOT EXISTS account_login_checks(
           platform TEXT NOT NULL, account_id TEXT NOT NULL, revision INTEGER NOT NULL,
           verified_at REAL NOT NULL, login_failed_at REAL NOT NULL, PRIMARY KEY(platform,account_id));
+        CREATE TABLE IF NOT EXISTS account_check_requests(
+          platform TEXT NOT NULL, account_id TEXT NOT NULL, revision INTEGER NOT NULL,
+          state TEXT NOT NULL, requested_at REAL NOT NULL, started_at REAL NOT NULL,
+          finished_at REAL NOT NULL, retry_at REAL NOT NULL, PRIMARY KEY(platform,account_id));
         CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, update_key TEXT UNIQUE, chat INTEGER,
           url TEXT, platform TEXT, mode TEXT, state TEXT, message TEXT DEFAULT '', status_id INTEGER,
           bridge_id TEXT, retry_at REAL DEFAULT 0, created REAL, delivered REAL, cancel INTEGER DEFAULT 0);

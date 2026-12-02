@@ -1,12 +1,13 @@
 """Scoped web routes for the paired maintenance computer."""
 import os
 import secrets
+import time
 from datetime import datetime, timezone
 from html import escape
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from .. import core as c
+from .. import core as c, login_health
 from . import maintenance_access as access, views
 from .actions import resume_accounts
 
@@ -65,6 +66,27 @@ def _can_connect():
     return Path(os.environ.get('MEDIA_BOT_MAINTENANCE_GATEWAY', '/run/tsm-gateway/web.sock')).is_socket()
 
 
+def _account_controls(row, csrf, requests):
+    fields = views.hidden_field('platform', row['platform']) + views.hidden_field('id', row['id'])
+    check = requests.get((row['platform'], row['id']))
+    body = ''
+    if check:
+        status = escape(check['state'].replace('_', ' ').capitalize())
+        body += f'<p>Requested sign-in check: {status} · {_when(check["requested_at"])}'
+        if check.get('finished_at'):
+            body += f' · finished {_when(check["finished_at"])}'
+        if check.get('retry_at'):
+            body += f' · next check allowed {_when(check["retry_at"])}'
+        body += '</p>'
+    available = not check or (check['state'] not in ('queued', 'running') and
+                              (check.get('retry_at') or 0) <= time.time())
+    if row['enabled'] and available:
+        body += _form('check', csrf, 'Check downloader sign-in', fields)
+    if row['status'] == 'verified':
+        body += _form('retry', csrf, 'Retry eligible jobs', fields)
+    return body
+
+
 def _dashboard(csrf, owner):
     from . import account_maintenance
     from .. import maintenance_incidents
@@ -88,11 +110,8 @@ def _dashboard(csrf, owner):
     if rows is None:
         body += '<p role="alert">The account service is unavailable. Try again after it recovers.</p>'
     else:
-        body += account_maintenance.render_accounts(rows)
-    for row in rows or ():
-        if row['status'] == 'verified':
-            fields = views.hidden_field('platform', row['platform']) + views.hidden_field('id', row['id'])
-            body += _form('retry', csrf, 'Retry eligible jobs for ' + row['label'], fields)
+        requests = login_health.check_requests()
+        body += account_maintenance.render_accounts(rows, lambda row: _account_controls(row, csrf, requests))
     if owner:
         body += f'<p><a href="{c.BASE}accounts">Import or update downloader cookies over HTTPS</a></p>'
     body += '</section><section><h2>Login incident history</h2>'
@@ -165,6 +184,14 @@ def post(handler, route, form, cookies, owner, csrf_matches):
     elif action == 'logout' and operator:
         access.sign_out(operator)
         return handler.redirect(c.BASE + START, [_cookie(access.SESSION_COOKIE, '', 0)])
+    elif action == 'check':
+        platform, key = form.get('platform'), form.get('id')
+        if platform not in access.PLATFORMS or not key:
+            return handler.respond(400)
+        try:
+            login_health.request_check(platform, key)
+        except ValueError:
+            return handler.respond(409, 'The account cannot be checked now. Review its status in maintenance.')
     elif action == 'retry':
         from . import account_maintenance
         platform, key = form.get('platform'), form.get('id')

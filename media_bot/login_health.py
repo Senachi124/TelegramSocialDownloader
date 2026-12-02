@@ -7,6 +7,11 @@ from . import core
 
 
 PLATFORMS = ('instagram', 'youtube')
+REQUEST_COOLDOWN = 60
+PLATFORM_INTERVAL = 30
+MAX_PENDING = 8
+MAX_HISTORY = 128
+QUEUE_TTL = 10 * 60
 
 
 def recover_verified(platform, public_item, revision):
@@ -50,3 +55,122 @@ def observations():
     with core.db() as db:
         rows = db.execute('SELECT platform,account_id,revision,verified_at,login_failed_at FROM account_login_checks')
         return {(row['platform'], row['account_id'], row['revision']): row for row in rows}
+
+
+def _public_request(row):
+    return {key: row[key] or None for key in ('revision', 'state', 'requested_at', 'finished_at', 'retry_at')}
+
+
+def check_requests():
+    with core.db() as db:
+        return {(row['platform'], row['account_id']): _public_request(row)
+                for row in db.execute('SELECT * FROM account_check_requests')}
+
+
+def request_check(platform, account_id):
+    """Queue a check of the selected downloader credential, never a browser profile."""
+    if platform not in PLATFORMS or not isinstance(account_id, str) or not 0 < len(account_id) <= 128:
+        raise ValueError('Unknown or disabled downloader account.')
+    pool = core.rpc(core.SECRET_SOCKET, '/accounts')[platform]
+    account = next((row for row in pool['items'] if row['id'] == account_id
+                    and row['enabled'] and row['cookie_set']), None)
+    if not account:
+        raise ValueError('Unknown or disabled downloader account.')
+    key = (platform, account_id)
+    now = time.time()
+    def queue(db):
+        old = db.execute('SELECT * FROM account_check_requests WHERE platform=? AND account_id=?', key).fetchone()
+        pending = old and old['state'] in ('queued', 'running')
+        if old and old['revision'] == account['revision'] and (pending or old['retry_at'] > now):
+            return _public_request(old)
+        count = db.execute("SELECT count(*) FROM account_check_requests WHERE state IN ('queued','running')").fetchone()[0]
+        if not pending and count >= MAX_PENDING:
+            raise ValueError('The downloader sign-in check queue is full. Try again shortly.')
+        started = old['started_at'] if old else 0
+        retry = started + REQUEST_COOLDOWN if started and started + REQUEST_COOLDOWN > now else 0
+        db.execute("""INSERT OR REPLACE INTO account_check_requests
+                      (platform,account_id,revision,state,requested_at,started_at,finished_at,retry_at)
+                      VALUES (?,?,?,'queued',?,?,0,?)""", (*key, account['revision'], now, started, retry))
+        db.execute("""DELETE FROM account_check_requests WHERE rowid IN (
+                      SELECT rowid FROM account_check_requests WHERE state NOT IN ('queued','running')
+                      ORDER BY requested_at DESC LIMIT -1 OFFSET ?)""", (MAX_HISTORY - MAX_PENDING,))
+        return {'revision': account['revision'], 'state': 'queued', 'requested_at': now, 'finished_at': None,
+                'retry_at': retry or None}
+    return core.retry_write(queue)
+
+
+def _claim(db):
+    now = time.time()
+    # The process lock is held throughout the probe. Any remaining running row
+    # belongs to a process that stopped. Preserve its rate reservation on recovery.
+    db.execute("UPDATE account_check_requests SET state='queued' WHERE state='running'")
+    db.execute("""UPDATE account_check_requests SET state='cancelled',finished_at=?,retry_at=0
+                  WHERE state='queued' AND requested_at < ?""", (now, now - QUEUE_TTL))
+    row = db.execute("""SELECT q.* FROM account_check_requests q WHERE q.state='queued' AND q.retry_at<=?
+                        AND NOT EXISTS (SELECT 1 FROM account_check_requests recent
+                            WHERE recent.platform=q.platform AND recent.started_at>?)
+                        ORDER BY q.requested_at,q.platform,q.account_id LIMIT 1""",
+                     (now, now - PLATFORM_INTERVAL)).fetchone()
+    if row:
+        db.execute("""UPDATE account_check_requests SET state='running',started_at=?,retry_at=?
+                      WHERE platform=? AND account_id=?""", (now, now + REQUEST_COOLDOWN, row['platform'], row['account_id']))
+    return row
+
+
+def _probe(row):
+    from . import features
+    from .pool_checks import frozen
+
+    platform = row['platform']
+    until, _ = core.platform_cooldown(platform)
+    if until > time.time() or frozen() or not core.get_setting('enabled', False) or not features.download_enabled(platform):
+        return 'deferred', until
+    if platform == 'instagram':
+        from .instagram.maintenance import run
+    else:
+        from .youtube_maintenance import run
+    counts = run(row['account_id'], row['revision'])
+    if counts.get('updated') or counts.get('unchanged'):
+        return 'verified', 0
+    if counts.get('login_required'):
+        return 'login_required', 0
+    if counts.get('rate_limited') or counts.get('deferred'):
+        return 'deferred', core.platform_cooldown(platform)[0]
+    if counts.get('superseded') or not counts:
+        return 'cancelled', 0
+    return 'unverified', 0
+
+
+def run_next():
+    import fcntl
+
+    with core.db() as db:
+        if not db.execute("SELECT 1 FROM account_check_requests WHERE state IN ('queued','running') LIMIT 1").fetchone():
+            return
+    with (core.DATA / 'account-check.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        row = core.retry_write(_claim)
+        if not row:
+            return
+        try:
+            state, retry = _probe(row)
+        except Exception as error:
+            logging.getLogger(__name__).warning('Downloader sign-in check incomplete (%s)', type(error).__name__)
+            state, retry = 'unverified', 0
+        now = time.time()
+        core.retry_write(lambda db: db.execute("""UPDATE account_check_requests
+                         SET state=?, finished_at=?, retry_at=MAX(retry_at,?)
+                         WHERE platform=? AND account_id=? AND revision=? AND state='running'""",
+                         (state, now, retry, row['platform'], row['account_id'], row['revision'])))
+
+
+def run_requests(stop):
+    while not stop.is_set():
+        try:
+            run_next()
+        except Exception as error:
+            logging.getLogger(__name__).warning('Downloader sign-in queue delayed (%s)', type(error).__name__)
+        stop.wait(5)

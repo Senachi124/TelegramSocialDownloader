@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add an owner-only mode for account maintenance. Owners can open the server browser, check downloader credentials and retry eligible jobs using their usual web login.
+
 - Fix the optional maintenance desktop getting stuck on “Connecting” behind a restrictive nginx policy or when loading its browser modules in parallel. Keep a connection available for revoking an open viewer.
 
 - Let a paired maintenance operator request an account-specific downloader sign-in check after a repair and see its outcome before retrying jobs. Checks for separate accounts on one platform are spaced apart.

@@ -1,0 +1,144 @@
+"""Worker peer for account-scoped operations. Only status and media cross this socket."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import sys
+import tempfile
+import time
+
+from . import core
+from . import profile_protocol as wire
+
+SOCKET_DIR = Path('/run/tsm-profile-ops')
+
+
+def cooldown(platform, retry_at=0):
+    delay = max(900, min(86400, int(retry_at - time.time())))
+    if platform == 'youtube':
+        from .youtube_maintenance import extend_cooldown
+        return extend_cooldown(str(delay))
+    from .instagram.limits import extend_cooldown
+    return extend_cooldown(time.time() + delay, 'http_429')[0]
+
+
+def _reserve(platform, root, msg):
+    pos = msg.get('position')
+    if msg.get('budget') == 'media' and root and type(pos) is int and 1 <= pos <= wire.MAX_FILES:
+        core.reserve_media(platform, str(root / ('profile-media-' + str(pos))))
+    elif msg.get('budget') == 'instagram_request' and platform == 'instagram' and pos == 0:
+        from .instagram.policy import RequestWindow
+        RequestWindow(core.DATA / 'instagram-api-rate.sqlite3',
+                      policy={'windowMinutes': 1, 'maxRequests': 10, 'minIntervalSeconds': 6}).reserve()
+    else:
+        raise ValueError('Invalid budget reservation')
+
+
+def _files(stream, root, entries):
+    wire.manifest(entries)
+    with tempfile.TemporaryDirectory(prefix='.profile-', dir=root) as temp:
+        staged = []
+        for entry in entries:
+            name, size = entry['name'], entry['size']
+            path = Path(temp) / name
+            remaining = size
+            with path.open('xb') as dst:
+                while remaining:
+                    block = stream.read(min(remaining, 256 * 1024))
+                    if not block:
+                        raise ValueError('Incomplete profile media')
+                    dst.write(block)
+                    remaining -= len(block)
+            staged.append((path, root / name, size))
+        # Compare retries before publishing any newly received media.
+        for path, target, _ in staged:
+            if target.is_symlink():
+                raise ValueError('Invalid job file')
+            if target.exists():
+                with path.open('rb') as left, target.open('rb') as right:
+                    if hashlib.file_digest(left, 'sha256').digest() != hashlib.file_digest(right, 'sha256').digest():
+                        raise ValueError('Existing job file differs')
+        for path, target, _ in staged:
+            if not target.exists():
+                os.link(path, target)
+        return [dict(path=str(target), name=target.name, size=size) for _, target, size in staged]
+
+
+def operate(platform, slot, operation, *, root=None, subject=None):
+    if wire.slot_platform(slot) != platform:
+        raise ValueError('Browser platform mismatch')
+    if root is not None:
+        operation = dict(operation, subject=subject)
+    operation = wire.request(platform, operation)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(100 if root is None else 1800)
+        sock.connect(str(SOCKET_DIR / (slot + '.sock')))
+        sock.sendall(wire.packet(operation))
+        with sock.makefile('rb') as stream:
+            limited = None
+            for _ in range(512):
+                result = wire.read(stream)
+                if 'budget' not in result:
+                    break
+                from .instagram.policy import WindowBlocked
+                try:
+                    _reserve(platform, root, result)
+                except (core.RateLimited, WindowBlocked) as error:
+                    limited = error
+                sock.sendall(wire.packet({'allow': limited is None}))
+                if limited:
+                    return {'state': 'rate_limited', 'failure': 'quota', 'files': [], 'code': 1,
+                            'auth_required': False, 'retry_at': limited.until,
+                            'wait_reason': 'quota' if isinstance(limited, core.RateLimited) else 'platform'}
+            else:
+                raise ValueError('Profile request budget exceeded')
+            state = result.get('state')
+            if state not in wire.STATES:
+                raise ValueError('Invalid browser status')
+            fingerprint = result.get('subject') or ''
+            if fingerprint and not re.fullmatch('[0-9a-f]{64}', fingerprint):
+                raise ValueError('Invalid browser identity')
+            if state == 'rate_limited':
+                until = cooldown(platform, result.get('retry_at', 0))
+            else:
+                until = 0
+            if root is None:
+                return {'state': state, 'subject': fingerprint}
+            failure = result.get('failure') or ''
+            if failure not in wire.FAILURES:
+                failure = 'unknown'
+            if state != 'verified':
+                failure = failure or state
+            if state == 'verified' and (not fingerprint or fingerprint != subject):
+                failure = 'login_required'
+            files = _files(stream, root, result['files']) if not failure else []
+            if not (files or failure):
+                failure = 'extractor_error'
+            return dict(code=int(bool(failure)), retry_at=until, auth_required=failure == 'login_required',
+                        failure=failure, wait_reason='platform' if until else '', files=files,
+                        cookie_used=state == 'verified', oversize=failure == 'too_large')
+
+
+def check(platform, slot):
+    try:
+        return operate(platform, slot, {'op': 'check'})
+    except (OSError, ValueError, KeyError):
+        return {'state': 'unknown', 'subject': ''}
+
+
+def main():
+    data = json.load(sys.stdin)
+    root = Path(data['root'])
+    try:
+        result = operate(data['platform'], data['browser_profile'],
+                         dict(op='capture', url=data['url'], mode=data['mode'], preferences=data['preferences']),
+                         root=root, subject=data['browser_subject'])
+    except (OSError, ValueError, TypeError, KeyError):
+        result = dict(code=1, retry_at=0, auth_required=False, failure='network_error', files=[])
+    (root / 'result.json').write_text(json.dumps(result), encoding='utf-8')
+
+
+if __name__ == '__main__':
+    main()

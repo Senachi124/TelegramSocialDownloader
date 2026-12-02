@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Owners can verify and link a separate server browser to each downloader account. Profile-backed jobs and sign-in checks use the selected browser profile on the server.
+
 - Add an owner-only mode for account maintenance. Owners can open the server browser, check downloader credentials and retry eligible jobs using their usual web login.
 
 - Fix the optional maintenance desktop getting stuck on “Connecting” behind a restrictive nginx policy or when loading its browser modules in parallel. Keep a connection available for revoking an open viewer.

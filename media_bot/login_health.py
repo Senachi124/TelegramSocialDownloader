@@ -58,7 +58,7 @@ def observations():
 
 
 def _public_request(row):
-    return {key: row[key] or None for key in ('revision', 'state', 'requested_at', 'finished_at', 'retry_at')}
+    return {key: row[key] or None for key in ('revision', 'state', 'requested_at', 'finished_at', 'retry_at', 'candidate_profile')}
 
 
 def check_requests():
@@ -67,21 +67,22 @@ def check_requests():
                 for row in db.execute('SELECT * FROM account_check_requests')}
 
 
-def request_check(platform, account_id):
-    """Queue a check of the selected downloader credential, never a browser profile."""
+def request_check(platform, account_id, *, candidate_profile="", expected_revision=None):
+    """Queue a check against one revision of the selected account."""
     if platform not in PLATFORMS or not isinstance(account_id, str) or not 0 < len(account_id) <= 128:
         raise ValueError('Unknown or disabled downloader account.')
     pool = core.rpc(core.SECRET_SOCKET, '/accounts')[platform]
     account = next((row for row in pool['items'] if row['id'] == account_id
-                    and row['enabled'] and row['cookie_set']), None)
-    if not account:
+                    and ((row['enabled'] and (row['cookie_set'] or row.get('browser_profile') or candidate_profile))
+                         or (candidate_profile and row.get('pending_profile')))), None)
+    if not account or (candidate_profile and expected_revision != account["revision"]):
         raise ValueError('Unknown or disabled downloader account.')
     key = (platform, account_id)
     now = time.time()
     def queue(db):
         old = db.execute('SELECT * FROM account_check_requests WHERE platform=? AND account_id=?', key).fetchone()
         pending = old and old['state'] in ('queued', 'running')
-        if old and old['revision'] == account['revision'] and (pending or old['retry_at'] > now):
+        if old and old['revision'] == account['revision'] and old['candidate_profile'] == candidate_profile and (pending or old['retry_at'] > now):
             return _public_request(old)
         count = db.execute("SELECT count(*) FROM account_check_requests WHERE state IN ('queued','running')").fetchone()[0]
         if not pending and count >= MAX_PENDING:
@@ -89,13 +90,13 @@ def request_check(platform, account_id):
         started = old['started_at'] if old else 0
         retry = started + REQUEST_COOLDOWN if started and started + REQUEST_COOLDOWN > now else 0
         db.execute("""INSERT OR REPLACE INTO account_check_requests
-                      (platform,account_id,revision,state,requested_at,started_at,finished_at,retry_at)
-                      VALUES (?,?,?,'queued',?,?,0,?)""", (*key, account['revision'], now, started, retry))
+                      (platform,account_id,revision,state,requested_at,started_at,finished_at,retry_at,candidate_profile)
+                      VALUES (?,?,?,'queued',?,?,0,?,?)""", (*key, account['revision'], now, started, retry, candidate_profile))
         db.execute("""DELETE FROM account_check_requests WHERE rowid IN (
                       SELECT rowid FROM account_check_requests WHERE state NOT IN ('queued','running')
                       ORDER BY requested_at DESC LIMIT -1 OFFSET ?)""", (MAX_HISTORY - MAX_PENDING,))
         return {'revision': account['revision'], 'state': 'queued', 'requested_at': now, 'finished_at': None,
-                'retry_at': retry or None}
+                'retry_at': retry or None, 'candidate_profile': candidate_profile or None}
     return core.retry_write(queue)
 
 
@@ -125,6 +126,13 @@ def _probe(row):
     until, _ = core.platform_cooldown(platform)
     if until > time.time() or frozen() or not core.get_setting('enabled', False) or not features.download_enabled(platform):
         return 'deferred', until
+    from . import profile_jobs
+    account = next((a for a in core.rpc(core.SECRET_SOCKET, '/accounts')[platform]['items']
+                    if a['id'] == row['account_id']), None)
+    if not account:
+        return 'cancelled', 0
+    if row['candidate_profile'] or account.get('browser_profile'):
+        return profile_jobs.probe(row, account)
     if platform == 'instagram':
         from .instagram.maintenance import run
     else:
@@ -163,8 +171,8 @@ def run_next():
         now = time.time()
         core.retry_write(lambda db: db.execute("""UPDATE account_check_requests
                          SET state=?, finished_at=?, retry_at=MAX(retry_at,?)
-                         WHERE platform=? AND account_id=? AND revision=? AND state='running'""",
-                         (state, now, retry, row['platform'], row['account_id'], row['revision'])))
+                         WHERE platform=? AND account_id=? AND revision=? AND requested_at=? AND candidate_profile=? AND state='running'""",
+                         (state, now, retry, row['platform'], row['account_id'], row['revision'], row['requested_at'], row['candidate_profile'])))
 
 
 def run_requests(stop):

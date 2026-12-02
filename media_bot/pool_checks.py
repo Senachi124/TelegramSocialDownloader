@@ -188,7 +188,8 @@ def _unavailable(pool):
 
 
 def _eligible(selected, item):
-    return (item and item['enabled'] and item.get('cookie_set') and
+    return (item and item['enabled'] and (item.get('cookie_set') or item.get('browser_profile')) and
+            (selected.get('browser_profile') or '') == (item.get('browser_profile') or '') and
             item['revision'] == selected['revision'])
 
 
@@ -227,7 +228,7 @@ def _run(check):
               and not selected.get('cookies') and not pool['items'])
     if public:
         label, revision = PUBLIC_LABEL, None
-    elif not selected.get('cookies'):
+    elif not (selected.get('cookies') or selected.get('browser_profile')):
         return 'skipped', _unavailable(pool)
     elif not _eligible(selected, item):
         return 'skipped', 'Account or cookie settings changed. Run the check again.'
@@ -246,6 +247,9 @@ def _run(check):
         root.mkdir(mode=0o700)
     try:
         job = {'id': check['id'], 'platform': platform, 'url': _post(platform, check['url']), 'mode': 'post'}
+        if selected.get('browser_profile'):
+            job['browser_profile'] = selected['browser_profile']
+            job['browser_subject'] = selected['browser_subject']
         if platform == 'youtube' and not public:
             job.update(account_id=selected['id'], account_revision=revision)
         deadline = time.monotonic() + CAPTURE_TIMEOUT

@@ -310,12 +310,26 @@ def _select_account(job, platform):
     if platform in ('threads', 'youtube') and credential.get('public') and not job.get('account_id'):
         return None, {}
     cookies = credential.get('cookies', {})
-    if cookies:
+    job.pop('browser_profile', None)
+    job.pop('browser_subject', None)
+    if credential.get('browser_profile'):
+        job['browser_profile'] = credential['browser_profile']
+        job['browser_subject'] = credential['browser_subject']
+    if cookies or job.get('browser_profile'):
         c.update(job['id'], account_id=credential['id'])
         job['account_id'] = credential['id']
         if platform == 'youtube':
             job['account_revision'] = credential['revision']
     return credential, cookies
+
+
+def _profile_current(platform, credential):
+    if not credential or not credential.get('browser_profile'):
+        return True
+    pool = c.rpc(c.SECRET_SOCKET, '/accounts')[platform]
+    return any(item['id'] == credential['id'] and item['revision'] == credential['revision']
+               and item['enabled'] and item.get('browser_profile') == credential['browser_profile']
+               for item in pool['items'])
 
 
 def _report_account(platform, credential, result):
@@ -396,11 +410,14 @@ def download(job):
     platform=job['platform'];label=accounts.LABELS[platform]
     if _defer_active_cooldown(job):return False
     credential, cookies = _select_account(job, platform)
-    if credential is not None and not cookies:
+    if credential is not None and not (cookies or job.get('browser_profile')):
         transition(job,label+' 帳號池沒有可用 Cookie，請管理員更新或啟用已綁定帳號',state='paused');return False
     disk_ok();status(job,label+' 下載中（使用已保存 Cookie）' if platform=='tiktok' else label+' 下載中')
     result=capture(job,cookies)
     if result is None or cancelled(job):return False
+    if not _profile_current(platform, credential):
+        transition(job, 'Browser profile assignment changed. Retry the job.', state='paused')
+        return False
     from . import preferences
     preferences.record_notice(job['id'],result.get('preference_notice'))
     if _cancel_oversized(job,result):return False
@@ -508,7 +525,7 @@ def process_batch(job):
             _batch_next(job);return
         platform=item['platform'];label=accounts.LABELS[platform]
         credential, cookies = _select_account(job, platform)
-        if credential is not None and not cookies:
+        if credential is not None and not (cookies or job.get('browser_profile')):
             if platform in ('threads','youtube'):
                 transition(job,label+' 此工作帳號不可用，請更新或啟用已綁定帳號',state='paused');return
             raise ValueError(label+' 帳號池沒有可用 Cookie，請管理員更新')
@@ -527,6 +544,9 @@ def process_batch(job):
                 transition(job,str(error),state='paused');return
             raise
         if result is None or cancelled(job):return
+        if not _profile_current(platform, credential):
+            transition(job, 'Browser profile assignment changed. Retry the job.', state='paused')
+            return
         from . import preferences
         preferences.record_notice(job['id'],result.get('preference_notice'))
         if _cancel_oversized(job,result):return

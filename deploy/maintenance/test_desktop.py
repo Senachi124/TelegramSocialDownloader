@@ -23,9 +23,24 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         root = Path(self.tmp.name)
         self.valid = True
         self.calls = 0
+        self.slow_checks = 0
+        self.peak_slow_checks = 0
+        self.slow_delay = 0
+        self.burst_started = asyncio.Event()
 
         async def auth(request):
             self.calls += 1
+            cookie = request.headers.get('Cookie')
+            if cookie == 'mb=burst':
+                self.slow_checks += 1
+                self.peak_slow_checks = max(self.peak_slow_checks, self.slow_checks)
+                if self.slow_checks == 2:
+                    self.burst_started.set()
+                try:
+                    await asyncio.sleep(self.slow_delay)
+                finally:
+                    self.slow_checks -= 1
+                return web.Response(status=204)
             if (self.valid and request.headers.get('Host') == 'example.test' and
                     request.headers.get('Cookie') == 'mb=synthetic' and
                     request.match_info['platform'] == 'instagram'):
@@ -94,6 +109,29 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         response = await self.session.get(self.gateway.make_url(self.path), headers=self.headers)
         self.assertEqual(response.status, 403)
         await response.read()
+
+    async def test_asset_burst_preserves_active_deadlines_and_live_revocation(self):
+        url = self.gateway.make_url(self.path + 'ws')
+        async with self.session.ws_connect(url, headers=self.headers, origin='https://example.test',
+                                           protocols=('binary',)) as ws:
+            await ws.receive_bytes()
+            self.slow_delay = 0.4
+            async def load_module():
+                async with self.session.get(self.gateway.make_url(self.path + 'viewer.js'),
+                                            headers=self.headers | {'Cookie': 'mb=burst'}) as response:
+                    return response.status
+            burst = asyncio.gather(*(load_module() for _ in range(16)))
+            try:
+                await asyncio.wait_for(self.burst_started.wait(), 2)
+                self.valid = False
+                self.assertIn((await asyncio.wait_for(ws.receive(), 3)).type, (WSMsgType.CLOSE, WSMsgType.CLOSED))
+                self.assertFalse(burst.done())
+                self.assertEqual(await asyncio.wait_for(burst, 6), [200] * 16)
+                self.assertEqual(self.peak_slow_checks, 2)
+            finally:
+                if not burst.done():
+                    burst.cancel()
+                    await asyncio.gather(burst, return_exceptions=True)
 
 
 @unittest.skipUnless(shutil.which('nginx'), 'requires nginx')

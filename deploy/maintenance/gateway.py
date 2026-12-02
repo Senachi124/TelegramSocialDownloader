@@ -44,14 +44,18 @@ def app_for(cfg):
     assets = Path(cfg['assets']).resolve()
     source = Path(__file__).resolve().parent
     auth = None
+    # The web application's Unix listener accepts a small burst. The viewer
+    # imports dozens of modules at once. Reserve a third connection for live
+    # revocation checks while at most two page requests contact the listener.
+    page_checks = asyncio.Semaphore(2)
 
     async def lifetime(app):
         nonlocal auth
-        async with ClientSession(connector=UnixConnector(path=cfg['web_socket']), cookie_jar=DummyCookieJar(),
+        async with ClientSession(connector=UnixConnector(path=cfg['web_socket'], limit=3), cookie_jar=DummyCookieJar(),
                                  timeout=ClientTimeout(total=2), trust_env=False) as auth:
             yield
 
-    async def authorized(request, platform):
+    async def check_session(request, platform):
         cookie = request.headers.get('Cookie', '')
         if not cookie or len(cookie) > 8192:
             return False
@@ -61,6 +65,16 @@ def app_for(cfg):
             async with auth.get(url, headers={'Cookie': cookie}, allow_redirects=False) as response:
                 return response.status == 204
         except (ClientError, OSError, TimeoutError):
+            return False
+
+    async def authorized(request, platform):
+        try:
+            # Queueing for a module must not consume its two-second upstream
+            # timeout. Bound the complete wait if the authority stops serving.
+            async with asyncio.timeout(15):
+                async with page_checks:
+                    return await check_session(request, platform)
+        except TimeoutError:
             return False
 
     async def socket_view(request, platform):
@@ -98,7 +112,7 @@ def app_for(cfg):
             async def guard():
                 while True:
                     await asyncio.sleep(2)
-                    if not await authorized(request, platform):
+                    if not await check_session(request, platform):
                         break
 
             jobs = {asyncio.create_task(action()) for action in (from_desktop, to_desktop, guard)}

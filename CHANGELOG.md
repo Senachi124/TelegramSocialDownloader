@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Fix the optional maintenance desktop getting stuck on “Connecting” when its nginx virtual host also sets a restrictive Content Security Policy.
+- Fix the optional maintenance desktop getting stuck on “Connecting” behind a restrictive nginx policy or when loading its browser modules in parallel. Keep a connection available for revoking an open viewer.
 
 - Let a paired maintenance operator request an account-specific downloader sign-in check after a repair and see its outcome before retrying jobs. Checks for separate accounts on one platform are spaced apart.
 

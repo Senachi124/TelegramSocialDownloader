@@ -9,6 +9,7 @@ from urllib.parse import urlencode
 from .. import accounts, browser_profiles, core as c, error_log, pool_checks
 from ..instagram.limit_messages import describe as instagram_limit_message
 from . import account_maintenance
+from .actions import accounts_path
 
 
 STYLE = files(__package__).joinpath('console.css').read_text(encoding='utf-8')
@@ -252,19 +253,17 @@ def _browser_controls(platform, item, entry, gateway):
     generation = item.get('profile_generation', '')
     if not browser_profiles.valid_slot(platform, slot):
         return '<p class="muted">A dedicated browser is currently unavailable for this account.</p>'
-    ordinal = slot.partition('-')[2] or '1'
-    body = f'<p><strong>Dedicated browser</strong> · {accounts.LABELS[platform]} {ordinal}</p>'
     if item.get('browser_state') == 'waiting':
-        return body + (f'<p class="muted">Preparing this account’s browser. '
-                       f'<a href="{c.BASE}accounts?platform={platform}#{platform}">Refresh status</a></p>')
+        url = escape(c.BASE + accounts_path(platform, account_id=item['id']), quote=True)
+        return f'<p class="muted">Preparing this account’s browser. <a href="{url}">Refresh status</a></p>'
     if (item.get('browser_state') != 'ready' or not isinstance(generation, str)
             or not re.fullmatch('[0-9a-f]{32}', generation)):
-        return body + '<p class="muted">This browser is currently unavailable.</p>'
+        return '<p class="muted">This browser is currently unavailable.</p>'
     if gateway:
         url = f'{c.BASE}maintenance/desktop/{slot}/{generation}/'
-        body += f'<a class="browser-link" href="{url}" target="_blank" rel="noopener">Open account browser ↗</a>'
+        body = f'<a class="browser-link" href="{url}" target="_blank" rel="noopener">Open account browser ↗</a>'
     else:
-        body += '<p class="muted">The browser gateway is offline.</p>'
+        body = '<p class="muted">The browser gateway is offline.</p>'
     if not item.get('browser_profile') and (item['enabled'] or item.get('pending_profile')):
         body += form('maintenance/use-profile', entry, button('Verify and use dedicated browser'))
         if item.get('cookie_set'):
@@ -282,31 +281,42 @@ def _account_record(platform, prefix, item, primary, maintenance=None, *, checks
         result = instagram_limit_message(item['last_result'], 'en')
     if item.get('browser_profile') and item['last_result'] == 'auth_required':
         result = 'Sign in again in this account’s browser'
-    body = (f'<article class="account-card"><div class="section-head"><h3>{label}</h3>'
-            + _credential_state(item['enabled'], primary) + '</div>')
+    key = escape(item['id'], quote=True)
+    body = (f'<article class="account-card" id="account-{key}" aria-labelledby="name-{key}">'
+            f'<header class="account-card-head"><h3 class="account-identity" id="name-{key}">{label}</h3>'
+            + _credential_state(item['enabled'], primary) + '</header>')
     if item.get('pending_profile'):
         source = 'Awaiting browser verification'
     elif item.get('browser_profile'):
         source = 'Dedicated browser'
     else:
         source = 'Imported cookies'
-    body += f'<p><strong>Download sign-in method</strong> · {source}</p>'
+    has_browser = platform in ('instagram', 'youtube')
+    facts = [f'<div><dt>Download sign-in method</dt><dd>{source}</dd></div>']
+    slot = item.get('owned_profile', '')
+    if has_browser and browser_profiles.valid_slot(platform, slot):
+        ordinal = slot.partition('-')[2] or '1'
+        facts.append(f'<div><dt>Dedicated browser</dt><dd>{accounts.LABELS[platform]} {ordinal}</dd></div>')
     status = account_maintenance.STATUS_TEXT[maintenance['status']] if maintenance else ''
     detail = ' · '.join(dict.fromkeys(filter(None, (status, result))))
-    body += f'<p>{escape(detail)}</p>'
-    if platform in ('instagram', 'youtube'):
-        body += '<div class="account-actions">' + _browser_controls(platform, item, entry, gateway) + '</div>'
-    if maintenance:
-        body += maintenance_console.account_checks(maintenance, session_fields, checks or {}, True)
-        body += '<details><summary>Sign-in dates</summary>' + account_maintenance.dates(maintenance) + '</details>'
-    if platform in ('instagram', 'youtube'):
+    facts.append(f'<div><dt>Latest status</dt><dd>{escape(detail)}</dd></div>')
+    body += '<dl class="account-facts">' + ''.join(facts) + '</dl>'
+    if has_browser:
+        body += '<div class="account-browser-tools">' + _browser_controls(platform, item, entry, gateway) + '</div>'
+    body += '<div class="account-details">'
+    if has_browser:
         title = 'Use imported cookies' if item.get('browser_profile') or item.get('pending_profile') else 'Update imported cookies'
         body += f'<details><summary>{title}</summary>' + _account_edit(platform, entry, item) + '</details>'
+    if maintenance:
+        body += ('<details><summary>Sign-in checks and dates</summary><div class="account-checks">'
+                 + maintenance_console.account_checks(maintenance, session_fields, checks or {}, True)
+                 + '</div>' + account_maintenance.dates(maintenance) + '</details>')
+    body += '<details class="account-settings"><summary>Manage account</summary>'
+    if has_browser:
         rename = field('label', 'Account name', value=item['label'], attrs='maxlength="60" required')
-        body += '<details><summary>Rename account</summary>' + form('account', entry, rename + button('Save name', 'save')) + '</details>'
+        body += form('account', entry, rename + button('Save name', 'save'))
     else:
-        body += (f'<details><summary aria-label="Edit account {label}">Edit name or import cookies</summary>'
-                 + _account_edit(platform, entry, item) + '</details>')
+        body += _account_edit(platform, entry, item)
     controls = _credential_actions(item, primary, 'account')
     if controls:
         body += form('account', entry, controls)
@@ -319,7 +329,7 @@ def _account_record(platform, prefix, item, primary, maintenance=None, *, checks
         body += ('<details><summary>Delete account…</summary><p>This permanently removes this account.'
                  + warning + '</p>' + form('account', entry, confirm + button('Delete account permanently', 'delete', kind='danger'))
                  + '</details>')
-    return body + '</article>'
+    return body + '</details></div></article>'
 
 
 def _pool_check(platform, hidden, polling, downloads):
@@ -333,7 +343,8 @@ def _pool_check(platform, hidden, polling, downloads):
         body += f'<p>Last check: {result}</p>'
         pending = check['state'] == 'queued' and check['requested'] >= time.time() - pool_checks.QUEUE_TTL
         if pending or check['state'] == 'running':
-            return body + f'<a href="{c.BASE}accounts?platform={platform}#{platform}">Refresh check status</a>'
+            url = escape(c.BASE + accounts_path(platform, general=True), quote=True)
+            return body + f'<a href="{url}">Refresh check status</a>'
     if not polling:
         return body + f'<p><a href="{c.BASE}">Enable Telegram polling</a> to test a download.</p>'
     if not downloads:
@@ -343,50 +354,8 @@ def _pool_check(platform, hidden, polling, downloads):
     return body + form('pool-check/' + platform, hidden, controls)
 
 
-def pools(hidden, selected_platform=None):
-    from .. import features, login_health
-    from . import maintenance_console
-
-    data = c.rpc(c.SECRET_SOCKET, '/accounts')
-    flags = features.snapshot()
-    polling = c.get_setting('enabled', False)
-    health = {(row['platform'], row['id']): row for row in account_maintenance.list_accounts(data)}
-    platform = selected_platform if selected_platform in accounts.PLATFORMS else 'instagram'
-    tabs = ''.join(f'<a href="{c.BASE}accounts?platform={key}#{key}"'
-                   + (' aria-current="page"' if key == platform else '') + f'>{accounts.LABELS[key]}</a>'
-                   for key in accounts.PLATFORMS)
-    sections = ['<nav class="account-tabs" aria-label="Account platforms">' + tabs + '</nav>']
-    checks = login_health.check_requests()
-    gateway = maintenance_console._can_connect()
-    pool = data[platform]
-    items = pool['items']
-    enabled = sum(item['enabled'] for item in items)
-    count = f'{enabled} of {len(items)} enabled' if items else 'No accounts'
-    if items and pool['policy'] == 'primary':
-        primary = next((item['label'] for item in items if item['id'] == pool['primary']), None)
-        count += f' · Primary: {primary}' if primary else ' · No primary selected'
-    elif items:
-        count += ' · Rotation'
-    prefix = hidden + hidden_field('platform', platform)
-    label = accounts.LABELS[platform]
-    section = f'<section class="pool" id="{platform}"><h2>{label}</h2><p>{escape(count)}</p>'
-    if platform == 'instagram':
-        until, _ = c.platform_cooldown(platform)
-        if until > time.time():
-            section += ('<p class="callout">Instagram requests are paused until at least '
-                        + account_maintenance.date(until) + '. Refresh for the latest status.</p>')
-        section += ('<details><summary>Instagram browser shows HTTP 429?</summary>'
-                    '<p>Instagram is limiting requests. Keep the current browser and sign-in method. '
-                    'Wait before retrying. If you see HTTP 429 in the browser, you can pause automated '
-                    'Instagram requests for at least 15 minutes.</p>'
-                    + form('instagram-pause', hidden, button('Report HTTP 429 and pause Instagram', kind='secondary'))
-                    + '</details>')
-    for item in items:
-        row = health.get((platform, item['id']))
-        section += _account_record(platform, prefix, item, pool['primary'] == item['id'], row,
-                                   checks=checks, gateway=gateway, session_fields=hidden)
-    if not items and platform in ('threads', 'youtube'):
-        section += '<p>Downloads can use public access while this pool is empty.</p>'
+def _add_accounts(platform, prefix):
+    section = '<section class="account-add-panel"><h3>Add account</h3>'
     if platform in ('instagram', 'youtube'):
         section += ('<details><summary>Add account with a browser</summary>'
                     + form('maintenance/add-profile-account', prefix,
@@ -394,17 +363,82 @@ def pools(hidden, selected_platform=None):
                            + button('Create browser account')) + '</details>')
     section += ('<details><summary>Add account with cookies</summary>'
                 + _account_edit(platform, prefix + hidden_field('id', '')) + '</details>')
+    return section + '</section>'
+
+
+def _platform_settings(platform, pool, hidden, prefix, pause):
+    from .. import features
+    from . import maintenance_console
+
+    label = accounts.LABELS[platform]
+    section = (f'<section class="platform-settings"><h2>{label} settings</h2>'
+               f'<p>Download settings apply to all {label} accounts.</p>' + pause)
     choices = [('primary', 'Use primary account'), ('round_robin', 'Rotate enabled accounts')]
     options = ''.join(f'<option value="{value}"{" selected" if pool["policy"] == value else ""}>{title}</option>'
                       for value, title in choices)
     controls = f'<label>Account selection<select name="policy">{options}</select></label>'
-    if items and pool['policy'] == 'primary' and not pool['primary']:
+    if pool['items'] and pool['policy'] == 'primary' and not pool['primary']:
         controls += '<p>Choose an enabled account as primary or switch to rotation.</p>'
-    section += ('<details><summary>Download settings and test</summary>'
-                + form('account', prefix, controls + button('Save selection', 'policy', kind='secondary'))
-                + _pool_check(platform, hidden, polling, flags['download_' + platform]) + '</details>')
-    sections.extend([section + '</section>', maintenance_console.owner_extras(hidden)])
-    return ''.join(sections)
+    section += form('account', prefix, controls + button('Save selection', 'policy', kind='secondary'))
+    section += _pool_check(platform, hidden, c.get_setting('enabled', False), features.snapshot()['download_' + platform])
+    if platform == 'instagram':
+        section += ('<details><summary>Instagram browser shows HTTP 429?</summary>'
+                    '<p>If Instagram returns HTTP 429 in noVNC, pause automated Instagram requests '
+                    'for at least 15 minutes before trying again.</p>'
+                    + form('instagram-pause', hidden, button('Report HTTP 429 and pause Instagram', kind='secondary'))
+                    + '</details>')
+    return (section + '</section><section class="service-settings"><h2>Across all platforms</h2>'
+            + maintenance_console.owner_extras(prefix) + '</section>')
+
+
+def _settings_link(label, platform, general, current):
+    url = escape(c.BASE + accounts_path(platform, general=general), quote=True)
+    selected = ' aria-current="page"' if current else ''
+    return f'<a href="{url}"{selected}>{label}</a>'
+
+
+def pools(hidden, selected_platform=None, scope=''):
+    from .. import login_health
+    from . import maintenance_console
+
+    platform = selected_platform if selected_platform in accounts.PLATFORMS else 'instagram'
+    general = scope == 'general'
+    data = c.rpc(c.SECRET_SOCKET, '/accounts')
+    pool = data[platform]
+    prefix = hidden + hidden_field('platform', platform)
+    scope_tabs = (_settings_link('Account settings', platform, False, not general)
+                  + _settings_link('General settings', platform, True, general))
+    platform_tabs = ''.join(_settings_link(accounts.LABELS[key], key, general, key == platform)
+                            for key in accounts.PLATFORMS)
+    workspace = (f'<div class="accounts-workspace" id="{platform}">'
+                 f'<nav class="account-scope-tabs" aria-label="Settings scope">{scope_tabs}</nav>'
+                 f'<nav class="account-tabs" aria-label="Account platforms">{platform_tabs}</nav>')
+    pause = ''
+    if platform == 'instagram':
+        until, _ = c.platform_cooldown(platform)
+        if until > time.time():
+            pause = '<p class="callout">Instagram requests are paused until at least ' + account_maintenance.date(until) + '.'
+            if not general:
+                url = escape(c.BASE + accounts_path(platform, general=True), quote=True)
+                pause += f' <a href="{url}">View Instagram settings</a>'
+            pause += '</p>'
+    if general:
+        return workspace + _platform_settings(platform, pool, hidden, prefix, pause) + '</div>'
+
+    items = pool['items']
+    count = f'{sum(item["enabled"] for item in items)} of {len(items)} enabled' if items else 'No accounts'
+    section = (f'<div class="account-list-head"><h2>{accounts.LABELS[platform]} accounts</h2>'
+               f'<p>{count}</p></div>' + pause)
+    if items:
+        health = {(row['platform'], row['id']): row for row in account_maintenance.list_accounts(data)}
+        checks = login_health.check_requests()
+        gateway = maintenance_console._can_connect()
+        cards = (_account_record(platform, prefix, item, pool['primary'] == item['id'], health.get((platform, item['id'])),
+                                 checks=checks, gateway=gateway, session_fields=hidden) for item in items)
+        section += '<div class="accounts-list">' + ''.join(cards) + '</div>'
+    elif platform in ('threads', 'youtube'):
+        section += '<p>Downloads can use public access while this pool is empty.</p>'
+    return workspace + section + _add_accounts(platform, prefix) + '</div>'
 
 
 def keys(hidden):

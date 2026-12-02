@@ -15,7 +15,7 @@ import time
 from urllib.request import Request
 from zoneinfo import ZoneInfo
 
-from . import core, features, youtube_cookies
+from . import core, features, login_health, youtube_cookies
 from .pool_checks import frozen
 
 HOST = 'www.youtube.com'
@@ -156,6 +156,9 @@ def check_session(cookies):
         youtube_cookies.load_into(jar, cookies)
         jar.add_cookie_header(request)
     except (TypeError, ValueError):
+        expiry = youtube_cookies.auth_cookie_deadline(cookies)
+        if expiry is not None and expiry <= time.time():
+            return 'login_required', None
         return 'invalid_cookies', None
     names = {pair.partition('=')[0].strip() for pair in request.get_header('Cookie', '').split(';')}
     if not names.intersection(youtube_cookies.AUTH_NAMES):
@@ -209,20 +212,31 @@ def run():
         if not available():
             counts['deferred'] += 1
             break
-        snapshot = core.rpc(core.SECRET_SOCKET, '/youtube-refresh/snapshot', {'id': item['id']})
+        lookup = {'id': item['id']}
+        if item.get('last_result') == 'auth_required':
+            lookup.update(revision=item['revision'], failed_at=item['last_result_at'])
+        snapshot = core.rpc(core.SECRET_SOCKET, '/youtube-refresh/snapshot', lookup)
         if not snapshot:
             counts['superseded'] += 1
             continue
+        started = time.time()
         status, fresh = check_session(snapshot['cookies'])
         if status == 'valid':
             if not available():
                 counts['deferred'] += 1
                 break
+            if not login_health.recover_verified('youtube', item, snapshot['revision']):
+                counts['superseded'] += 1
+                continue
             result = core.rpc(core.SECRET_SOCKET, '/youtube-refresh/result',
                               {'id': snapshot['id'], 'revision': snapshot['revision'], 'cookies': fresh})
             status = result.get('status')
-            if status not in ('updated', 'unchanged', 'superseded'):
+            if status in ('updated', 'unchanged'):
+                login_health.record('youtube', item['id'], result['revision'], verified=True, observed=started)
+            elif status != 'superseded':
                 status = 'broker_error'
+        elif status == 'login_required':
+            login_health.record('youtube', item['id'], snapshot['revision'], verified=False, observed=started)
         counts[status] += 1
         if status in ('deferred', 'rate_limited'):
             break

@@ -6,7 +6,7 @@ import time
 
 from requests.cookies import RequestsCookieJar
 
-from .. import accounts, core
+from .. import accounts, core, login_health
 from .policy import RequestWindow
 
 
@@ -51,7 +51,7 @@ def apply_result(data, request):
     """Called inside the serialized broker after network I/O has finished."""
     from .cookie_refresh import expected_identity
     account = enabled_account(data, request['id'])
-    if not account or account['revision'] != request['revision']:
+    if not account or account['revision'] != request['revision'] or account['last_result'] == 'auth_required':
         return 'superseded'
     cookies = request['cookies']
     if (not isinstance(cookies, dict) or not cookies.get('sessionid') or not cookies.get('csrftoken') or
@@ -98,6 +98,7 @@ def run():
         if not identity:
             counts['identity_unavailable'] += 1
             continue
+        started = time.time()
         status, fresh = check(jar, identity, detailed_limit=True)
         if status in ('http_429', 'upstream_restriction', 'rate_limited'):
             limiter.block(reason='unknown' if status == 'rate_limited' else status)
@@ -112,11 +113,18 @@ def run():
             if not all(row['cookies'].get(key) for key in ('sessionid', 'csrftoken')):
                 counts['missing_required_cookie'] += 1
                 continue
+        if status in ('updated', 'unchanged') and not login_health.recover_verified('instagram', item, row['revision']):
+            counts['superseded'] += 1
+            continue
+        if status == 'updated':
             try:
                 status = rpc('/instagram-refresh/result', row)['status']
             except ValueError:
                 counts['broker_rejected'] += 1
                 continue
+        if status in ('updated', 'unchanged', 'login_required'):
+            revision = row['revision'] + (1 if status == 'updated' else 0)
+            login_health.record('instagram', item['id'], revision, verified=status != 'login_required', observed=started)
         counts['upstream_error' if status == 'error' else status] += 1
     return dict(counts)
 

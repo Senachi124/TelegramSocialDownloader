@@ -1,0 +1,116 @@
+"""Linux-only offline smoke tests for the opt-in desktop components."""
+
+import asyncio
+from pathlib import Path
+import socket
+import tempfile
+import unittest
+from unittest.mock import AsyncMock, patch
+
+from aiohttp import ClientSession, WSMsgType, WSServerHandshakeError, web
+from aiohttp.test_utils import TestServer
+
+import egress
+import gateway
+from install import config
+
+
+class GatewayTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.valid = True
+        self.calls = 0
+
+        async def auth(request):
+            self.calls += 1
+            if (self.valid and request.headers.get('Host') == 'example.test' and
+                    request.headers.get('Cookie') == 'mb=synthetic' and
+                    request.match_info['platform'] == 'instagram'):
+                return web.Response(status=204)
+            return web.Response(status=403)
+
+        app = web.Application()
+        app.router.add_get('/test/maintenance/desktop-auth/{platform}', auth)
+        self.runner = web.AppRunner(app)
+        await self.runner.setup()
+        self.addAsyncCleanup(self.runner.cleanup)
+        await web.UnixSite(self.runner, str(root / 'web.sock')).start()
+        directory = root / 'tsm-instagram'
+        directory.mkdir()
+
+        async def rfb(reader, writer):
+            writer.write(b'READY\nsynthetic display')
+            await writer.drain()
+            try:
+                while data := await reader.read(1024):
+                    writer.write(data)
+                    await writer.drain()
+            finally:
+                writer.close()
+
+        server = await asyncio.start_unix_server(rfb, directory / 'view.sock')
+        self.addCleanup(server.close)
+        cfg = dict(origin='https://example.test', base='/test/', assets=str(root / 'assets'),
+                   web_socket=str(root / 'web.sock'), run_dir=str(root))
+        self.gateway = TestServer(gateway.app_for(cfg))
+        await self.gateway.start_server()
+        self.addAsyncCleanup(self.gateway.close)
+        self.session = ClientSession()
+        self.addAsyncCleanup(self.session.close)
+        self.path = '/test/maintenance/desktop/instagram/'
+        self.headers = {'Host': 'example.test', 'X-Forwarded-Proto': 'https', 'Cookie': 'mb=synthetic'}
+
+    async def test_page_enforces_cookie_scope_scheme_and_host(self):
+        for changes, suffix, status in (({}, '', 200), ({'Cookie': ''}, '', 403),
+            ({'Host': 'elsewhere.test'}, '', 403), ({'X-Forwarded-Proto': 'http'}, '', 403),
+            ({'Origin': 'https://elsewhere.test'}, '', 403), ({}, '?token=synthetic', 403),
+            ({}, 'unrelated', 404)):
+            response = await self.session.get(self.gateway.make_url(self.path + suffix), headers=self.headers | changes)
+            self.assertEqual(response.status, status)
+            self.assertEqual(response.headers['Cache-Control'], 'no-store')
+            await response.read()
+        response = await self.session.get(self.gateway.make_url(self.path.replace('instagram', 'youtube')),
+                                          headers=self.headers)
+        self.assertEqual(response.status, 403)
+        await response.read()
+
+    async def test_websocket_full_duplex_and_live_revocation(self):
+        url = self.gateway.make_url(self.path + 'ws')
+        with self.assertRaises(WSServerHandshakeError):
+            await self.session.ws_connect(url, headers=self.headers, origin='https://elsewhere.test')
+        async with self.session.ws_connect(url, headers=self.headers, origin='https://example.test',
+                                           protocols=('binary',)) as ws:
+            self.assertEqual(await ws.receive_bytes(), b'synthetic display')
+            await ws.send_bytes(b'synthetic input')
+            self.assertEqual(await ws.receive_bytes(), b'synthetic input')
+            self.valid = False
+            self.assertIn((await asyncio.wait_for(ws.receive(), 5)).type, (WSMsgType.CLOSE, WSMsgType.CLOSED))
+
+    async def test_auth_service_unavailable(self):
+        await self.runner.cleanup()
+        response = await self.session.get(self.gateway.make_url(self.path), headers=self.headers)
+        self.assertEqual(response.status, 403)
+        await response.read()
+
+
+class ProxyTests(unittest.IsolatedAsyncioTestCase):
+    def test_browser_policy_closes_native_file_selection(self):
+        for platform in ('instagram', 'youtube'):
+            self.assertIs(config(platform)['AllowFileSelectionDialogs'], False)
+            self.assertEqual(config(platform)['DownloadRestrictions'], 3)
+
+    async def test_scope_and_private_dns(self):
+        self.assertTrue(egress.allowed('accounts.google.com', 'youtube'))
+        self.assertTrue(egress.allowed('www.instagram.com', 'instagram'))
+        for host in ('www.instagram.com.example.org', 'notinstagram.com', '127.0.0.1', 'accounts.google.com'):
+            self.assertFalse(egress.allowed(host, 'instagram'))
+        dns = [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('127.0.0.1', 443))]
+        with patch.object(asyncio.get_running_loop(), 'getaddrinfo', AsyncMock(return_value=dns)):
+            with self.assertRaises(ValueError):
+                await egress.connect_public('www.instagram.com')
+
+
+if __name__ == '__main__':
+    unittest.main()

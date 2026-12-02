@@ -8,22 +8,34 @@ from .forms import FormError
 ACCOUNT_RESUME_MAX_AGE = 30 * 60
 
 
-def resume_accounts(platform,account_id=''):
+def resume_accounts(platform,account_id='', *, only_assigned=False):
     # Age is measured from the original request, never the Cookie update or
     # last retry. One write transaction prevents expired jobs becoming runnable.
     cutoff = time.time() - ACCOUNT_RESUME_MAX_AGE
     eligible = """platform=? AND state='paused' AND cancel=0
           AND (account_id='' OR account_id=?)
           AND NOT EXISTS(SELECT 1 FROM files WHERE job=jobs.id AND state='uncertain')"""
+    if only_assigned:
+        # The delegated operator can only resume account-bound sign-in failures.
+        # Match existing pause messages as older jobs predate the maintenance console.
+        eligible += """ AND account_id<>'' AND message IN (
+            ?, ?, ?)"""
+        label = accounts.LABELS[platform]
+        reasons = (label+' 此工作帳號的 Cookie 需在帳號池更新',
+                   label+' 帳號池沒有可用 Cookie，請管理員更新或啟用已綁定帳號',
+                   label+' 此工作帳號不可用，請更新或啟用已綁定帳號')
+    else:
+        reasons = ()
+    params = (platform, account_id, *reasons, cutoff)
     with c.db() as db:
         db.execute('BEGIN IMMEDIATE')
         db.execute("""UPDATE jobs SET state='cancelled',cancel=1,retry_at=0,
           message='工作建立已超過 30 分鐘，更新帳號後自動撤銷；如仍需要請重新傳送連結。'
-          WHERE """ + eligible + ' AND created<?', (platform,account_id,cutoff))
+          WHERE """ + eligible + ' AND created<?', params)
         db.execute("""UPDATE jobs SET state='queued' WHERE """ + eligible + """
           AND created>=?
           AND (mode='batch' OR NOT EXISTS(SELECT 1 FROM files WHERE job=jobs.id))""",
-          (platform,account_id,cutoff))
+          params)
 
 
 # All redirect paths and notices are derived from known administrative operations.

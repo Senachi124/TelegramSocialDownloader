@@ -189,7 +189,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except OSError:pass  # Client disconnected. Do not log cache paths.
             return
         try:
-            if self.path not in ('/settings','/accounts','/select','/report','/translation/keys','/local-api',
+            if self.path not in ('/settings','/accounts','/select','/report','/recover-login','/translation/keys','/local-api',
                                  '/instagram-refresh/snapshot','/instagram-refresh/result',
                                  '/youtube-refresh/snapshot','/youtube-refresh/result'):raise ValueError('Invalid endpoint')
             n=int(self.headers.get('Content-Length','0'))
@@ -197,6 +197,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             p=json.loads(self.rfile.read(n))
             if self.path=='/local-api':return self.reply(save_local_api(p))
             old=load()
+            if self.path == '/recover-login':
+                item = accounts.failed_login(old, p['platform'], p)
+                if item:
+                    item.update(last_result='login_verified', last_result_at=time.time())
+                    save(old)
+                return self.reply({'recovered': item is not None})
             if self.path.startswith('/youtube-refresh/'):
                 from . import youtube_cookies
                 if self.path.endswith('/snapshot'):

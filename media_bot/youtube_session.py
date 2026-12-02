@@ -1,8 +1,9 @@
 """Retain verified first-party cookie changes from one account-bound download."""
 from email.message import Message
 import logging
+import time
 
-from . import core, youtube_cookies
+from . import core, login_health, youtube_cookies
 
 
 def _cookie_headers(response):
@@ -54,10 +55,12 @@ class DownloadSession:
             current = core.rpc(core.SECRET_SOCKET, '/youtube-refresh/snapshot', {'id': self.binding['id']})
             if current.get('id') != self.binding['id'] or current.get('revision') != self.binding['revision']:
                 return None
+            started = time.time()
             status, verified = check_session(self.candidate)
             if status == 'valid' and available():
                 reply = core.rpc(core.SECRET_SOCKET, '/youtube-refresh/result', {**self.binding, 'cookies': verified})
                 if reply.get('status') == 'updated' and reply.get('revision') == self.binding['revision'] + 1:
+                    login_health.record('youtube', self.binding['id'], reply['revision'], verified=True, observed=started)
                     return reply['revision']
         except Exception:
             logging.getLogger(__name__).warning('YouTube session update unavailable')

@@ -155,6 +155,20 @@ def _validate_changes(before, after):
         names.add(name)
 
 
+def auth_cookie_deadline(data):
+    """Expiry of the last stored login cookie, only for a usable, fully time-bounded scope."""
+    try:
+        records = _records(data, require_live=False)
+    except ValueError:
+        return None
+    auth = [item for item in records.values() if item['name'] in AUTH_NAMES]
+    if not any(item['domain'] in _ORIGIN_SCOPES and item['path'] == '/' for item in auth):
+        return None
+    if any(not item['expires'] for item in auth):
+        return None
+    return max(item['expires'] for item in auth)
+
+
 def trusted_response_url(url):
     if not isinstance(url, str) or not url or any(ord(char) <= 32 or ord(char) == 127 or char == '\\' for char in url):
         return False
@@ -228,9 +242,15 @@ def _account(data, key):
 
 
 def refresh_snapshot(data, request):
-    if not isinstance(request, dict) or set(request) != {'id'}:
+    from . import accounts
+    if not isinstance(request, dict):
         raise ValueError(ERROR)
-    account = _account(data, request['id'])
+    if set(request) == {'id'}:
+        account = _account(data, request['id'])
+    elif set(request) == {'id', 'revision', 'failed_at'}:
+        account = accounts.failed_login(data, 'youtube', request)
+    else:
+        raise ValueError(ERROR)
     if not account:
         return {}
     # The maintenance caller reports expired sessions separately from invalid broker data.

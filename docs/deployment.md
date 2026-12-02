@@ -1,5 +1,7 @@
 # Linux installation and GitHub Actions deployments
 
+The optional [server browser and noVNC deployment](maintenance-desktop.md) is installed and updated separately from the Python release. The [NotSena maintenance guide](maintenance.md) covers device pairing, sign-in, cookie review dates, incident alerts and revocation.
+
 The bot, web console and credential broker run as systemd services. The optional push service accepts submissions from registered providers. GitHub hosts the source, tests and release distributions. Each installation owns its environment, credentials, media and SQLite state.
 
 ## Install a new instance
@@ -75,7 +77,9 @@ On GitHub, configure the repository that will deploy your installation.
 
 The host polls GitHub for deployment requests from the release workflow and reports the installed release through that URL. Bot tokens, API keys and platform cookies stay on the host. The installation needs outbound HTTPS to GitHub and its release asset servers. GitHub-hosted runners need HTTPS access to the status URL.
 
-For automatic updates, push a new version tag matching the package version. A successful tag release starts production deployment. To deploy an existing published release manually, open **Actions**, select the production deployment workflow, choose **Run workflow** on the default branch, enter the release tag and run it. Check the deployment job and the status endpoint for the deployed revision. For a service mounted under a prefix, include that prefix in `DEPLOY_STATUS_URL`.
+To deploy a published release, open **Actions**, select the production deployment workflow, choose **Run workflow** on the default branch and enter its tag. Check the job and the installation's HTTPS status endpoint for the deployed revision. Include the service prefix in `DEPLOY_STATUS_URL`.
+
+The default separates repository releases from host activation. An installation that explicitly wants automatic activation on successful release tags can also set the repository variable `AUTO_DEPLOY_RELEASE_TAGS=true`. Leave it unset for independently scheduled service updates. The optional noVNC host component always has a separate installation lifecycle.
 
 ### Test a development build on one installation
 

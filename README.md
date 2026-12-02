@@ -57,7 +57,9 @@ flowchart TD
 
 ## Deploy on Linux
 
-Install on your own server, then enable **Deploy to production** in your fork to install published releases automatically or select a release from Actions. See the [deployment guide](docs/deployment.md).
+Install on your own server, then use **Deploy to production** in your fork to select a release for that installation. Publishing and service activation have separate controls. See the [deployment guide](docs/deployment.md).
+
+The optional [noVNC server browser](docs/maintenance-desktop.md) has its own host installation and update procedure. See [Instagram and YouTube maintenance](docs/maintenance.md) to pair a Grok Bot, sign in on the host, check review dates and retry a verified account.
 
 ## Install
 

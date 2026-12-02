@@ -29,6 +29,7 @@ class CredentialViewTests(unittest.TestCase):
         latest = {'state': 'queued', 'account_label': '', 'detail': '', 'requested': 0}
         flags = {f'download_{p}': p != 'twitter' for p in accounts.PLATFORMS}
         with (patch.object(views.c, 'rpc', return_value=data),
+              patch.object(views.account_maintenance.login_health, 'observations', return_value={}),
               patch.object(views.c, 'get_setting', return_value=True),
               patch.object(features, 'snapshot', return_value=flags),
               patch.object(views.pool_checks, 'latest', side_effect=lambda p: latest if p == 'youtube' else None)):
@@ -36,6 +37,8 @@ class CredentialViewTests(unittest.TestCase):
         self.assertIn('id="instagram" open', page)
         self.assertNotIn('id="youtube" open', page)
         self.assertIn('Photo &lt;team&gt;', page)
+        self.assertIn('maintenance/">Sign-in status and review dates', page)
+        self.assertIn('Last credential update</dt><dd>Unknown', page)
         self.assertIn('Sign in again and replace cookies', page)
         self.assertIn('Choose an enabled account as primary', page)
         self.assertIn('features#download_twitter', page)

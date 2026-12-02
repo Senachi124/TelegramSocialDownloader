@@ -1,11 +1,12 @@
 """Server-rendered Telegram service management pages."""
-from datetime import datetime, timezone
+from datetime import datetime
 from html import escape
 from importlib.resources import files
 from urllib.parse import urlencode
 
-from .. import accounts, core as c, pool_checks
+from .. import accounts, core as c, error_log, pool_checks
 from ..instagram.limit_messages import describe as instagram_limit_message
+from . import account_maintenance
 
 
 STYLE = files(__package__).joinpath('console.css').read_text(encoding='utf-8')
@@ -14,16 +15,19 @@ PAGES = {'': 'Bot connection', 'features': 'Features', 'users': 'Users & groups'
          'errors': 'Error log'}
 
 
-def page(title, body, *, signed_in=False, route=None, session_fields='', notice=''):
+def page(title, body, *, signed_in=False, route=None, session_fields='', notice='', maintenance_only=False):
     title = escape(title)
     product = 'Telegram Social Downloader'
     if signed_in:
         links = []
-        for path, label in PAGES.items():
+        navigation = {'maintenance/': 'Account maintenance'} if maintenance_only else PAGES
+        for path, label in navigation.items():
             current = ' aria-current="page"' if path == route else ''
             links.append(f'<a href="{c.BASE}{path}"{current}>{escape(label)}</a>')
-        signout = form('logout', session_fields, button('Sign out', kind='secondary')) if session_fields else ''
-        rail = (f'<aside class="rail"><a class="product" href="{c.BASE}">{product}</a>'
+        home = c.BASE + ('maintenance/' if maintenance_only else '')
+        logout = 'maintenance/logout' if maintenance_only else 'logout'
+        signout = form(logout, session_fields, button('Sign out', kind='secondary')) if session_fields else ''
+        rail = (f'<aside class="rail"><a class="product" href="{home}">{product}</a>'
                 f'<nav aria-label="Service settings">{"".join(links)}</nav>{signout}</aside>')
         feedback = f'<p class="notice" role="status">{escape(notice)}</p>' if notice else ''
         content = ('<a class="skip" href="#main-content">Skip to content</a><div class="shell">' + rail
@@ -64,9 +68,9 @@ def errors(entries):
         observed = entry['observed']
         stamp = 'Time unavailable'
         if observed is not None:
-            when = datetime.fromtimestamp(observed, timezone.utc)
+            when = datetime.fromtimestamp(observed, error_log.HKT)
             stamp = (f'<time datetime="{when.isoformat(timespec="seconds")}">'
-                     f'{when:%Y-%m-%d %H:%M:%S} UTC</time>')
+                     f'{when:%Y-%m-%d %H:%M:%S} HKT</time>')
         rows.append(f'<li><div class="error-meta"><strong>{escape(entry["source"])}</strong>'
                     f'<span>{stamp}</span></div><p>{escape(entry["message"])}</p></li>')
     if not rows:
@@ -75,7 +79,14 @@ def errors(entries):
 
 
 def connection(hidden):
-    token_set = c.rpc(c.SECRET_SOCKET, '/status')['token_set']
+    history = ('<section id="recent-errors"><div class="section-head"><h2>Recent errors</h2>'
+               f'<a href="{c.BASE}errors">View error history</a></div>'
+               + errors(error_log.recent(5)) + '</section>')
+    try:
+        token_set = c.rpc(c.SECRET_SOCKET, '/status')['token_set']
+    except (OSError, KeyError, ValueError):
+        return ('<section id="connection-status"><h2>Connection status</h2>'
+                '<p role="alert">The credential broker is unavailable. Try again shortly.</p></section>' + history)
     enabled = c.get_setting('enabled', False)
     alerts = c.get_setting('failure_alerts', True)
     health = str(c.get_setting('telegram_health', 'Not checked yet'))
@@ -104,7 +115,7 @@ def connection(hidden):
     token = ('<section id="bot-token"><h2>Bot token</h2>' + form('bot-token', hidden,
              field('token', 'New bot token' if token_set else 'BotFather token', 'password',
                    attrs='required autocomplete="new-password" spellcheck="false"') + button(token_action)) + '</section>')
-    return summary + (settings + quota + token if token_set else token + settings + quota)
+    return summary + history + (settings + quota + token if token_set else token + settings + quota)
 
 
 HEALTH_LABELS = {
@@ -218,11 +229,12 @@ def _account_edit(platform, entry, item=None):
 
 _ACCOUNT_RESULTS = {
     'unknown': 'No result yet', 'success': 'Last download succeeded', 'auth_required': 'Sign in again and replace cookies',
+    'login_verified': 'Sign-in verified',
     'access_error': 'Access denied on last attempt', 'failed': 'Last download failed', 'rate_limited': 'Rate limited on last attempt',
 }
 
 
-def _account_record(platform, prefix, item, primary):
+def _account_record(platform, prefix, item, primary, maintenance=None):
     entry = prefix + hidden_field('id', item['id'])
     label = escape(item['label'])
     result = _ACCOUNT_RESULTS.get(item['last_result'], 'Unknown')
@@ -231,7 +243,8 @@ def _account_record(platform, prefix, item, primary):
     result_text = f'{result} · Cookie revision {item["revision"]}'
     return ('<div class="record"><div class="record-info">'
             + f'<strong>{label}</strong> ' + _credential_state(item['enabled'], primary)
-            + f'<p class="muted">{escape(result_text)}</p></div>'
+            + f'<p class="muted">{escape(result_text)}</p>'
+            + (account_maintenance.dates(maintenance) if maintenance else '') + '</div>'
             + form('account', entry, _credential_actions(item, primary, 'account')) + '</div>'
             + f'<details><summary aria-label="Edit account {label}">Edit account</summary>'
             + _account_edit(platform, entry, item) + '</details>')
@@ -264,7 +277,8 @@ def pools(hidden, selected_platform=None):
     data = c.rpc(c.SECRET_SOCKET, '/accounts')
     flags = features.snapshot()
     polling = c.get_setting('enabled', False)
-    sections = []
+    health = {(row['platform'], row['id']): row for row in account_maintenance.list_accounts(data)}
+    sections = [f'<p><a href="{c.BASE}maintenance/">Sign-in status and review dates</a></p>']
     for platform in accounts.PLATFORMS:
         pool = data[platform]
         items = pool['items']
@@ -277,7 +291,8 @@ def pools(hidden, selected_platform=None):
             count += ' · Rotation'
         label = accounts.LABELS[platform]
         prefix = hidden + hidden_field('platform', platform)
-        records = ''.join(_account_record(platform, prefix, item, pool['primary'] == item['id']) for item in items)
+        records = ''.join(_account_record(platform, prefix, item, pool['primary'] == item['id'],
+                                          health.get((platform, item['id']))) for item in items)
         open_pool = ' open' if selected_platform == platform else ''
         section = (f'<details class="pool" id="{platform}"{open_pool}>'
                    f'<summary><strong>{label}</strong> <span class="muted">{escape(count)}</span></summary>')

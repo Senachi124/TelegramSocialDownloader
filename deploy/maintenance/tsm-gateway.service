@@ -1,0 +1,25 @@
+[Unit]
+Description=Telegram maintenance desktop authentication gateway
+
+[Service]
+User=tsm-gateway
+Group=@PROXY_GROUP@
+SupplementaryGroups=@WEB_GROUP@ tsm-instagram tsm-youtube
+ExecStart=/usr/bin/python3 -B /opt/telegram-maintenance/gateway.py /etc/telegram-maintenance/gateway.json
+RuntimeDirectory=tsm-gateway
+RuntimeDirectoryMode=0750
+UMask=0077
+PrivateNetwork=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+LimitCORE=0
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -40,8 +40,17 @@ def sync_legacy(data):
 
 
 def public_summary(data):
+    from . import youtube_cookies
+
+    def summarize(platform, account):
+        public = {key: account[key] for key in PUBLIC}
+        public['cookie_set'] = bool(account['cookies'])
+        if platform == 'youtube':
+            public['auth_cookie_expires_at'] = youtube_cookies.auth_cookie_deadline(account['cookies'])
+        return public
+
     return {platform:{'primary':p['primary'],'policy':p['policy'],
-            'items':[{**{k:a[k] for k in PUBLIC},'cookie_set':bool(a['cookies'])} for a in p['items']]}
+            'items':[summarize(platform, a) for a in p['items']]}
             for platform in PLATFORMS for p in [pool(data,platform)]}
 
 
@@ -128,3 +137,14 @@ def report(data,request):
     if a and a['revision']==request.get('revision'):
         a.update(last_result=outcome,last_result_at=time.time())
     return {'ok':True}
+
+
+def failed_login(data, platform, request):
+    """Match exactly the enabled account failure observed before a sign-in check."""
+    if (platform not in ('instagram', 'youtube') or type(request.get('revision')) is not int
+            or type(request.get('failed_at')) not in (int, float) or request['failed_at'] <= 0):
+        return None
+    return next((item for item in pool(data, platform)['items'] if
+                 item['id'] == request.get('id') and item['enabled'] and item['cookies'] and
+                 item['revision'] == request['revision'] and item['last_result'] == 'auth_required'
+                 and item['last_result_at'] == request['failed_at']), None)

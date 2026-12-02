@@ -22,6 +22,7 @@ SCHEMA = f"""
     END;
 """
 SOURCES = {
+    'instagram_session': 'Instagram account', 'youtube_session': 'YouTube account',
     'instagram': 'Instagram downloads', 'twitter': 'X downloads', 'tiktok': 'TikTok downloads',
     'threads': 'Threads downloads', 'youtube': 'YouTube downloads', 'batch': 'Bot downloads',
     'takaneko': 'Takaneko provider', 'fanclub': 'Takaneko Fanclub', 'takaneko_media': 'Takaneko media',
@@ -153,12 +154,12 @@ def record_send(slug, reason, status=None):
         logging.getLogger(__name__).warning('Send diagnostic unavailable (%s)', type(error).__name__)
 
 
-def recent():
+def recent(limit=LIMIT):
     from .admin_notifications import MESSAGES, PLATFORMS
 
     with core.db() as db:
         rows = db.execute('SELECT observed,source,reason,status,retry_at FROM admin_errors ORDER BY id DESC LIMIT ?',
-                          (LIMIT,)).fetchall()
+                          (min(LIMIT, max(0, limit)),)).fetchall()
     result = []
     for observed, source, reason, status, retry_at in rows:
         if source not in SOURCES:
@@ -173,6 +174,8 @@ def recent():
                 message += f' Scheduled retry at {retry:%Y-%m-%d %H:%M:%S} HKT.'
         elif source == 'instagram' and reason == 'rate_limit':
             message = instagram_limit_message('unknown', 'en') + '.'
+        elif source in ('instagram_session', 'youtube_session') and reason == 'session_login_required':
+            message = 'A configured account requires sign-in or verification.'
         elif source in PLATFORMS:
             message = ('Telegram delivery could not be confirmed.' if reason == 'uncertain'
                        else MESSAGES.get(reason, MESSAGES['failed']))

@@ -24,6 +24,11 @@ jobs:
           python-version: ${{ matrix.python }}
           cache: pip
       - run: sudo apt-get update -qq && sudo apt-get install -y ffmpeg
+      - name: Check the standalone desktop gateway
+        if: matrix.python == '3.11'
+        run: |
+          sudo apt-get install -y python3-aiohttp
+          /usr/bin/python3 -B deploy/maintenance/test_desktop.py
       - run: python -m pip install . build
       - run: python -m unittest discover -s tests
       - run: python -m build

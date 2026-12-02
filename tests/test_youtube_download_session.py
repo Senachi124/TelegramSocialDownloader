@@ -13,7 +13,7 @@ from urllib3.response import HTTPResponse
 from yt_dlp.networking._requests import RequestsResponseAdapter
 
 with tempfile.TemporaryDirectory() as bootstrap, patch.dict(os.environ, {'MEDIA_BOT_DATA': bootstrap}):
-    from media_bot import core, youtube_cookies, youtube_maintenance, yt_runner
+    from media_bot import core, login_health, youtube_cookies, youtube_maintenance, yt_runner
 
 
 class DownloadSessionTests(unittest.TestCase):
@@ -22,6 +22,8 @@ class DownloadSessionTests(unittest.TestCase):
     def setUp(self):
         stack = self.enterContext(ExitStack())
         self.root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        stack.enter_context(patch.object(core, 'DATA', self.root))
+        core.initialize()
         self.cookies = youtube_cookies.parse('.youtube.com\tTRUE\t/\tTRUE\t4102444800\tSAPISID\tinitial-fixture')
         self.final = self.root / 'Abc123_X-yZ_00_.mp4'
         self.final.write_bytes(b'synthetic download')
@@ -75,6 +77,7 @@ class DownloadSessionTests(unittest.TestCase):
         result = self.capture()
         self.assertEqual(result['code'], 0)
         self.assertEqual(result['youtube_updated_revision'], 5)
+        self.assertGreater(login_health.observations()[('youtube', 'yt-fixture', 5)]['verified_at'], 0)
         self.verify.assert_called_once()
         self.assertEqual({c['name']: c['value'] for c in self.saved['items']},
                          {'SAPISID': 'rotated-fixture', 'SIDCC': 'companion-fixture'})

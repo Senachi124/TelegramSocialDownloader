@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import admin_auth, local_socket
 from . import core as c, links
 from .admin import fanclub_session, feature_controls, views as layout
+from .admin import maintenance_console
 from .admin.actions import ACTIONS, ACCOUNT_RESUME_MAX_AGE, destination, manage, resume_accounts
 from .admin.forms import FormError, parse_form
 
@@ -80,6 +81,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.respond(200,'{"status":"ok"}',mime='application/json')
             if route=='login':
                 return self.form()
+            if route == 'maintenance':
+                return self.redirect(c.BASE + 'maintenance/')
+            if route.startswith('maintenance/'):
+                cookies = self.cookies()
+                return maintenance_console.get(self, route, cookies, session(cookies.get('mb_session')))
             if re.fullmatch(r'download/[A-Za-z0-9_-]{43}',route):
                 return links.serve_download(self,route.split('/')[1],self.command=='HEAD')
             if route not in layout.PAGES:
@@ -167,6 +173,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if route=='login':
                 return self._login(parse_form(content_type, self.rfile.read(length)),cookies)
             signed_in = session(cookies.get('mb_session',''))
+            if route.startswith('maintenance/'):
+                if length > 4096 or content_type.split(';')[0].lower() != 'application/x-www-form-urlencoded':
+                    return self.respond(400, 'Invalid maintenance form')
+                try:
+                    data = parse_form(content_type, self.rfile.read(length), unique_fields=True)
+                except FormError:
+                    return self.respond(400, 'Invalid maintenance form')
+                return maintenance_console.post(self, route, data, cookies, signed_in, csrf_matches)
             if not signed_in:
                 return self.respond(401, layout.page('Session expired',
                     f'<p>Sign in to continue editing settings.</p><a href="{c.BASE}login">Sign in again</a>'))

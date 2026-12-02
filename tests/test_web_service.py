@@ -228,7 +228,7 @@ class WebServiceTests(unittest.TestCase):
         self.assertIn('Studio &lt;one&gt;', html)
         self.assertIn('YouTube 1', html)
         self.assertIn(url + current_epoch + '/', html)
-        self.assertIn('Verify and use dedicated browser', html)
+        self.assertIn('Switch to browser · YouTube 1', html)
         self.assertNotIn('name="slot"', html)
         self.assertNotIn(url, self.request('maintenance/', cookie=paired)[1])
         self.assertEqual(access_status(paired, current_epoch), 403)
@@ -254,7 +254,8 @@ class WebServiceTests(unittest.TestCase):
                 self.c.rpc(self.c.SECRET_SOCKET, '/select', {'platform': 'youtube'})
         html = displayed()
         self.assertIn('<dt>Download sign-in method</dt><dd>Dedicated browser</dd>', html)
-        self.assertIn('Use imported cookies', html)
+        self.assertIn('Switch to imported cookies', html)
+        self.assertNotIn('Switch to browser · YouTube 1', html)
         self.assertNotIn('d' * 64, html)
         self.assertNotIn('Delete account permanently', html)
         row, = pool()['items']

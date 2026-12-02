@@ -91,6 +91,33 @@ class ProfileBindingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.update(key, 'instagram-3', 1)
 
+    def test_busy_viewer_releases_queued_switch_without_another_click(self):
+        key = self.edit('save', label='Studio', cookie='sessionid=fixture')['id']
+        self.update(key, 'instagram', 1)
+        self.adapter.side_effect = [
+            {'state': 'busy', 'retry_at': self.clock.return_value + 30},
+            {'state': 'verified', 'subject': 'a' * 64},
+        ]
+        self.assertEqual(self.run_check(key), 'queued')
+        check = profile_jobs.latest('instagram', key)
+        self.assertIsNone(check['finished_at'])
+        self.assertTrue(self.account(key)['cookie_set'])
+        self.assertEqual(self.run_check(key), 'queued')
+        self.adapter.assert_called_once()
+        self.later()
+        self.assertEqual(self.run_check(key), 'verified')
+        self.assertEqual(self.selected(key)['browser_profile'], 'instagram')
+
+    def test_busy_browser_switch_expires_with_original_queue_deadline(self):
+        key = self.edit('save', label='Studio', cookie='sessionid=fixture')['id']
+        self.update(key, 'instagram', 1)
+        self.adapter.return_value = {'state': 'busy', 'retry_at': self.clock.return_value + 30}
+        self.assertEqual(self.run_check(key), 'queued')
+        self.clock.return_value += login_health.QUEUE_TTL + 1
+        self.assertEqual(self.run_check(key), 'cancelled')
+        self.adapter.assert_called_once()
+        self.assertTrue(self.account(key)['cookie_set'])
+
     def test_verified_enrollment_identity_mismatch_blocks_then_matching_subject_recovers(self):
         key = self.edit('add-pending-profile', label='Primary')['id']
         self.update(key, 'instagram', 1)

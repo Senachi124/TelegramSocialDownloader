@@ -1,6 +1,12 @@
 # Instagram and YouTube maintenance
 
-### 香港使用者快速登入
+### 本人手動管理
+
+將網站服務的環境變數 `MEDIA_BOT_MAINTENANCE_PAIRED_ACCESS` 設為 `0`，再於下次啟動該網站服務時載入。開啟 `/media-bot/maintenance/` 後以原有管理員帳戶登入。你可以開啟 Instagram 或 YouTube 的遠端瀏覽器並自行完成驗證。**Check downloader sign-in** 使用下載器帳戶池內儲存的憑證，瀏覽器登入另行保存。
+
+Owner-only mode disables device enrollment and approvals and denies existing operator sessions access to the dashboard, desktop and account actions. The default value is `1` for installations using paired devices. Existing device registrations keep their original expiration dates. Outgoing routine notifications use their separate worker configuration.
+
+### 已啟用裝置配對時登入
 
 1. 在 Grok 的 NotSena 電腦開啟服務的 `/media-bot/maintenance/`。選 **Request device pairing**，在你自己已登入的管理員瀏覽器核對畫面上的配對碼，然後選 **Approve device**。
 2. 返回 Grok 電腦，按 **Sign in after approval**，再按 **Open Instagram in noVNC** 或 **Open YouTube in noVNC**。如要求密碼、雙重驗證或手機批准，由你接手該畫面並完成。每次可開一個遠端畫面。

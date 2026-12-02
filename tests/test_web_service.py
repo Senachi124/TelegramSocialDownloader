@@ -133,8 +133,63 @@ class WebServiceTests(unittest.TestCase):
         self.assertEqual(self.request(route, cookie=operator)[0], 403)
         self.assertIsNone(access.sign_in(device.split('=', 1)[1]))
 
+    def test_owner_only_maintenance_rejects_paired_devices_and_preserves_owner_actions(self):
+        from media_bot import login_health
+        from media_bot.admin import maintenance_access as access, maintenance_console
+        token = access.request_device('fixture')
+        self.assertTrue(access.approve(access.pair_code(token)))
+        session = access.sign_in(token)
+        cookies = {access.DEVICE_COOKIE: token, access.SESSION_COOKIE: session}
+        csrf = access.session(cookies)['csrf']
+        paired = '; '.join(f'{name}={value}' for name, value in cookies.items())
+        self.assertEqual(self.request('maintenance/desktop-auth/youtube', cookie=paired)[0], 204)
+        self.enterContext(patch.dict(os.environ, {'MEDIA_BOT_MAINTENANCE_PAIRED_ACCESS': '0'}))
+
+        for cookie in ('', paired):
+            status, _, headers = self.request('maintenance/', cookie=cookie)
+            self.assertEqual((status, headers['Location']), (303, '/bot/login?maintenance=1'))
+            self.assertIsNone(headers.get('Set-Cookie'))
+            self.assertEqual(self.request('maintenance/desktop-auth/youtube', cookie=cookie)[0], 403)
+        for action in ('check', 'retry'):
+            self.assertEqual(self.request('maintenance/' + action, cookie=paired, form={'csrf': csrf})[0], 401)
+        _, page, headers = self.request('login?maintenance=1')
+        self.assertIn('name="maintenance" value="1"', page)
+        login_csrf = re.search('name="csrf" value="([^"]+)"', page)[1]
+        status, _, auth = self.request('login', cookie=headers['Set-Cookie'].split(';', 1)[0], form={
+            'csrf': login_csrf, 'maintenance': '1', 'username': 'sena', 'password': 'correct test password'})
+        self.assertEqual((status, auth['Location']), (303, '/bot/maintenance/'))
+        owner = auth['Set-Cookie'].split(';', 1)[0]
+        row = dict(platform='youtube', id='fixture', label='Fixture', enabled=True, status='login_required',
+                   updated_at=None, verified_at=None, expires_at=None, review_at=None)
+        check = {('youtube', 'fixture'): {'state': 'login_required', 'requested_at': time.time()}}
+        with patch.object(maintenance_console, '_can_connect', return_value=True), \
+             patch('media_bot.admin.account_maintenance.list_accounts', return_value=[row]), \
+             patch.object(login_health, 'check_requests', return_value=check):
+            status, page, _ = self.request('maintenance/', cookie=owner)
+        self.assertEqual(status, 200)
+        self.assertNotIn('NotSena', page)
+        self.assertNotIn('paired computer', page)
+        self.assertIn('Open YouTube in noVNC', page)
+        self.assertIn('remote browser maintains its own sign-in', page)
+        self.assertIn('Downloader sign-in check: Login required', page)
+        self.assertIn('Update this downloader account in <a href="/bot/accounts">Account pools</a>', page)
+        self.assertIn('Import or update downloader cookies', page)
+        owner_csrf = re.search('name="csrf" value="([^"]+)"', page)[1]
+        for action in ('pair', 'sign-in', 'approve', 'revoke', 'logout'):
+            status, _, headers = self.request('maintenance/' + action, cookie=owner, form={'csrf': owner_csrf})
+            self.assertEqual(status, 404, action)
+            self.assertIsNone(headers.get('Set-Cookie'))
+        for platform in ('instagram', 'youtube'):
+            self.assertEqual(self.request('maintenance/desktop-auth/' + platform, cookie=owner)[0], 204)
+        with patch.object(login_health, 'request_check') as check:
+            self.assertEqual(self.request('maintenance/check', cookie=owner, form={
+                'csrf': owner_csrf, 'platform': 'instagram', 'id': 'fixture'})[0], 303)
+            check.assert_called_once_with('instagram', 'fixture')
+        self.assertEqual(self.request('accounts', cookie=owner)[0], 200)
+
     def test_maintenance_retry_only_resumes_bound_verified_login_failures(self):
         from media_bot.admin import account_maintenance
+        self.enterContext(patch.dict(os.environ, {'MEDIA_BOT_MAINTENANCE_PAIRED_ACCESS': '0'}))
         owner, csrf = self.login()
         now = time.time()
         auth_error = 'Instagram 此工作帳號的 Cookie 需在帳號池更新'

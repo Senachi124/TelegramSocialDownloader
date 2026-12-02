@@ -53,11 +53,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         with contextlib.suppress(Exception):jar.load(self.headers.get('Cookie',''))
         return {k:v.value for k,v in jar.items()}
     def redirect(self,path,headers=()):self.respond(303,headers=[('Location',path),*headers])
-    def form(self, message=''):
+    def form(self, message='', *, maintenance=False):
         csrf = secrets.token_urlsafe(32)
         controls = layout.field('username','Username',attrs='required autocomplete="username"')
         controls += layout.field('password','Password','password',attrs='required autocomplete="current-password"')
-        body = layout.form('login',layout.hidden_field('csrf',csrf),controls+layout.button('Sign in'))
+        hidden = layout.hidden_field('csrf',csrf)
+        if maintenance:
+            hidden += layout.hidden_field('maintenance', '1')
+        body = layout.form('login',hidden,controls+layout.button('Sign in'))
         if message:
             body = f'<p role="alert">{escape(message)}</p>'+body
         self.respond(200,layout.page('Sign in',body),[self.cookie('mb_login_csrf',csrf,600)])
@@ -80,7 +83,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if route=='healthz':
                 return self.respond(200,'{"status":"ok"}',mime='application/json')
             if route=='login':
-                return self.form()
+                return self.form(maintenance=path.query == 'maintenance=1')
             if route == 'maintenance':
                 return self.redirect(c.BASE + 'maintenance/')
             if route.startswith('maintenance/'):
@@ -147,12 +150,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.respond(429,'Try again in fifteen minutes')
             db.execute('INSERT INTO attempts VALUES (?,?)',(address,now))
         if not admin_auth.verify(form.get('username',''),form.get('password','')):
-            return self.form('Username or password was incorrect.')
+            return self.form('Username or password was incorrect.', maintenance=form.get('maintenance') == '1')
         token = secrets.token_urlsafe(32)
         with c.db() as db:
             db.execute('INSERT INTO sessions VALUES (?,?,?)',(c.digest(token),now+TTL,secrets.token_urlsafe(32)))
             db.execute('DELETE FROM attempts WHERE address=?',(address,))
-        return self.redirect(c.BASE,[self.cookie('mb_session',token),self.cookie('mb_login_csrf','',0)])
+        destination = c.BASE + ('maintenance/' if form.get('maintenance') == '1' else '')
+        return self.redirect(destination,[self.cookie('mb_session',token),self.cookie('mb_login_csrf','',0)])
 
     def do_POST(self):
         route = None

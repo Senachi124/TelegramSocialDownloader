@@ -1,6 +1,7 @@
 """Owner-approved devices for the Instagram and YouTube maintenance console."""
 import hashlib
 import hmac
+import os
 import re
 import secrets
 import time
@@ -13,6 +14,10 @@ DEVICE_SECONDS = 90 * 86400
 SESSION_SECONDS = 3 * 86400
 DEVICE_COOKIE = 'mb_maintenance_device'
 SESSION_COOKIE = 'mb_maintenance_session'
+
+
+def paired_access_enabled():
+    return os.environ.get('MEDIA_BOT_MAINTENANCE_PAIRED_ACCESS', '1').strip() == '1'
 
 
 def initialize(db):
@@ -120,6 +125,8 @@ def main():
     parser = argparse.ArgumentParser(description='Approve a NotSena maintenance device on this installation.')
     parser.add_argument('action', choices=['approve'])
     parser.parse_args()
+    if not paired_access_enabled():
+        parser.exit(1, 'This installation uses owner-only maintenance.\n')
     if not (c.DATA / 'state.sqlite3').is_file():
         parser.exit(1, 'Set MEDIA_BOT_DATA to the existing service database directory.\n')
     if not approve(getpass.getpass('Code shown on the intended Grok computer: ')):

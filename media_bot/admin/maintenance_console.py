@@ -66,18 +66,20 @@ def _can_connect():
     return Path(os.environ.get('MEDIA_BOT_MAINTENANCE_GATEWAY', '/run/tsm-gateway/web.sock')).is_socket()
 
 
-def _account_controls(row, csrf, requests):
+def _account_controls(row, csrf, requests, owner):
     fields = views.hidden_field('platform', row['platform']) + views.hidden_field('id', row['id'])
     check = requests.get((row['platform'], row['id']))
     body = ''
     if check:
         status = escape(check['state'].replace('_', ' ').capitalize())
-        body += f'<p>Requested sign-in check: {status} · {_when(check["requested_at"])}'
+        body += f'<p>Downloader sign-in check: {status} · {_when(check["requested_at"])}'
         if check.get('finished_at'):
             body += f' · finished {_when(check["finished_at"])}'
         if check.get('retry_at'):
             body += f' · next check allowed {_when(check["retry_at"])}'
         body += '</p>'
+    if owner and row['status'] == 'login_required':
+        body += f'<p>Update this downloader account in <a href="{c.BASE}accounts">Account pools</a>, then check again.</p>'
     available = not check or (check['state'] not in ('queued', 'running') and
                               (check.get('retry_at') or 0) <= time.time())
     if row['enabled'] and available:
@@ -87,7 +89,7 @@ def _account_controls(row, csrf, requests):
     return body
 
 
-def _dashboard(csrf, owner):
+def _dashboard(csrf, owner, paired_access):
     from . import account_maintenance
     from .. import maintenance_incidents
 
@@ -97,21 +99,27 @@ def _dashboard(csrf, owner):
         rows = None
     body = '<section><h2>Server browser sign-in</h2>'
     if _can_connect():
-        body += ('<ol><li>Open the assigned platform below from your paired computer.</li>'
-                 '<li>When the platform asks you to sign in, the owner takes control and completes '
-                 'the password and verification steps in the remote browser.</li>'
-                 '<li>Close the remote tab when finished. Reopen the same platform to check the saved sign-in.</li></ol>')
+        if paired_access:
+            instructions = ('<li>Open the assigned platform below from your paired computer.</li>'
+                            '<li>When the platform asks you to sign in, the owner takes control and completes '
+                            'the password and verification steps in the remote browser.</li>')
+        else:
+            instructions = ('<li>Open Instagram or YouTube below.</li><li>Sign in to that platform in the remote '
+                            'browser and complete any verification it requests.</li>')
+        body += ('<ol>' + instructions + '<li>Close the remote tab when finished. Reopen the same platform '
+                 'to check the saved sign-in.</li></ol>')
         for platform, label in [('instagram', 'Instagram'), ('youtube', 'YouTube')]:
             body += f'<p><a href="{c.BASE}{START}desktop/{platform}/">Open {label} in noVNC</a></p>'
     else:
         body += '<p>The server browser gateway is offline or has not been installed.</p>'
     body += '</section>'
-    body += '<section><h2>Downloader accounts</h2><p>The dates below refer to the credentials used by the downloader. Opening a browser session does not verify a download.</p>'
+    body += ('<section><h2>Downloader accounts</h2><p>Each check verifies the credentials saved for that downloader '
+             'account. The remote browser maintains its own sign-in.</p>')
     if rows is None:
         body += '<p role="alert">The account service is unavailable. Try again after it recovers.</p>'
     else:
         requests = login_health.check_requests()
-        body += account_maintenance.render_accounts(rows, lambda row: _account_controls(row, csrf, requests))
+        body += account_maintenance.render_accounts(rows, lambda row: _account_controls(row, csrf, requests, owner))
     if owner:
         body += f'<p><a href="{c.BASE}accounts">Import or update downloader cookies over HTTPS</a></p>'
     body += '</section><section><h2>Login incident history</h2>'
@@ -120,18 +128,22 @@ def _dashboard(csrf, owner):
         body += '<p>No login incidents have been recorded.</p>'
     for event in incidents:
         state = 'Open' if event['closed'] is None else 'Resolved ' + _when(event['closed'])
+        delivery = f' · webhook {escape(event["notification"])}' if paired_access else ''
         body += (f'<p>{escape(event["platform"].title())} · {state} · opened {_when(event["opened"])} · '
-                 f'{escape(event["id"])} · webhook {escape(event["notification"])}</p>')
+                 f'{escape(event["id"])}{delivery}</p>')
     body += '</section>'
     if owner:
-        return body + _owner_controls(csrf) + f'<p><a href="{c.BASE}">Return to the service homepage</a></p>'
+        if paired_access:
+            body += _owner_controls(csrf)
+        return body + f'<p><a href="{c.BASE}">Return to the service homepage</a></p>'
     return body
 
 
 def get(handler, route, cookies, owner):
     if not c.ORIGIN.startswith('https://'):
         return handler.respond(403, 'HTTPS origin required')
-    operator = access.session(cookies)
+    paired_access = access.paired_access_enabled()
+    operator = access.session(cookies) if paired_access else None
     if route.startswith(START + 'desktop-auth/'):
         platform = route.removeprefix(START + 'desktop-auth/')
         if platform not in access.PLATFORMS:
@@ -140,9 +152,11 @@ def get(handler, route, cookies, owner):
     if route != START:
         return handler.respond(404)
     if not (owner or operator):
+        if not paired_access:
+            return handler.redirect(c.BASE + 'login?maintenance=1')
         return _entry(handler, cookies)
     csrf = (owner or operator)['csrf']
-    return handler.respond(200, views.page('Account maintenance', _dashboard(csrf, bool(owner)),
+    return handler.respond(200, views.page('Account maintenance', _dashboard(csrf, bool(owner), paired_access),
                            signed_in=True, maintenance_only=not owner, route=START,
                            session_fields=views.hidden_field('csrf', csrf)))
 
@@ -151,7 +165,10 @@ def post(handler, route, form, cookies, owner, csrf_matches):
     if not c.ORIGIN.startswith('https://'):
         return handler.respond(403)
     action = route.removeprefix(START)
-    operator = access.session(cookies)
+    paired_access = access.paired_access_enabled()
+    if not paired_access and action not in ('check', 'retry'):
+        return handler.respond(404)
+    operator = access.session(cookies) if paired_access else None
     if action in ('pair', 'sign-in'):
         if not csrf_matches(form.get('csrf'), cookies.get(PAIR_CSRF)):
             return handler.respond(403, 'Expired form')

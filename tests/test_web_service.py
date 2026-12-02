@@ -253,6 +253,23 @@ class WebServiceTests(unittest.TestCase):
         self.assertIn('Add browser account', self.request('maintenance/', cookie=owner)[1])
         items = self.c.rpc(self.c.SECRET_SOCKET, '/accounts')['youtube']['items']
         self.assertEqual([(a['enabled'], a['pending_profile']) for a in items], [(True, False), (False, True)])
+        pools = self.request('accounts?platform=youtube', cookie=owner)[1]
+        maintenance = self.request('maintenance/', cookie=owner)[1]
+        pattern = r'<form method="post" action="/bot/maintenance/use-profile">(.*?)</form>'
+        bindings = re.findall(pattern, pools)
+        self.assertEqual(bindings, re.findall(pattern, maintenance))
+        self.assertEqual(len(bindings), 2)
+        self.assertIn('<option value="youtube-2" selected>', bindings[0])
+        self.assertNotIn('value="youtube-2"', bindings[1])
+        fields = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">', bindings[1]))
+        self.assertEqual(fields, dict(csrf=csrf, platform='youtube', id=items[1]['id'], revision='1'))
+        self.assertEqual(self.request('maintenance/use-profile', cookie=owner, form=dict(fields, slot='youtube'))[2]['Location'],
+                         '/bot/maintenance/')
+        depth = 0
+        for tag in re.findall(r'<form\b|</form>', pools):
+            depth += 1 if tag == '<form' else -1
+            self.assertIn(depth, (0, 1))
+        self.assertEqual(depth, 0)
 
     def test_maintenance_retry_only_resumes_bound_verified_login_failures(self):
         from media_bot.admin import account_maintenance

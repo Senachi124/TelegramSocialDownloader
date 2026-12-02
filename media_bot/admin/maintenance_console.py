@@ -66,21 +66,6 @@ def _can_connect():
     return Path(os.environ.get('MEDIA_BOT_MAINTENANCE_GATEWAY', '/run/tsm-gateway/web.sock')).is_socket()
 
 
-def _profile_controls(row, csrf, profiles, taken):
-    bound = row.get('browser_profile')
-    options = []
-    for slot, profile in profiles.items():
-        if profile['platform'] == row['platform'] and (slot not in taken or slot == bound):
-            selected = ' selected' if slot == bound else ''
-            options.append(f'<option value="{slot}"{selected}>{escape(profile["label"])} ({slot})</option>')
-    if not options or not (row['enabled'] or row['status'] == 'pending_profile'):
-        return ''
-    fields = (views.hidden_field('id', row['id']) + views.hidden_field('platform', row['platform'])
-              + views.hidden_field('revision', row['revision'])
-              + '<label>Downloader browser profile<select name="slot">' + ''.join(options) + '</select></label>')
-    return _form('use-profile', csrf, 'Use and verify this profile', fields)
-
-
 def _account_controls(row, csrf, requests, owner):
     fields = views.hidden_field('platform', row['platform']) + views.hidden_field('id', row['id'])
     check = requests.get((row['platform'], row['id']))
@@ -173,7 +158,7 @@ def _dashboard(csrf, owner, paired_access):
         def controls(row):
             body = _account_controls(row, csrf, requests, owner)
             if owner and profiles:
-                body += _profile_controls(row, csrf, profiles, taken)
+                body += views.profile_binding(row, views.hidden_field('csrf', csrf), profiles, taken)
             return body
         body += account_maintenance.render_accounts(rows, controls)
         if owner and profiles:

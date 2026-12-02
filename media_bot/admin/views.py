@@ -4,7 +4,7 @@ from html import escape
 from importlib.resources import files
 from urllib.parse import urlencode
 
-from .. import accounts, core as c, error_log, pool_checks
+from .. import accounts, browser_profiles, core as c, error_log, pool_checks
 from ..instagram.limit_messages import describe as instagram_limit_message
 from . import account_maintenance
 
@@ -239,7 +239,24 @@ _ACCOUNT_RESULTS = {
 }
 
 
-def _account_record(platform, prefix, item, primary, maintenance=None):
+def profile_binding(row, session_fields, profiles, taken):
+    if not row or not (row['enabled'] or row['status'] == 'pending_profile'):
+        return ''
+    bound = row.get('browser_profile')
+    options = []
+    for slot, profile in profiles.items():
+        if profile['platform'] == row['platform'] and (slot not in taken or slot == bound):
+            selected = ' selected' if slot == bound else ''
+            options.append(f'<option value="{slot}"{selected}>{escape(profile["label"])} ({slot})</option>')
+    if not options:
+        return ''
+    hidden = (session_fields + hidden_field('id', row['id']) + hidden_field('platform', row['platform'])
+              + hidden_field('revision', row['revision']))
+    controls = '<label>Downloader browser profile<select name="slot">' + ''.join(options) + '</select></label>'
+    return form('maintenance/use-profile', hidden, controls + button('Use and verify this profile'))
+
+
+def _account_record(platform, prefix, item, primary, maintenance=None, binding=''):
     entry = prefix + hidden_field('id', item['id']) + hidden_field('revision', item['revision'])
     label = escape(item['label'])
     result = _ACCOUNT_RESULTS.get(item['last_result'], 'Unknown')
@@ -255,7 +272,7 @@ def _account_record(platform, prefix, item, primary, maintenance=None):
             + f'<strong>{label}</strong> ' + _credential_state(item['enabled'], primary)
             + f'<p class="muted">{escape(result_text)}</p>'
             + (account_maintenance.dates(maintenance) if maintenance else '') + '</div>'
-            + form('account', entry, _credential_actions(item, primary, 'account')) + '</div>'
+            + form('account', entry, _credential_actions(item, primary, 'account')) + '</div>' + binding
             + f'<details><summary aria-label="Edit account {label}">Edit account</summary>'
             + _account_edit(platform, entry, item) + '</details>')
 
@@ -289,6 +306,12 @@ def pools(hidden, selected_platform=None):
     polling = c.get_setting('enabled', False)
     health = {(row['platform'], row['id']): row for row in account_maintenance.list_accounts(data)}
     sections = [f'<p><a href="{c.BASE}maintenance/">Sign-in status and review dates</a></p>']
+    try:
+        profiles = browser_profiles.configured()
+    except (OSError, ValueError):
+        profiles = {}
+        sections.append('<p role="alert">Browser profile settings are unavailable.</p>')
+    taken = {row['browser_profile'] for row in health.values() if row.get('browser_profile')}
     for platform in accounts.PLATFORMS:
         pool = data[platform]
         items = pool['items']
@@ -301,13 +324,16 @@ def pools(hidden, selected_platform=None):
             count += ' · Rotation'
         label = accounts.LABELS[platform]
         prefix = hidden + hidden_field('platform', platform)
-        records = ''.join(_account_record(platform, prefix, item, pool['primary'] == item['id'],
-                                          health.get((platform, item['id']))) for item in items)
+        records = []
+        for item in items:
+            row = health.get((platform, item['id']))
+            records.append(_account_record(platform, prefix, item, pool['primary'] == item['id'],
+                                           row, profile_binding(row, hidden, profiles, taken)))
         open_pool = ' open' if selected_platform == platform else ''
         section = (f'<details class="pool" id="{platform}"{open_pool}>'
                    f'<summary><strong>{label}</strong> <span class="muted">{escape(count)}</span></summary>')
         if items:
-            section += records
+            section += ''.join(records)
         elif platform in ('threads', 'youtube'):
             section += '<p>Downloads can use public access while this pool is empty.</p>'
         editor_open = '' if items else ' open'

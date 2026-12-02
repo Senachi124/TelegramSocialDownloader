@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Owners can select and verify a browser profile directly from its downloader account in Account pools.
+
 - Preserve an owner's pending browser binding during routine checks, and discard verification results when a newer account outcome supersedes them.
 
 - Let owners verify and bind an isolated browser profile to an Instagram or YouTube downloader account. Existing cookie-based accounts can switch explicitly after verification.

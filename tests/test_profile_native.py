@@ -331,7 +331,7 @@ class NativeProfile(unittest.TestCase):
                 ('Requested format is not available', 'Some subtitles require a PO Token which was not provided.', 'unsupported_media', 'no_direct_formats'),
                 ('Requested format is not available', 'web client https formats require a GVS PO Token which was not provided.', 'unsupported_media', 'protected_formats'),
                 ('This video is DRM protected', '', 'unsupported_media', 'protected_formats'),
-                ('Requested format is not available', 'No supported JavaScript runtime could be found', 'unsupported_media', 'local_format_processing'),
+                ('Requested format is not available', 'No supported JavaScript runtime could be found', 'unsupported_media', 'local_runtime_unavailable'),
                 ('Requested format is not available', 'Signature solving failed: Some formats may be missing.', 'unsupported_media', 'local_format_processing'),
                 ('Requested format is not available', '', 'unsupported_media', 'no_direct_formats')):
             with self.subTest(reason=reason):

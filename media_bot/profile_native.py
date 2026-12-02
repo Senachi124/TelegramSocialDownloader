@@ -587,6 +587,8 @@ def _youtube(result, target, preferences, root):
     def format_failure():
         if 'protected_formats' in format_hints:
             return 'protected_formats'
+        if 'local_runtime_unavailable' in format_hints:
+            return 'local_runtime_unavailable'
         if 'local_format_processing' in format_hints:
             return 'local_format_processing'
         return 'no_direct_formats'
@@ -607,8 +609,9 @@ def _youtube(result, target, preferences, root):
                     or 'formats have been skipped as they are drm protected' in value
                     or 'this video is drm protected' in value):
                 format_hints.add('protected_formats')
-            if any(marker in value for marker in ('signature solving failed', 'n challenge solving failed',
-                                                  'no supported javascript runtime')):
+            if 'no supported javascript runtime' in value:
+                format_hints.add('local_runtime_unavailable')
+            if 'signature solving failed' in value or 'n challenge solving failed' in value:
                 format_hints.add('local_format_processing')
 
         def error(self, message):

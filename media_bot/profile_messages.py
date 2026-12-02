@@ -15,6 +15,9 @@ _MEDIA_FAILURES = {
     'local_format_processing': (
         '下載器未取得可用的影片格式，並回報目前的瀏覽器下載環境未能處理部分格式。',
         'The downloader found no usable video format and reported a format-processing limitation in the browser download environment.'),
+    'local_runtime_unavailable': (
+        '下載器未取得可用的影片格式，並回報這個瀏覽器下載環境沒有可用的 JavaScript 執行環境。',
+        'The downloader found no usable video format and reported that no supported JavaScript runtime was available for this browser download.'),
     'provider_format_restricted': (
         '下載器未取得可用的影片格式。', 'The downloader found no usable video format.'),
     'no_direct_formats': (

@@ -145,6 +145,7 @@ class RuntimeTests(unittest.TestCase):
         cases = (
             ('protected_formats', '部分格式受保護', 'access requirement'),
             ('local_format_processing', '下載環境未能處理', 'format-processing limitation'),
+            ('local_runtime_unavailable', 'JavaScript 執行環境', 'JavaScript runtime'),
             ('no_direct_formats', '可直接下載的 HTTPS', 'direct HTTPS'),
             ('no_matching_format', '無法選出符合條件', 'matching video format'),
             ('provider_format_restricted', '未取得可用的影片格式。', 'no usable video format.'),

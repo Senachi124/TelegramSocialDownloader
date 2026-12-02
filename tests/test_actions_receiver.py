@@ -34,7 +34,7 @@ class ReceiverTests(unittest.TestCase):
         run = {'path': '.github/workflows/deploy.yml', 'head_branch': 'main',
                'head_sha': sha, 'display_title': 'Trial ' + sha, 'event': 'workflow_dispatch', 'status': 'in_progress',
                'head_repository': {'full_name': host['repository']}}
-        ci = dict(run, id=24, path='.github/workflows/release.yml', event='push', conclusion='success')
+        ci = dict(run, id=24, path='.github/workflows/release.yml', event='push', status='completed', conclusion='success')
         name = 'telegram_social_downloader-2.0.0.dev2-py3-none-any.whl'
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, 'w') as archive:
@@ -43,7 +43,8 @@ class ReceiverTests(unittest.TestCase):
         digest = 'sha256:' + hashlib.sha256(data).hexdigest()
         artifact = {'name': 'distribution', 'expired': False, 'digest': digest}
         responses = {'actions/runs/30': run,
-                     'actions/workflows/release.yml/runs?event=push&status=success&head_sha=' + sha: {'workflow_runs': [ci]},
+                     'actions/workflows/release.yml/runs?event=push&head_sha=' + sha: {
+                         'workflow_runs': [dict(ci, id=25, status='in_progress', conclusion=None), ci]},
                      'actions/runs/24/artifacts': {'artifacts': [artifact]}}
         with tempfile.TemporaryDirectory() as root, patch.object(receiver, 'STATE', Path(root)), patch.object(
                 receiver, 'staged_distribution', return_value=data), patch.object(receiver.subprocess, 'run') as install:
@@ -52,7 +53,10 @@ class ReceiverTests(unittest.TestCase):
             self.assertEqual(args[-4:], ['--trial-version', '2.0.0.dev2', '--sha', sha])
             install.reset_mock()
             for record, key, wrong in ((run, 'head_sha', 'a'*40), (run, 'event', 'workflow_run'),
-                                       (run, 'display_title', 'Deploy to production'), (ci, 'head_branch', 'other'), (ci, 'conclusion', 'failure'),
+                                       (run, 'display_title', 'Deploy to production'), (ci, 'head_branch', 'other'),
+                                       (ci, 'conclusion', 'failure'), (ci, 'conclusion', 'cancelled'), (ci, 'status', 'in_progress'),
+                                       (ci, 'path', '.github/workflows/other.yml'), (ci, 'head_sha', 'c'*40),
+                                       (ci, 'event', 'pull_request'), (ci, 'head_repository', {'full_name': 'fork/service'}),
                                        (artifact, 'digest', 'wrong'), (artifact, 'expired', True)):
                 with self.subTest(key=key), patch.dict(record, {key: wrong}), self.assertRaises(ValueError):
                     receiver.deploy(host, req, responses.__getitem__)

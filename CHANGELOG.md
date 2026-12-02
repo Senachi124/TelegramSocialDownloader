@@ -11,6 +11,8 @@
 
 ## Unreleased
 
+- Check the completed CI run for the exact trial commit when GitHub delays indexing its successful status.
+
 - Use the Instagram browser's saved CSRF token during profile verification and show the failed verification step and available HTTP status on the account card.
 
 - Add controls to refresh Instagram status and cancel the current local cooldown from General settings.

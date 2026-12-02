@@ -105,6 +105,24 @@ def request_check(platform, account_id, *, candidate_profile="", expected_revisi
     return core.retry_write(queue)
 
 
+def queue_bound_profiles(platform, items):
+    """Reuse the host's normal maintenance cadence for currently linked accounts."""
+    bound = [item for item in items if item['enabled'] and item.get('browser_profile')]
+    if not bound:
+        return 0
+    history = check_requests()
+    # Larger installations rotate through the least recently checked accounts.
+    bound.sort(key=lambda item: (history.get((platform, item['id']), {}).get('requested_at') or 0, item['id']))
+    queued = 0
+    for item in bound:
+        try:
+            state = request_check(platform, item['id'])['state']
+        except ValueError:
+            continue  # Full queue or a concurrent owner change.
+        queued += int(state in ('queued', 'running'))
+    return queued
+
+
 def _claim(db):
     now = time.time()
     # The process lock is held throughout the probe. Any remaining running row

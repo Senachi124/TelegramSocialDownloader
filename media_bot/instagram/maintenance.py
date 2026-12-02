@@ -77,7 +77,10 @@ def run(account_id=None, revision=None):
     limiter = RequestWindow(core.DATA / 'instagram-api-rate.sqlite3',
                             policy={'windowMinutes': 1, 'maxRequests': 10, 'minIntervalSeconds': 6})
     counts = Counter()
-    for item in rpc('/accounts')['instagram']['items']:
+    items = rpc('/accounts')['instagram']['items']
+    if account_id is None and (queued := login_health.queue_bound_profiles('instagram', items)):
+        counts['profile_checks_queued'] = queued
+    for item in items:
         if not item['enabled'] or not item['cookie_set']:
             continue
         if account_id is not None and (item['id'] != account_id or item['revision'] != revision):

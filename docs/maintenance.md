@@ -42,6 +42,8 @@ The browser profile keeps its own sign-in. An owner can bind an installed profil
 3. In that account's **Downloader browser profile** menu, choose the browser you just used and click **Use and verify this profile**. Refresh the maintenance page to see the result. A successful check displays the assigned profile and the last verified time. A failed first-time check leaves the existing download credential active.
 4. For an additional account, repeat with a separate browser on the same platform. To renew a login, reopen the assigned profile, sign in as the same provider account, and verify it again. **Check downloader sign-in** also checks the current binding.
 
+The existing scheduled maintenance run also queues sign-in checks for enabled, linked accounts. The provider browser keeps its own login across restarts.
+
 The installed downloader uses its built-in Chromium profile authentication inside the service account that owns that profile. The broker stores the binding and an identity fingerprint. On a successful switch from imported cookies, it clears the previous imported credentials. The HTTPS cookie editor remains available to the owner. A **Test download** checks a specific authorized link separately from the sign-in check.
 
 ## Review dates and job recovery

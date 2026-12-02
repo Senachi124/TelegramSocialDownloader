@@ -137,6 +137,8 @@ def run(account_id=None, revision=None):
         return {'deferred': 1}
     counts = Counter()
     pool = core.rpc(core.SECRET_SOCKET, '/accounts')['youtube']
+    if account_id is None and (queued := login_health.queue_bound_profiles('youtube', pool['items'])):
+        counts['profile_checks_queued'] = queued
     for item in pool['items']:
         if not item['enabled'] or not item['cookie_set']:
             continue

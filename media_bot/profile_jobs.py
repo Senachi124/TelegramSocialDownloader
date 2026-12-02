@@ -37,7 +37,7 @@ def probe(row, account):
     if state == 'verified' and not outcome.get('subject'):
         return 'unverified', 0
     if state != 'verified' and not (current and state == 'login_required'):
-        return state if state in ('challenge', 'login_required') else 'unverified', 0
+        return state if state in ('identity_unavailable', 'forbidden', 'challenge', 'login_required') else 'unverified', 0
     # Serialize queue replacement with the broker's per-account revision comparison.
     with core.db() as db:
         db.execute('BEGIN IMMEDIATE')

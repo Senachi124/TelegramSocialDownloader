@@ -340,7 +340,15 @@ def _login_message(label, credential):
     return label + ' 此工作帳號的 Cookie 需在帳號池更新'
 
 
-def _profile_failure(reason):
+def _profile_failure(platform, result):
+    reason = result.get('failure')
+    if platform == 'youtube':
+        from .profile_messages import youtube_profile_media_error
+        message = youtube_profile_media_error(result)
+        if message:
+            return message
+        if reason in ('extractor_error', 'unsupported_media'):
+            return '瀏覽器下載器未能取得這條 YouTube 影片。'
     return {
         'challenge': '平台要求人手驗證。請開啟這個帳戶對應的 noVNC 瀏覽器檢查。',
         'account_mismatch': '此 noVNC 瀏覽器登入了其他帳戶。請切回已配對的帳戶再驗證。',
@@ -459,7 +467,7 @@ def download(job):
         from .yt_runner import youtube_failure_message
         reason=youtube_failure_message(result.get('failure'))
     if job.get('browser_profile'):
-        reason = _profile_failure(result.get('failure')) or reason
+        reason = _profile_failure(platform, result) or reason
     if result.get('failure') == 'conversion_failed':
         reason='影片播放版轉換失敗，原檔保留並按文件交付。'
     if platform in ('twitter','threads') and result.get('no_media'):
@@ -585,8 +593,8 @@ def process_batch(job):
         elif platform=='instagram' and result.get('failure')=='story_unavailable':reason='指定的限時動態已過期或目前無法存取。'
         elif platform=='instagram' and instagram_limits.result_reason(result)=='local_request_budget':
             reason=instagram_limit_message('local_request_budget')
-        elif job.get('browser_profile') and _profile_failure(result.get('failure')):
-            reason = _profile_failure(result.get('failure'))
+        elif job.get('browser_profile') and (detail := _profile_failure(platform, result)):
+            reason = detail
         elif result.get('no_media'):reason='此貼文沒有圖片或影片'
         elif platform=='youtube' and result['code']:
             from .yt_runner import youtube_failure_message

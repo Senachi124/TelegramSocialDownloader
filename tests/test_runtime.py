@@ -137,6 +137,37 @@ class RuntimeTests(unittest.TestCase):
         reports = [call.args[2] for call in self.broker.call_args_list if call.args[1] == '/report']
         self.assertEqual([(report['id'], report['revision']) for report in reports], [('yt-test', 5), ('yt-test', 5)])
 
+    def test_youtube_profile_format_failure_reaches_single_batch_and_pool_messages(self):
+        url = 'https://youtu.be/Abc123_X-yZ'
+        account = dict(id='yt-test', revision=2, browser_profile='youtube', browser_subject='b' * 64,
+                       profile_generation='g', enabled=True)
+        self.broker.side_effect = lambda _, route, *args: {'youtube': {'items': [account]}} if route == '/accounts' else account
+        cases = (
+            ('protected_formats', '部分格式受保護', 'access requirement'),
+            ('local_format_processing', '下載環境未能處理', 'format-processing limitation'),
+            ('no_direct_formats', '可直接下載的 HTTPS', 'direct HTTPS'),
+            ('no_matching_format', '無法選出符合條件', 'matching video format'),
+            ('provider_format_restricted', '未取得可用的影片格式。', 'no usable video format.'),
+        )
+        for reason, chinese, english in cases:
+            result = dict(retry_at=0, auth_required=False, code=1, files=[], failure='unsupported_media',
+                          profile_diagnostic=dict(stage='format_selection', reason=reason, raw='private-marker'))
+            with self.subTest(reason=reason), patch.object(w, 'capture', return_value=result), patch.object(w, 'disk_ok'):
+                single = self.job(url, 'single-' + reason)
+                batch = c.job_by_id(c.enqueue_batch('batch-' + reason, 123, [url, url], 10))
+                self.assertFalse(w.download(single))
+                w.process_batch(batch)
+                with c.db() as db:
+                    batch_error = db.execute("SELECT error FROM batch_items WHERE job=? AND state='failed'", (batch['id'],)).fetchone()[0]
+                self.assertTrue(w._batch_notify_errors(batch))
+                self.assertIn(batch_error, self.telegram.call_args.args[1]['text'])
+                self.assertIn('已驗證瀏覽器帳戶', batch_error)
+                self.assertIn(chinese, batch_error)
+                self.assertNotIn('private-marker', batch_error)
+                self.assertNotIn('Deno', batch_error)
+                self.assertEqual(c.job_by_id(single['id'])['message'], batch_error)
+                self.assertIn(english, pool_checks._outcome(result, self.root, platform='youtube', public=False, deadline=0)[1])
+
     def test_youtube_non_video_links_are_rejected(self):
         for url in ('https://www.youtube.com/playlist?list=PL123',
                     'https://www.youtube.com/@example/shorts',

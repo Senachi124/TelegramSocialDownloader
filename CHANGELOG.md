@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show verified YouTube browser accounts and the specific media retrieval failure in Telegram and account download checks. Distinguish unsupported streams, local format processing, and explicit format protections. Stop before downloading when only audio streams are available for a video.
+
 - Use the Instagram browser's saved CSRF token during profile verification and show the failed verification step and available HTTP status on the account card.
 
 - Add controls to refresh Instagram status and cancel the current local cooldown from General settings.

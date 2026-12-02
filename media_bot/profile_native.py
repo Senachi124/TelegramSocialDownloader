@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import time
 from urllib.parse import parse_qs, urljoin, urlsplit
 
@@ -18,7 +19,9 @@ from . import download_size, media_preferences
 
 
 PROFILE = Path('/profile/chromium/Default')
+IDENTITY_KEY = Path('/profile-identity.key')
 YT_SETTINGS = 'https://www.youtube.com/account_advanced?hl=en'
+YT_ACCOUNT = 'https://www.youtube.com/account?hl=en'
 MAX_METADATA = 8 * 1024 * 1024
 MAX_ITEMS = 100
 MAX_REQUESTS = 350
@@ -35,8 +38,29 @@ class _Stop(BaseException):
         self.retry_at = retry_at
 
 
+class _NoChannelId(_Stop):
+    """The signed-in settings page contained no candidate channel identifier."""
+
+
 def _subject(platform, identifier):
     return hashlib.sha256(f'{platform}:{identifier}'.encode('ascii')).hexdigest()
+
+
+def _viewer_digest(email):
+    # Per-slot keyed comparisons allow an owner to pin a viewer without making
+    # a guessed email address testable against the stored digest.
+    try:
+        fd = os.open(IDENTITY_KEY, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o027 or info.st_size != 32:
+                raise _Stop('identity_unavailable')
+            key = stream.read(33)
+        if len(key) != 32:
+            raise _Stop('identity_unavailable')
+    except OSError:
+        raise _Stop('identity_unavailable') from None
+    return hmac.new(key, b'youtube:viewer:' + email.lower().encode('ascii'), hashlib.sha256).hexdigest()
 
 
 def _scratch(root):
@@ -81,7 +105,7 @@ def _target(platform, url, mode, preferences):
         return 'https://www.instagram.com' + parsed.path
     if mode == 'stories':
         story = re.fullmatch(r'/(?:stories/)?([A-Za-z0-9._]{1,30})(?:/([0-9]{1,22}))?/?', parsed.path)
-        if story and story[1].lower() not in {'accounts', 'challenge', 'direct', 'explore', 'reels', 'stories'}:
+        if story and story[1].lower() not in {'.', '..', 'accounts', 'challenge', 'direct', 'explore', 'reels', 'stories'}:
             item = (story[2] + '/') if story[2] and preferences.get('story_scope') == 'single' else ''
             return f'https://www.instagram.com/stories/{story[1]}/{item}'
     raise _Stop('unsupported_target')
@@ -210,6 +234,8 @@ def _instagram_client(url, result):
         try:
             if 300 <= response.status_code < 400:
                 _endpoint(urljoin(request.url, response.headers.get('Location', '')), 'instagram')
+                if urlsplit(request.url).path == '/api/v1/accounts/current_user/':
+                    raise _Stop('unknown')
             if response.status_code == 429:
                 _http(429, response.headers)
             if kind == 'site' and not 300 <= response.status_code < 400:
@@ -400,15 +426,101 @@ def _youtube_subject(page):
         if any(any(re.sub(r'[\s_-]', '', text.casefold()) in {'channelid', 'youtubechannelid'}
                    for text in walk(node.get(key), 0)) for key in labels):
             values = {text for text in walk(node, 0) if CHANNEL.fullmatch(text)}
-            if len(values) == 1:
-                identifiers.update(values)
+            identifiers.update(values)
         for child in node.values():
             fields(child, depth + 1)
 
     fields(data.get('contents', {}))
+    if not identifiers:
+        raise _NoChannelId('identity_unavailable')
     if len(identifiers) != 1:
         raise _Stop('identity_unavailable')
     return _subject('youtube', identifiers.pop())
+
+
+def _components(entries, key):
+    return [entry[key] for entry in entries if isinstance(entry, dict) and isinstance(entry.get(key), dict)]
+
+
+def _channel_destination(endpoint):
+    browse = endpoint.get('browseEndpoint') or {}
+    if CHANNEL.fullmatch(str(browse.get('browseId', ''))):
+        return 'existing'
+    navigation = (endpoint.get('commandMetadata') or {}).get('webCommandMetadata') or {}
+    raw = navigation.get('url') or (endpoint.get('urlEndpoint') or {}).get('url')
+    if not isinstance(raw, str):
+        return ''
+    route = urlsplit(urljoin('https://www.youtube.com/', raw))
+    if (route.scheme != 'https' or route.hostname != 'www.youtube.com' or route.port not in (None, 443)
+            or route.username is not None or route.password is not None):
+        return ''
+    if route.path.rstrip('/') == '/create_channel':
+        return 'create'
+    if re.fullmatch(r'/channel/UC[A-Za-z0-9_-]{22}/?', route.path) or route.path.startswith('/@'):
+        return 'existing'
+    return ''
+
+
+def _no_channel_option(row):
+    if _channel_destination(row.get('avatarEndpoint') or {}) == 'existing':
+        return False
+    creation = False
+    markers = ('create a channel', 'create channel', '建立頻道', '創建頻道', '创建频道')
+    for link in row.get('links', []):
+        for run in link.get('runs', []):
+            text = str(run.get('text', '')).strip().casefold()
+            destination = _channel_destination(run.get('navigationEndpoint') or {})
+            if destination == 'existing' or 'add or manage' in text:
+                return False
+            if destination == 'create' and any(marker in text for marker in markers):
+                creation = True
+    return creation
+
+
+def _viewer_settings_subject(page):
+    from .youtube_bootstrap import ConfigParser
+
+    login = ConfigParser()
+    login.feed(page)
+    login.close()
+    if login.signed_in is not True:
+        raise _Stop('login_required' if login.signed_in is False else 'identity_unavailable')
+    settings = _SettingsData()
+    settings.feed(page)
+    settings.close()
+    contents = (settings.data or {}).get('contents') or {}
+    columns = contents.get('twoColumnBrowseResultsRenderer') or {}
+    selected = [tab for tab in _components(columns.get('tabs', []), 'tabRenderer') if tab.get('selected') is True]
+    if len(selected) != 1:
+        raise _Stop('identity_unavailable')
+    section_list = (selected[0].get('content') or {}).get('sectionListRenderer') or {}
+    sections = _components(section_list.get('contents', []), 'itemSectionRenderer')
+    rows = [entry for section in sections for entry in section.get('contents', [])]
+    intros = _components(rows, 'pageIntroductionRenderer')
+    channel_rows = [channel for options in _components(rows, 'settingsOptionsRenderer')
+                    for channel in _components(options.get('options', []), 'channelOptionsRenderer')]
+    if len(intros) != 1 or len(channel_rows) != 1 or not _no_channel_option(channel_rows[0]):
+        raise _Stop('identity_unavailable')
+    # This is the Account settings introduction's current-person address run.
+    # Never inspect account switcher entries, arbitrary page text, or link data.
+    email = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_\x60{|}~-]{1,64}@[A-Za-z0-9.-]{1,189}\.[A-Za-z]{2,63}")
+    address_runs = [run['text'].strip() for run in (intros[0].get('bodyText') or {}).get('runs', [])
+                    if isinstance(run, dict) and isinstance(run.get('text'), str) and email.fullmatch(run['text'].strip())]
+    if len(address_runs) != 1 or len(address_runs[0]) > 254:
+        raise _Stop('identity_unavailable')
+    return _viewer_digest(address_runs[0])
+
+
+def _owner_page(client, url):
+    expected = urlsplit(url)
+    with client.urlopen(url) as response:
+        final = urlsplit(response.url)
+        if final.hostname != expected.hostname or final.path != expected.path:
+            raise _Stop('unknown')
+        page = response.read(MAX_METADATA + 1)
+        if len(page) > MAX_METADATA:
+            raise _Stop('unknown')
+        return page.decode('utf-8')
 
 
 def _youtube(result, target, preferences, root):
@@ -489,13 +601,11 @@ def _youtube(result, target, preferences, root):
                       format=media_preferences.selector(preferences, merge=bool(shutil.which('ffmpeg')), prefer_mp4=True),
                       format_sort=media_preferences.sort(preferences), format_sort_force=True, progress_hooks=[progress])
     with Client(params, auto_init=False) as client:
-        with client.urlopen(YT_SETTINGS) as response:
-            if urlsplit(response.url).path != '/account_advanced':
-                raise _Stop('unknown')
-            page = response.read(MAX_METADATA + 1)
-            if len(page) > MAX_METADATA:
-                raise _Stop('unknown')
-            _bind_subject(result, _youtube_subject(page.decode('utf-8')), preferences.get('_profile_subject'))
+        try:
+            subject = _youtube_subject(_owner_page(client, YT_SETTINGS))
+        except _NoChannelId:
+            subject = _viewer_settings_subject(_owner_page(client, YT_ACCOUNT))
+        _bind_subject(result, subject, preferences.get('_profile_subject'))
         if root is not None:
             from yt_dlp.extractor.youtube import YoutubeIE
             client.add_info_extractor(YoutubeIE())

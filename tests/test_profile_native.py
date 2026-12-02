@@ -1,5 +1,7 @@
 """Stock provider clients exercised with synthetic metadata and offline transports."""
 import io
+import hashlib
+import hmac
 import json
 from pathlib import Path
 import tempfile
@@ -31,6 +33,17 @@ def settings(*values, signed_in=True):
     flag = json.dumps(signed_in)
     return (f'<html><head><script>ytcfg.set({{"LOGGED_IN":{flag}}});</script></head>'
             f'<body><script>var ytInitialData = {data};</script></body></html>')
+
+
+def viewer_page(address='Test.Viewer@example.test', action='建立頻道', destination='/create_channel'):
+    header = {'pageIntroductionRenderer': {'bodyText': {'runs': [{'text': '目前的使用者'}, {'text': address}]}}}
+    endpoint = {'commandMetadata': {'webCommandMetadata': {'url': destination}}}
+    channel = {'channelOptionsRenderer': {'links': [{'runs': [{'text': action, 'navigationEndpoint': endpoint}]}]}}
+    section = {'settingsOptionsRenderer': {'options': [channel]}}
+    sections = [{'itemSectionRenderer': {'contents': [entry]}} for entry in (header, section)]
+    tab = {'tabRenderer': {'selected': True, 'content': {'sectionListRenderer': {'contents': sections}}}}
+    contents = {'twoColumnBrowseResultsRenderer': {'tabs': [tab]}}
+    return settings().replace('{"settings": []}', json.dumps(contents))
 
 
 class NativeProfile(unittest.TestCase):
@@ -150,6 +163,48 @@ class NativeProfile(unittest.TestCase):
         self.youtube_transport(settings())
         self.assertEqual(native.check('youtube'), {'state': 'identity_unavailable', 'subject': ''})
 
+    def test_channel_less_viewer_uses_only_a_keyed_slot_local_subject(self):
+        key = self.profile / 'identity'
+        key.write_bytes(b'A' * 32)
+        key.chmod(0o600)
+        with patch.object(native, 'IDENTITY_KEY', key):
+            result = native._viewer_settings_subject(viewer_page())
+            expected = hmac.new(b'A' * 32, b'youtube:viewer:test.viewer@example.test', hashlib.sha256).hexdigest()
+            self.assertEqual(result, expected)
+            key.write_bytes(b'B' * 32)
+            self.assertNotEqual(native._viewer_settings_subject(viewer_page()), result)
+            for invalid in (viewer_page(action='View your channel'), viewer_page(destination='/account'),
+                            viewer_page(destination='https://other.example/create_channel'),
+                            viewer_page().replace('"selected": true', '"selected": false'),
+                            viewer_page().replace('pageIntroductionRenderer', 'recommendationRenderer'),
+                            viewer_page().replace('channelOptionsRenderer', 'unrelatedRenderer')):
+                with self.assertRaises(native._Stop):
+                    native._viewer_settings_subject(invalid)
+            key.write_bytes(b'x')
+            with self.assertRaises(native._Stop):
+                native._viewer_settings_subject(viewer_page())
+
+    def test_ambiguous_channel_ids_block_the_viewer_fallback(self):
+        calls = self.youtube_transport(settings(CHANNEL_ID, 'UC' + 'b' * 22))
+        self.assertEqual(native.check('youtube'), {'state': 'identity_unavailable', 'subject': ''})
+        self.assertEqual(len(calls), 1)
+
+    def test_single_viewer_check_and_switched_profile_block_capture(self):
+        pages = {native.YT_SETTINGS: settings(), native.YT_ACCOUNT: viewer_page()}
+        key = self.profile / 'identity'
+        key.write_bytes(b'K' * 32)
+        key.chmod(0o600)
+        def send(client, request):
+            self.assertIn(request, pages)
+            return Response(io.BytesIO(pages[request].encode()), request, {})
+        with patch.object(native, 'IDENTITY_KEY', key), patch.object(YoutubeDL, 'urlopen', send):
+            initial = native.check('youtube')
+            self.assertEqual(initial['state'], 'verified')
+            self.assertNotIn('@', json.dumps(initial))
+            pages[native.YT_ACCOUNT] = viewer_page(address='Changed@example.test')
+            outcome = native.capture('youtube', YT_URL, 'post', {'_profile_subject': initial['subject']}, self.root)
+            self.assertEqual((outcome['failure'], outcome['files'], outcome['media_attempts']), ('account_mismatch', [], 0))
+
     def test_modern_attributed_channel_label_and_copy_button(self):
         row = {'fieldLabel': {'attributedText': {'content': 'YouTube Channel ID'}},
                'copyButton': {'copyTextCommand': {'text': CHANNEL_ID}}}
@@ -230,3 +285,11 @@ class NativeProfile(unittest.TestCase):
             native._scratch(self.root)
         with self.assertRaises(native._Stop):
             native._scratch(self.root.parent)
+        with self.assertRaises(native._Stop):
+            native._target('instagram', 'https://www.instagram.com/stories/../', 'stories', {})
+
+    def test_identity_check_rejects_an_unexpected_final_origin(self):
+        def redirect(client, req):
+            return Response(io.BytesIO(settings(CHANNEL_ID).encode()), 'https://cdn.googlevideo.com/account_advanced', {})
+        with patch.object(YoutubeDL, 'urlopen', redirect):
+            self.assertEqual(native.check('youtube'), {'state': 'unknown', 'subject': ''})

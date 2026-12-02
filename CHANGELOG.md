@@ -12,6 +12,7 @@
 - Add isolated server-browser accounts for Instagram and YouTube. The optional host installer preserves existing sign-ins, supports two concurrent viewers on separate profiles, and provisions restricted per-account local worker sockets.
 - Add account-bound Instagram and YouTube checks and bounded media capture using each service browser's dedicated Chromium profile. Capture checks the signed-in identity before requesting media and stops on a provider's login challenge or rate limit.
 - Distinguish provider access refusal and a signed-in account without a verifiable identity from an expired login.
+- Verify a YouTube viewer who has no channel when the current account settings show the signed-in address and the option to create its first channel. Store a keyed digest scoped to the browser slot.
 
 - Add an owner-only mode for account maintenance. Owners can open the server browser, check downloader credentials and retry eligible jobs using their usual web login.
 

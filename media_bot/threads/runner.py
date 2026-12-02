@@ -1,7 +1,7 @@
 """Threads post capture with optional isolated browser-session read access.
 
-Only the exact requested shortcode is eligible. Replies/recommendations and
-video cover images are never substitutes for a missing target or video stream.
+Read the requested post and its directly attached quote. Replies, recommendations
+and video cover images are never substitutes for a missing target or video stream.
 """
 import hashlib
 from html.parser import HTMLParser
@@ -224,19 +224,44 @@ def inline_reel(post):
     return media if reel else None
 
 
-def post_assets(post):
+def media_items(post):
     carousel = post.get('carousel_media')
     if post.get('media_type') == 8:
         if not isinstance(carousel, list) or not 1 <= len(carousel) <= 100:
             raise CaptureError('unsupported_media')
-        items = carousel
-    elif post.get('media_type') == 19 and not carousel:
+        return carousel
+    if post.get('media_type') == 19 and not carousel:
         reel = inline_reel(post)
-        if reel is None:
+        return [reel] if reel else []
+    return [post]
+
+
+def post_assets(post):
+    items = media_items(post)
+    if not items:
+        share = (post.get('text_post_app_info') or {}).get('share_info') or {}
+        if not isinstance(share, dict):
+            raise CaptureError('unsupported_media')
+        if share.get('quoted_attachment_post_unavailable') is True:
+            raise CaptureError('quoted_post_unavailable')
+        quote = share.get('quoted_attachment_post')
+        if quote is None:
             return []
-        items = [reel]
-    else:
-        items = [post]
+        code = quote.get('code') if isinstance(quote, dict) else None
+        if not isinstance(code, str) or not re.fullmatch(r'[A-Za-z0-9_-]{5,64}', code) or code == post.get('code'):
+            raise CaptureError('unsupported_media')
+        permalink = quote.get('permalink')
+        if permalink is not None:
+            if not isinstance(permalink, str):
+                raise CaptureError('unsupported_media')
+            try:
+                linked_code = threads.post_id(permalink)
+            except ValueError:
+                raise CaptureError('unsupported_media') from None
+            if linked_code != code:
+                raise CaptureError('unsupported_media')
+        items = media_items(quote)
+
     result = []
     for item in items:
         kind = item.get('media_type')

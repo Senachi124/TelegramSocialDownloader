@@ -28,5 +28,6 @@ def failure_message(code):
         'network_error': 'Threads 連線暫時失敗；請稍後再試',
         'conversion_failed':'影片預覽轉換失敗，原檔已保留。',
         'unsupported_media': '這篇 Threads 含有目前無法下載的媒體',
+        'quoted_post_unavailable': 'Threads 未提供這篇貼文引用的原帖。如能開啟原帖，請傳送它的連結。',
         'storage_error': 'SSD 儲存檢查失敗或可用空間不足；檔案已保留',
     }.get(code, 'Threads 媒體擷取失敗；請檢查貼文是否公開')

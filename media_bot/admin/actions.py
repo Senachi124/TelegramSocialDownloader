@@ -58,12 +58,14 @@ ACTIONS = {
 }
 
 
-def accounts_path(platform, *, general=False, account_id=''):
+def accounts_path(platform, *, general=False, account_id='', refresh=False):
     scope = '&scope=general' if general else ''
+    # Changing the document URL makes a refresh fetch even when its fragment is already selected.
+    fresh = f'&refresh={time.time_ns()}' if refresh else ''
     anchor = platform
     if not general and re.fullmatch(r'[A-Za-z0-9_-]{1,64}', account_id):
         anchor = 'account-' + account_id
-    return f'accounts?platform={platform}{scope}#{anchor}'
+    return f'accounts?platform={platform}{scope}{fresh}#{anchor}'
 
 
 def destination(route, form):

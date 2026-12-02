@@ -16,11 +16,25 @@ from platforms import START
 
 def validate(cfg):
     url = urlsplit(cfg['origin'])
-    if not (url.scheme == 'https' and url.hostname and url.netloc == url.hostname +
+    if not (url.scheme == 'https' and re.fullmatch('[a-z0-9.-]+', url.hostname or '') and url.netloc == url.hostname +
             (f':{url.port}' if url.port else '') and cfg['origin'] == f'https://{url.netloc}'):
         raise ValueError('Expected a canonical HTTPS origin')
     if not re.fullmatch(r'/(?:[A-Za-z0-9_-]+/)*', cfg['base']):
         raise ValueError('Invalid service prefix')
+
+
+def viewer_headers(origin):
+    return {
+        'Cache-Control': 'no-store',
+        'Referrer-Policy': 'no-referrer',
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'DENY',
+        'Content-Security-Policy': ("default-src 'none'; script-src 'self'; "
+                                    "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+                                    "connect-src 'self' " + origin.replace('https://', 'wss://') +
+                                    "; worker-src 'self' blob:; frame-ancestors 'none'; "
+                                    "base-uri 'none'; form-action 'none'"),
+    }
 
 
 def app_for(cfg):
@@ -122,9 +136,7 @@ def app_for(cfg):
         return web.FileResponse(asset)
 
     async def headers(request, response):
-        response.headers.update({'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
-                                 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY',
-                                 'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' " + cfg['origin'].replace('https://', 'wss://') + "; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'"})
+        response.headers.update(viewer_headers(cfg['origin']))
 
     site.cleanup_ctx.append(lifetime)
     site.on_response_prepare.append(headers)

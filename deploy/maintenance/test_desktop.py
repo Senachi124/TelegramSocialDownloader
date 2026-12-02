@@ -1,18 +1,19 @@
 """Linux-only offline smoke tests for the opt-in desktop components."""
 
 import asyncio
+import shutil
 from pathlib import Path
 import socket
 import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from aiohttp import ClientSession, WSMsgType, WSServerHandshakeError, web
+from aiohttp import ClientSession, UnixConnector, WSMsgType, WSServerHandshakeError, web
 from aiohttp.test_utils import TestServer
 
 import egress
 import gateway
-from install import config
+from install import config, nginx_location
 
 
 class GatewayTests(unittest.IsolatedAsyncioTestCase):
@@ -93,6 +94,70 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         response = await self.session.get(self.gateway.make_url(self.path), headers=self.headers)
         self.assertEqual(response.status, 403)
         await response.read()
+
+
+@unittest.skipUnless(shutil.which('nginx'), 'requires nginx')
+class NginxTests(unittest.IsolatedAsyncioTestCase):
+    async def test_virtual_host_policy_does_not_block_viewer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            client_socket, upstream = root / 'client.sock', root / 'upstream.sock'
+            headers = gateway.viewer_headers('https://example.test')
+            async def respond(request):
+                return web.Response(headers=headers)
+            app = web.Application()
+            app.router.add_get('/{path:.*}', respond)
+            runner = web.AppRunner(app)
+            await runner.setup()
+            try:
+                await web.UnixSite(runner, str(upstream)).start()
+                location = nginx_location('/test/', 'https://example.test').replace(
+                    '/run/tsm-gateway/web.sock', str(upstream))
+                conf = root / 'nginx.conf'
+                conf.write_text(f"""daemon off;
+master_process off;
+pid {root}/nginx.pid;
+error_log stderr crit;
+events {{}}
+http {{
+    access_log off;
+    client_body_temp_path {root}/body;
+    proxy_temp_path {root}/proxy;
+    fastcgi_temp_path {root}/fastcgi;
+    uwsgi_temp_path {root}/uwsgi;
+    scgi_temp_path {root}/scgi;
+    server {{
+        listen unix:{client_socket};
+        add_header Content-Security-Policy "default-src 'none'" always;
+        location = / {{ return 200; }}
+        {location}
+    }}
+}}
+""")
+                process = await asyncio.create_subprocess_exec(
+                    'nginx', '-p', str(root), '-e', '/dev/null', '-c', str(conf))
+                try:
+                    for _ in range(100):
+                        if client_socket.is_socket() or process.returncode is not None:
+                            break
+                        await asyncio.sleep(.02)
+                    async with ClientSession(connector=UnixConnector(path=str(client_socket))) as client:
+                        async with client.get('http://localhost/') as response:
+                            self.assertEqual(response.headers.getall('Content-Security-Policy'), ["default-src 'none'"])
+                        path = 'http://localhost/test/maintenance/desktop/instagram/'
+                        for code in (200, 502):
+                            async with client.get(path) as response:
+                                self.assertEqual(response.status, code)
+                                for name, value in headers.items():
+                                    self.assertEqual(response.headers.getall(name), [value])
+                            if code == 200:
+                                await runner.cleanup()
+                finally:
+                    if process.returncode is None:
+                        process.terminate()
+                    await process.wait()
+            finally:
+                await runner.cleanup()
 
 
 class ProxyTests(unittest.IsolatedAsyncioTestCase):

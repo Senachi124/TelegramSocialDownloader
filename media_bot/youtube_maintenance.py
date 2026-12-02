@@ -201,13 +201,15 @@ def check_session(cookies):
         connection.close()
 
 
-def run():
+def run(account_id=None, revision=None):
     if not available():
         return {'deferred': 1}
     counts = Counter()
     pool = core.rpc(core.SECRET_SOCKET, '/accounts')['youtube']
     for item in pool['items']:
         if not item['enabled'] or not item['cookie_set']:
+            continue
+        if account_id is not None and (item['id'] != account_id or item['revision'] != revision):
             continue
         if not available():
             counts['deferred'] += 1
@@ -216,7 +218,7 @@ def run():
         if item.get('last_result') == 'auth_required':
             lookup.update(revision=item['revision'], failed_at=item['last_result_at'])
         snapshot = core.rpc(core.SECRET_SOCKET, '/youtube-refresh/snapshot', lookup)
-        if not snapshot:
+        if not snapshot or (account_id is not None and snapshot['revision'] != revision):
             counts['superseded'] += 1
             continue
         started = time.time()

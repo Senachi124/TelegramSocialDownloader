@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Let a paired maintenance operator request an account-specific downloader sign-in check after a repair and see its outcome before retrying jobs.
+
 - Add owner-approved NotSena maintenance devices for Instagram and YouTube. The console shows account verification and review dates, preserves HTTPS cookie import for the owner, and limits retries to eligible sign-in failures.
 - Show recent error history on the service homepage and support a private Grok routine for login incidents. Ship the optional noVNC desktop as a separately installed host component.
 - Keep production activation independent of publishing a release. Hosts can opt in to tagged-release deployments with `AUTO_DEPLOY_RELEASE_TAGS`.

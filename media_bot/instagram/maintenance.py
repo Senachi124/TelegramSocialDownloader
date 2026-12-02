@@ -7,7 +7,7 @@ import time
 from requests.cookies import RequestsCookieJar
 
 from .. import accounts, core, login_health
-from .policy import RequestWindow
+from .policy import RequestWindow, WindowBlocked
 
 
 def cookie_jar(values):
@@ -70,7 +70,7 @@ def apply_result(data, request):
     return 'updated'
 
 
-def run():
+def run(account_id=None, revision=None):
     from .cookie_refresh import check, expected_identity
     def rpc(path, payload=None):
         return core.rpc(core.SECRET_SOCKET, path, payload)
@@ -80,16 +80,24 @@ def run():
     for item in rpc('/accounts')['instagram']['items']:
         if not item['enabled'] or not item['cookie_set']:
             continue
+        if account_id is not None and (item['id'] != account_id or item['revision'] != revision):
+            continue
         if core.get_setting('instagram_cooldown', 0) > time.time():
             counts['deferred'] += 1
             break
         try:
             limiter.reserve()
+        except WindowBlocked as blocked:
+            if account_id is not None:
+                from .limits import extend_cooldown
+                extend_cooldown(blocked.until, blocked.reason)
+            counts['deferred'] += 1
+            break
         except ValueError:
             counts['deferred'] += 1
             break
         row = rpc('/instagram-refresh/snapshot', {'id': item['id']})
-        if not row:
+        if not row or (account_id is not None and row['revision'] != revision):
             counts['superseded'] += 1
             continue
         original = row.pop('cookies')
@@ -101,7 +109,10 @@ def run():
         started = time.time()
         status, fresh = check(jar, identity, detailed_limit=True)
         if status in ('http_429', 'upstream_restriction', 'rate_limited'):
-            limiter.block(reason='unknown' if status == 'rate_limited' else status)
+            blocked = limiter.block(reason='unknown' if status == 'rate_limited' else status)
+            if account_id is not None:
+                from .limits import extend_cooldown
+                extend_cooldown(*blocked)
             counts['rate_limited'] += 1
             break
         if status == 'updated':
@@ -123,8 +134,8 @@ def run():
                 counts['broker_rejected'] += 1
                 continue
         if status in ('updated', 'unchanged', 'login_required'):
-            revision = row['revision'] + (1 if status == 'updated' else 0)
-            login_health.record('instagram', item['id'], revision, verified=status != 'login_required', observed=started)
+            checked_revision = row['revision'] + (1 if status == 'updated' else 0)
+            login_health.record('instagram', item['id'], checked_revision, verified=status != 'login_required', observed=started)
         counts['upstream_error' if status == 'error' else status] += 1
     return dict(counts)
 

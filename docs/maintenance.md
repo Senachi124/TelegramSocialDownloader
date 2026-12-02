@@ -27,7 +27,7 @@ The persistent browser profile and the downloader's credential pool are separate
 
 The console displays the last credential update and the last successful sign-in check for that credential revision in Hong Kong time. An unknown historical date stays unknown. The seven-day review reminder is calculated from the applicable check or update; a platform can end access earlier. Review the platform's reported result before replacing credentials. Limits, transient network errors and login failures have different recovery paths.
 
-Once the account is verified, **Retry eligible jobs** considers assigned sign-in failures under the existing thirty-minute recovery policy. Jobs with uncertain delivery receipts are protected against duplicate sending. An owner may review longer operation history in the full Error log.
+After a repair, select **Check downloader sign-in** for the affected account. Refresh the maintenance page to see the request time and outcome. Platform cooldowns apply to manual checks as well as scheduled checks. After verification, **Retry eligible jobs** considers assigned sign-in failures under the existing thirty-minute recovery policy. Jobs with uncertain delivery receipts are protected against duplicate sending. An owner may review longer operation history in the full Error log.
 
 ## Grok instructions and notifications
 

@@ -165,8 +165,9 @@ async def execute(peer, platform, op, proxy):
                 for media in opened:
                     media.close()
         finally:
-            with suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGKILL)
+            if proc.returncode is None:
+                with suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
             await proc.wait()
 
 

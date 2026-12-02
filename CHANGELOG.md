@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Report which step stopped a profile-backed download so the owner can distinguish a verified browser sign-in from an unavailable video.
+
 - Owners can select and verify a browser profile directly from its downloader account in Account pools.
 
 - Preserve an owner's pending browser binding during routine checks, and discard verification results when a newer account outcome supersedes them.

@@ -27,6 +27,8 @@ def probe(row, account):
         return 'cancelled', 0
     outcome = profile_client.check(platform, slot)
     state = outcome['state']
+    if state == 'busy':
+        return 'deferred', outcome['retry_at']
     if state == 'rate_limited':
         return 'deferred', core.platform_cooldown(platform)[0]
     if state != 'verified' or not outcome.get('subject'):

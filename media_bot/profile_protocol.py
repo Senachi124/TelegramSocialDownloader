@@ -9,7 +9,7 @@ from . import core, limits
 STATES = {'verified', 'login_required', 'challenge', 'rate_limited', 'unknown'}
 FAILURES = {'', 'challenge', 'bot_verification', 'login_required', 'rate_limited', 'region_restricted',
             'network_error', 'unavailable', 'unknown', 'storage_error', 'extractor_error', 'unsupported_media',
-            'too_large', 'forbidden', 'live_unsupported', 'story_unavailable', 'quota', 'busy'}
+            'too_large', 'account_mismatch', 'forbidden', 'live_unsupported', 'story_unavailable', 'quota', 'busy'}
 EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.gif', '.mp4', '.webm', '.mkv', '.mov', '.m4v'}
 MAX_FILES = 100
 MAX_TOTAL = 3 * 1024**3

@@ -94,6 +94,9 @@ def operate(platform, slot, operation, *, root=None, subject=None):
                             'wait_reason': 'quota' if isinstance(limited, core.RateLimited) else 'platform'}
             else:
                 raise ValueError('Profile request budget exceeded')
+            if result.get('failure') == 'busy':
+                return dict(state='busy', failure='busy', code=1, auth_required=False, files=[],
+                            retry_at=time.time() + 30, wait_reason='profile_busy')
             state = result.get('state')
             if state not in wire.STATES:
                 raise ValueError('Invalid browser status')
@@ -112,11 +115,11 @@ def operate(platform, slot, operation, *, root=None, subject=None):
             if state != 'verified':
                 failure = failure or state
             if state == 'verified' and (not fingerprint or fingerprint != subject):
-                failure = 'login_required'
+                failure = 'account_mismatch'
             files = _files(stream, root, result['files']) if not failure else []
             if not (files or failure):
                 failure = 'extractor_error'
-            return dict(code=int(bool(failure)), retry_at=until, auth_required=failure == 'login_required',
+            return dict(code=int(bool(failure)), retry_at=until, auth_required=failure in ('login_required', 'account_mismatch'),
                         failure=failure, wait_reason='platform' if until else '', files=files,
                         cookie_used=state == 'verified', oversize=failure == 'too_large')
 

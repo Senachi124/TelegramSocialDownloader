@@ -333,7 +333,7 @@ def _profile_current(platform, credential):
 
 
 def _report_account(platform, credential, result):
-    if credential is None or (result['retry_at'] and result.get('wait_reason') == 'quota'):
+    if credential is None or (result['retry_at'] and result.get('wait_reason') in ('quota', 'profile_busy')):
         return
     failure = result.get('failure')
     ig_reason = instagram_limits.result_reason(result) if platform == 'instagram' else None

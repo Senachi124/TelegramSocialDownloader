@@ -1,5 +1,6 @@
 """Socket-activated operation for exactly one service-managed login profile."""
 import asyncio
+import fcntl
 from contextlib import suppress
 import json
 import os
@@ -9,6 +10,7 @@ import select
 import signal
 import socket
 import stat
+import struct
 import sys
 import tempfile
 import time
@@ -55,6 +57,14 @@ def native(platform, root):
 def output(root, result, capture):
     """Expose only fixed status types and regular media files inside this request."""
     state = result.get('state')
+    if capture:
+        cause = result.get('failure')
+        if cause in ('challenge', 'rate_limited', 'login_required'):
+            state = cause
+        elif result.get('subject') and not cause and result.get('code') == 0:
+            state = 'verified'
+        else:
+            state = 'unknown'
     if state not in wire.STATES:
         state = 'unknown'
     subject = result.get('subject') or ''
@@ -106,6 +116,17 @@ async def operation(peer, slot, proxy):
                 raise ValueError('Invalid operation')
             buf.extend(chunk)
     op = wire.request(platform, json.loads(buf))
+    with open('/operation.lock', 'rb') as permit:
+        try:
+            fcntl.flock(permit.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            await loop.sock_sendall(peer, wire.packet({'state': 'unknown', 'failure': 'busy', 'files': []}))
+            return
+        await execute(peer, platform, op, proxy)
+
+
+async def execute(peer, platform, op, proxy):
+    loop = asyncio.get_running_loop()
     with tempfile.TemporaryDirectory(prefix='profile-job-') as temp:
         root = Path(temp) / 'media'
         root.mkdir(mode=0o700)
@@ -150,6 +171,7 @@ async def operation(peer, slot, proxy):
 
 
 async def serve(slot):
+    worker_gid = int(os.environ['PROFILE_WORKER_GID'])
     listener = socket.socket(fileno=3)
     if listener.family != socket.AF_UNIX or not listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN):
         raise ValueError('Expected systemd profile socket')
@@ -164,6 +186,9 @@ async def serve(slot):
             except TimeoutError:
                 return
             with peer:
+                credentials = peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i'))
+                if struct.unpack('3i', credentials)[2] != worker_gid:
+                    continue
                 try:
                     await asyncio.wait_for(operation(peer, slot, proxy), 1860)
                 except (OSError, ValueError, KeyError, TypeError, TimeoutError):

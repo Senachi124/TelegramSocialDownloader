@@ -2,7 +2,13 @@
 
 ### 本人手動管理
 
-將網站服務的環境變數 `MEDIA_BOT_MAINTENANCE_PAIRED_ACCESS` 設為 `0`，再於下次啟動該網站服務時載入。開啟 `/media-bot/maintenance/` 後以原有管理員帳戶登入。你可以開啟 Instagram 或 YouTube 的遠端瀏覽器並自行完成驗證。**Check downloader sign-in** 使用下載器帳戶池內儲存的憑證，瀏覽器登入另行保存。
+將網站服務的環境變數 `MEDIA_BOT_MAINTENANCE_PAIRED_ACCESS` 設為 `0`，再於下次啟動該網站服務時載入。開啟 `/media-bot/maintenance/` 後以原有管理員帳戶登入。每個已安裝的瀏覽器設定檔可供一個下載帳戶使用。
+
+1. 開啟指定設定檔的 noVNC 連結，在 Instagram 或 YouTube 確認帳戶身分，然後關閉遠端分頁。
+2. 在現有下載帳戶選擇該設定檔，按 **Use and verify this profile**。如要新增帳戶，先填寫名稱並按 **Add browser account**。新帳戶會等待驗證。
+3. 驗證成功後，該帳戶會顯示已綁定的設定檔，下載器會在支援的工作中使用這個登入。切換前的 Cookie 匯入資料會從帳戶池清除。驗證失敗時會保留原設定。之後可用 **Check downloader sign-in** 複查。
+
+如果在同一設定檔切換了平台帳戶，身分核對會失敗。請在該設定檔登入原帳戶，或為新身分選擇另一個設定檔並重新驗證。需要改回 Cookie 匯入時，在 **Account pools** 編輯該帳戶，勾選 **Switch this account to imported cookies** 並提供新的 Cookie。
 
 Owner-only mode disables device enrollment and approvals and denies existing operator sessions access to the dashboard, desktop and account actions. The default value is `1` for installations using paired devices. Existing device registrations keep their original expiration dates. Outgoing routine notifications use their separate worker configuration.
 
@@ -27,7 +33,18 @@ The operator may see Instagram and YouTube account health and login incident his
 
 Install the [separate desktop package](maintenance-desktop.md), sign in to **Account maintenance**, and choose **Open Instagram in noVNC** or **Open YouTube in noVNC**. Each link opens a dedicated browser profile on the host for one assigned platform account. When the platform requests a password or identity check, the owner takes over the screen, completes the platform's normal sign-in, and returns control. The owner can also open the same maintenance URL from a trusted browser after the existing viewer disconnects. Store the credentials only in the platform's sign-in form. The service does not need them in a chat, issue, alert, URL or log.
 
-The persistent browser profile and the downloader's credential pool are separate. Signing in on that desktop does not import credentials into the downloader. The owner can update its existing account through **Account pools** over HTTPS. Verify the current credential using the service's regular signed-in account check. To validate the complete download workflow, use a known, authorized item that requires the intended account. A successful public download cannot establish signed-in access.
+The browser profile keeps its own sign-in. An owner can bind an installed profile to a downloader account after verification. The broker records the slot, revision and a private digest used to check the provider account identity. Owner-registered profiles are accessible only through owner sign-in. Installations with the original two unregistered desktops can still use paired access. For a full download check, use an authorized item that requires the intended account.
+
+### Assign the browser to a downloader account
+
+1. In **Account maintenance**, open a numbered noVNC browser for the platform. Sign in to the intended provider account, then close the remote tab so Chromium finishes saving the profile.
+2. Under **Downloader accounts**, find the account by name. To add another one, choose the platform, enter a name and click **Add browser account**. The new account waits for verification before accepting jobs.
+3. In that account's **Downloader browser profile** menu, choose the browser you just used and click **Use and verify this profile**. Refresh the maintenance page to see the result. A successful check displays the assigned profile and the last verified time. A failed first-time check leaves the existing download credential active.
+4. For an additional account, repeat with a separate browser on the same platform. To renew a login, reopen the assigned profile, sign in as the same provider account, and verify it again. **Check downloader sign-in** also checks the current binding.
+
+The existing scheduled maintenance run also queues sign-in checks for enabled, linked accounts. The provider browser keeps its own login across restarts.
+
+The installed downloader uses its built-in Chromium profile authentication inside the service account that owns that profile. The broker stores the binding and an identity fingerprint. On a successful switch from imported cookies, it clears the previous imported credentials. The HTTPS cookie editor remains available to the owner. A **Test download** checks a specific authorized link separately from the sign-in check.
 
 ## Review dates and job recovery
 

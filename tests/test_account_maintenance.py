@@ -33,7 +33,7 @@ class AccountMaintenanceTests(unittest.TestCase):
         with patch.object(core, 'rpc', return_value=self.pools) as broker:
             row, = ui.list_accounts()
         broker.assert_called_once_with(core.SECRET_SOCKET, '/accounts')
-        self.assertEqual(set(row), {'platform', 'id', 'label', 'enabled', 'updated_at', 'verified_at',
+        self.assertEqual(set(row), {'platform', 'id', 'label', 'enabled', 'revision', 'browser_profile', 'updated_at', 'verified_at',
                                     'expires_at', 'review_at', 'status'})
         self.assertIsNone(row['updated_at'])
         self.assertIsNone(row['verified_at'])
@@ -46,6 +46,64 @@ class AccountMaintenanceTests(unittest.TestCase):
         self.assertNotIn('synthetic-secret', json.dumps(row) + html)
         self.assertNotIn('other-private-account', html)
         self.assertNotIn('<form', html)
+
+    def test_browser_bind_replaces_cookie_only_after_cas_and_keeps_slots_unique(self):
+        from media_bot import browser_profiles
+        registry = core.DATA / 'profiles.json'
+        registry.write_text(json.dumps({'profiles': [
+            {'id': 'instagram', 'platform': 'instagram', 'label': 'Main'},
+            {'id': 'instagram-32', 'platform': 'instagram', 'label': 'Spare'}]}))
+        self.enterContext(patch.dict(os.environ, {'MEDIA_BOT_MAINTENANCE_PROFILES': str(registry)}))
+        self.assertEqual(set(browser_profiles.configured()), {'instagram', 'instagram-32'})
+        for invalid in ('instagram-1', 'instagram-02', 'instagram-33', 'youtube-2', '../instagram'):
+            self.assertFalse(browser_profiles.valid_slot('instagram', invalid))
+        def edit(action, **fields):
+            if action == 'bind-profile':
+                fields.setdefault('browser_subject', 'a' * 64)
+            return accounts.edit(self.private, dict(platform='instagram', action=action, **fields),
+                                 lambda raw, domain: {'fixture': raw})
+        key = self.item['id']
+        edit('save', id=key, label='Renamed')
+        self.assertEqual(edit('bind-profile', id=key, browser_profile='instagram', revision=1),
+                         {'ok': False, 'reason': 'superseded'})
+        self.assertEqual(accounts.select(self.private, {'platform': 'instagram', 'id': key})['cookies'],
+                         {'example': 'synthetic-secret'})
+        reply = edit('bind-profile', id=key, browser_profile='instagram', revision=2)
+        self.assertEqual(reply['revision'], 3)
+        self.assertEqual(accounts.select(self.private, {'platform': 'instagram', 'id': key}),
+                         dict(id=key, revision=3, browser_profile='instagram', browser_subject='a' * 64, cookies={}))
+        self.assertNotIn('a' * 64, json.dumps(accounts.public_summary(self.private)))
+        self.assertEqual(edit('bind-profile', id=key, browser_profile='instagram', revision=3,
+                              browser_subject='b' * 64), {'ok': False, 'reason': 'identity_mismatch'})
+        self.assertFalse(edit('bind-profile', id=key, browser_profile='instagram', revision=3, compare_only=True)['changed'])
+        self.assertEqual(edit('bind-profile', id=key, browser_profile='instagram-32', revision=3,
+                              compare_only=True), {'ok': False, 'reason': 'superseded'})
+        self.assertEqual(self.private['instagram_cookies'], {})
+        self.assertEqual(instagram_maintenance.snapshot(self.private, key), {})
+        self.assertNotIn('synthetic-secret', json.dumps(self.private))
+        pending = edit('add-pending-profile', label='New')['id']
+        row, = [entry for entry in accounts.public_summary(self.private)['instagram']['items'] if entry['id'] == pending]
+        self.assertFalse(row['enabled'] or row['cookie_set'])
+        self.assertTrue(row['pending_profile'])
+        self.assertNotIn('id', accounts.select(self.private, {'platform': 'instagram', 'id': pending}))
+        for action, fields in [('enable', {}), ('bind-profile', {'browser_profile': 'instagram', 'revision': 1}),
+                               ('bind-profile', {'browser_profile': 'instagram-2', 'revision': 1})]:
+            with self.assertRaises(ValueError):
+                edit(action, id=pending, **fields)
+        edit('bind-profile', id=pending, browser_profile='instagram-32', revision=1)
+        self.assertEqual(accounts.select(self.private, {'platform': 'instagram', 'id': pending})['browser_profile'], 'instagram-32')
+        edit('disable', id=pending)
+        self.assertEqual(edit('bind-profile', id=pending, browser_profile='instagram-32', revision=3, compare_only=True)['revision'], 3)
+        self.assertFalse(accounts.pool(self.private, 'instagram')['items'][-1]['enabled'])
+        for fields in [{}, {'use_cookies': '1'}, {'revision': 3}, {'use_cookies': '1', 'revision': 2}]:
+            with self.assertRaises(ValueError):
+                edit('save', id=key, label='Change', cookie='replacement', **fields)
+        with self.assertRaises(ValueError):
+            accounts.update_primary(self.private, 'instagram', {'fixture': 'replacement'})
+        edit('save', id=key, label='Change', cookie='replacement', use_cookies='1', revision=3)
+        self.assertEqual(accounts.select(self.private, {'platform': 'instagram', 'id': key}),
+                         dict(id=key, revision=4, cookies={'fixture': 'replacement'}))
+        self.assertNotIn('browser_subject', accounts.pool(self.private, 'instagram')['items'][0])
 
     def test_expiry_is_based_on_all_login_cookies_excluding_auxiliary_values(self):
         deadline = self.provider_time + 120

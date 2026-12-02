@@ -251,7 +251,7 @@ def refresh_snapshot(data, request):
         account = accounts.failed_login(data, 'youtube', request)
     else:
         raise ValueError(ERROR)
-    if not account:
+    if not account or account.get('browser_profile'):
         return {}
     # The maintenance caller reports expired sessions separately from invalid broker data.
     items = _records(account['cookies'], require_live=False)

@@ -1,6 +1,7 @@
 """Linux-only offline smoke tests for the opt-in desktop components."""
 
 import asyncio
+import os
 import shutil
 from pathlib import Path
 import socket
@@ -13,7 +14,10 @@ from aiohttp.test_utils import TestServer
 
 import egress
 import gateway
-from install import config, nginx_location
+import browser
+from browser import reserve
+from install import HERE, config, identity_key, nginx_location, render_unit
+from profiles import inventory, parse_inventory, viewer_socket
 
 
 class GatewayTests(unittest.IsolatedAsyncioTestCase):
@@ -22,6 +26,8 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)
         self.valid = True
+        self.account = 'instagram'
+        self.auth_slots = []
         self.calls = 0
         self.slow_checks = 0
         self.peak_slow_checks = 0
@@ -30,6 +36,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
 
         async def auth(request):
             self.calls += 1
+            self.auth_slots.append(request.match_info['platform'])
             cookie = request.headers.get('Cookie')
             if cookie == 'mb=burst':
                 self.slow_checks += 1
@@ -43,7 +50,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                 return web.Response(status=204)
             if (self.valid and request.headers.get('Host') == 'example.test' and
                     request.headers.get('Cookie') == 'mb=synthetic' and
-                    request.match_info['platform'] == 'instagram'):
+                    request.match_info['platform'] == self.account):
                 return web.Response(status=204)
             return web.Response(status=403)
 
@@ -68,8 +75,16 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
 
         server = await asyncio.start_unix_server(rfb, directory / 'view.sock')
         self.addCleanup(server.close)
+        extra = viewer_socket(root, 'instagram-2')
+        extra.parent.mkdir()
+        server2 = await asyncio.start_unix_server(rfb, extra)
+        self.addCleanup(server2.close)
+        self.slots = parse_inventory(inventory(4))
+        mock_read = patch.object(gateway, 'read_inventory', side_effect=lambda _: self.slots)
+        mock_read.start()
+        self.addCleanup(mock_read.stop)
         cfg = dict(origin='https://example.test', base='/test/', assets=str(root / 'assets'),
-                   web_socket=str(root / 'web.sock'), run_dir=str(root))
+                   web_socket=str(root / 'web.sock'), run_dir=str(root), profiles_file='synthetic')
         self.gateway = TestServer(gateway.app_for(cfg))
         await self.gateway.start_server()
         self.addAsyncCleanup(self.gateway.close)
@@ -103,6 +118,24 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await ws.receive_bytes(), b'synthetic input')
             self.valid = False
             self.assertIn((await asyncio.wait_for(ws.receive(), 5)).type, (WSMsgType.CLOSE, WSMsgType.CLOSED))
+
+    async def test_additional_slot_is_checked_and_revoked_independently(self):
+        path = self.path.replace('instagram', 'instagram-2')
+        url = self.gateway.make_url(path + 'ws')
+        with self.assertRaises(WSServerHandshakeError) as denied:
+            await self.session.ws_connect(url, headers=self.headers, origin='https://example.test')
+        self.assertEqual(denied.exception.status, 403)
+        self.account = 'instagram-2'
+        async with self.session.ws_connect(url, headers=self.headers, origin='https://example.test') as ws:
+            self.assertEqual(await ws.receive_bytes(), b'synthetic display')
+            del self.slots['instagram-2']
+            self.assertIn((await asyncio.wait_for(ws.receive(), 5)).type, (WSMsgType.CLOSE, WSMsgType.CLOSED))
+        self.assertEqual(set(self.auth_slots), {'instagram-2'})
+        for slot in ('instagram-12', 'instagram-1', 'google', 'youtube-02', 'youtube-2.sock'):
+            async with self.session.get(self.gateway.make_url(self.path.replace('instagram', slot)),
+                                        headers=self.headers) as reply:
+                self.assertEqual(reply.status, 403)
+        self.assertEqual(set(self.auth_slots), {'instagram-2'})
 
     async def test_auth_service_unavailable(self):
         await self.runner.cleanup()
@@ -199,6 +232,28 @@ http {{
 
 
 class ProxyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_socket_activation_refuses_duplicate_viewers_and_returns_idle(self):
+        async def serve(platform, reader, writer):
+            self.assertEqual(platform, 'youtube')
+            writer.write(b'READY\n')
+            await writer.drain()
+            await reader.read()
+
+        with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as listener:
+            path = str(Path(tmp) / 'youtube-2.sock')
+            listener.bind(path)
+            listener.listen()
+            with patch.object(browser, 'viewer', serve):
+                for _ in range(2):
+                    activation = asyncio.create_task(browser.serve_activation('youtube', listener))
+                    reader, writer = await asyncio.open_unix_connection(path)
+                    self.assertEqual(await asyncio.wait_for(reader.readline(), 2), b'READY\n')
+                    second, duplicate = await asyncio.open_unix_connection(path)
+                    self.assertEqual(await asyncio.wait_for(second.readline(), 2), b'BUSY\n')
+                    duplicate.close()
+                    writer.close()
+                    await asyncio.wait_for(activation, 2)
+
     def test_browser_policy_closes_native_file_selection(self):
         for platform in ('instagram', 'youtube'):
             self.assertIs(config(platform)['AllowFileSelectionDialogs'], False)
@@ -213,6 +268,73 @@ class ProxyTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(asyncio.get_running_loop(), 'getaddrinfo', AsyncMock(return_value=dns)):
             with self.assertRaises(ValueError):
                 await egress.connect_public('www.instagram.com')
+
+
+class ProfileTests(unittest.TestCase):
+    def test_inventory_and_legacy_mapping(self):
+        rows = inventory(4)
+        slots = parse_inventory(rows)
+        self.assertEqual(len(slots), 8)
+        self.assertEqual(slots['youtube-4'], 'youtube')
+        self.assertEqual(viewer_socket('/run', 'youtube'), Path('/run/tsm-youtube/view.sock'))
+        self.assertEqual(viewer_socket('/run', 'youtube-4'), Path('/run/tsm-profile-sockets/youtube-4.sock'))
+        for slot in ('../youtube', 'youtube-1', 'youtube-33', 'instagram-00'):
+            with self.assertRaises(ValueError):
+                viewer_socket('/run', slot)
+        rows['profiles'][0]['platform'] = 'youtube'
+        with self.assertRaises(ValueError):
+            parse_inventory(rows)
+
+    def test_distinct_viewers_and_slot_reuse(self):
+        with tempfile.TemporaryDirectory() as temp:
+            control = Path(temp)
+            for name in ('browser.lock', 'browser-2.lock'):
+                (control / name).touch()
+            profiles = [control / f'p{i}' for i in range(3)]
+            for profile in profiles:
+                profile.mkdir()
+            with reserve(control, profiles[0]) as one, reserve(control, profiles[1]) as two:
+                self.assertTrue(one and two)
+                with reserve(control, profiles[2]) as full, reserve(control, profiles[1]) as duplicate:
+                    self.assertFalse(full or duplicate)
+            with reserve(control, profiles[2]) as reused:
+                self.assertTrue(reused)
+
+    def test_operation_unit_scopes_account_and_runtime(self):
+        options = dict(APP_PYTHON='/opt/app/.venv/bin/python', VENV='/opt/app/.venv',
+                       DENO='/opt/app/tools/deno', BASE_PYTHON='/usr/bin/python3.14',
+                       PLATFORM='youtube', WORKER_GROUP='mediabot', WORKER_GID='964')
+        unit = render_unit((HERE / 'tsm-profile-op@.service').read_text(), options).replace('%i', 'youtube-2')
+        for setting in ('User=tsm-youtube-2', '/youtube-2:/profile', '/run/tsm-egress-youtube:/egress',
+                        'RootDirectory=/var/lib/telegram-maintenance/ops-root', 'PrivateNetwork=yes',
+                        'PrivatePIDs=yes', 'CapabilityBoundingSet=', 'size=512M', 'PROFILE_WORKER_GID=964',
+                        '/identity-keys/youtube-2:/profile-identity.key',
+                        'ExecStart=/opt/app/.venv/bin/python -IB -m media_bot.profile_service youtube-2'):
+            self.assertIn(setting, unit)
+        self.assertNotIn('/youtube:/profile', unit)
+        self.assertNotIn('BindPaths=', unit)
+        sock = render_unit((HERE / 'tsm-profile-op@.socket').read_text(), options).replace('%i', 'youtube-2')
+        for setting in ('/run/tsm-profile-ops/youtube-2.sock', 'SocketUser=root',
+                        'SocketGroup=mediabot', 'SocketMode=0660'):
+            self.assertIn(setting, sock)
+
+    @unittest.skipUnless(os.geteuid() == 0, 'root-owned identity key creation requires root')
+    def test_keys_are_stable_on_repeat_and_reject_invalid_existing_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            keys = Path(tmp) / 'keys'
+            identity_key(keys, 'youtube', 65534)
+            key = keys / 'youtube'
+            before = key.stat()
+            identity_key(keys, 'youtube', 65534)
+            after = key.stat()
+            self.assertEqual((before.st_ino, before.st_mtime_ns), (after.st_ino, after.st_mtime_ns))
+            self.assertEqual((after.st_uid, after.st_gid, after.st_size, after.st_mode & 0o777), (0, 65534, 32, 0o440))
+            identity_key(keys, 'youtube-2', 65534)
+            self.assertNotEqual(key.stat().st_ino, (keys / 'youtube-2').stat().st_ino)
+            key.chmod(0o644)
+            with self.assertRaises(ValueError):
+                identity_key(keys, 'youtube', 65534)
+            self.assertEqual(key.stat().st_ino, before.st_ino)
 
 
 if __name__ == '__main__':

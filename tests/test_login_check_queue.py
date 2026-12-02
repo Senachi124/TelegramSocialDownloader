@@ -122,6 +122,15 @@ class CheckQueueTests(unittest.TestCase):
         after = checks.check_requests()[key]
         self.assertEqual((after['state'], after['revision']), ('queued', 2))
 
+    def test_scheduled_maintenance_queues_only_enabled_bound_profiles(self):
+        selected = self.add('youtube', 'selected')
+        selected.update(browser_profile='youtube-2', cookie_set=False)
+        disabled = self.add('youtube', 'disabled')
+        disabled.update(browser_profile='youtube', enabled=False, cookie_set=False)
+        self.assertEqual(youtube_maintenance.run(), {'profile_checks_queued': 1})
+        self.assertEqual(set(checks.check_requests()), {('youtube', 'selected')})
+        self.assertFalse(self.snapshots)
+
     def test_spacing_is_shared_across_accounts_on_each_platform(self):
         keys = [('youtube', 'a'), ('youtube', 'b'), ('instagram', 'c')]
         for key in keys:

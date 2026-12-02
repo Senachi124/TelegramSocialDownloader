@@ -310,7 +310,12 @@ def _select_account(job, platform):
     if platform in ('threads', 'youtube') and credential.get('public') and not job.get('account_id'):
         return None, {}
     cookies = credential.get('cookies', {})
-    if cookies:
+    job.pop('browser_profile', None)
+    job.pop('browser_subject', None)
+    if credential.get('browser_profile'):
+        job['browser_profile'] = credential['browser_profile']
+        job['browser_subject'] = credential['browser_subject']
+    if cookies or job.get('browser_profile'):
         c.update(job['id'], account_id=credential['id'])
         job['account_id'] = credential['id']
         if platform == 'youtube':
@@ -318,8 +323,32 @@ def _select_account(job, platform):
     return credential, cookies
 
 
+def _profile_current(platform, credential):
+    if not credential or not credential.get('browser_profile'):
+        return True
+    pool = c.rpc(c.SECRET_SOCKET, '/accounts')[platform]
+    return any(item['id'] == credential['id'] and item['revision'] == credential['revision']
+               and item['enabled'] and item.get('browser_profile') == credential['browser_profile']
+               for item in pool['items'])
+
+
+def _login_message(label, credential):
+    if credential and credential.get('browser_profile'):
+        return label + ' 請在帳戶對應的 noVNC 瀏覽器重新登入原帳戶，然後在維護頁驗證。'
+    return label + ' 此工作帳號的 Cookie 需在帳號池更新'
+
+
+def _profile_failure(reason):
+    return {
+        'challenge': '平台要求人手驗證。請開啟這個帳戶對應的 noVNC 瀏覽器檢查。',
+        'account_mismatch': '此 noVNC 瀏覽器登入了其他帳戶。請切回已配對的帳戶再驗證。',
+        'unknown': '下載器未能確認此 noVNC 瀏覽器的帳戶或完成下載。請在維護頁檢查。',
+        'storage_error': '此瀏覽器的下載暫存空間不足。',
+    }.get(reason, '')
+
+
 def _report_account(platform, credential, result):
-    if credential is None or (result['retry_at'] and result.get('wait_reason') == 'quota'):
+    if credential is None or (result['retry_at'] and result.get('wait_reason') in ('quota', 'profile_busy')):
         return
     failure = result.get('failure')
     ig_reason = instagram_limits.result_reason(result) if platform == 'instagram' else None
@@ -361,7 +390,9 @@ def _start_download(job):
 
 
 def _wait_for_retry(job, platform, until, reason):
-    if platform == 'instagram':
+    if reason == 'profile_busy':
+        message = '伺服器正在處理另一個瀏覽器工作'
+    elif platform == 'instagram':
         message = instagram_limit_message(reason)
     elif reason == 'quota':
         message = accounts.LABELS[platform] + ' 每分鐘媒體配額已用完'
@@ -369,7 +400,7 @@ def _wait_for_retry(job, platform, until, reason):
         message = accounts.LABELS[platform] + ' 冷卻中'
     retry_time = datetime.fromtimestamp(until, ZoneInfo('Asia/Hong_Kong')).strftime('%m-%d %H:%M:%S')
     transition(job, f'{message}，將於 {retry_time}（香港時間）自動續作', state='cooldown', retry_at=until)
-    if platform == 'instagram':
+    if platform == 'instagram' and reason != 'profile_busy':
         error_log.record_instagram_wait(reason, until)
 
 
@@ -387,6 +418,8 @@ def _defer_capture(job, result):
         return False
     platform = job['platform']
     reason = instagram_limits.result_reason(result) if platform == 'instagram' else result.get('wait_reason')
+    if result.get('wait_reason') == 'profile_busy':
+        reason = 'profile_busy'
     _wait_for_retry(job, platform, result['retry_at'], reason)
     return True
 
@@ -396,18 +429,21 @@ def download(job):
     platform=job['platform'];label=accounts.LABELS[platform]
     if _defer_active_cooldown(job):return False
     credential, cookies = _select_account(job, platform)
-    if credential is not None and not cookies:
-        transition(job,label+' 帳號池沒有可用 Cookie，請管理員更新或啟用已綁定帳號',state='paused');return False
+    if credential is not None and not (cookies or job.get('browser_profile')):
+        transition(job,label+' 帳號池沒有可用的登入資料，請管理員更新或啟用已綁定帳號',state='paused');return False
     disk_ok();status(job,label+' 下載中（使用已保存 Cookie）' if platform=='tiktok' else label+' 下載中')
     result=capture(job,cookies)
     if result is None or cancelled(job):return False
+    if not _profile_current(platform, credential):
+        transition(job, 'Browser profile assignment changed. Retry the job.', state='paused')
+        return False
     from . import preferences
     preferences.record_notice(job['id'],result.get('preference_notice'))
     if _cancel_oversized(job,result):return False
     _report_account(platform, credential, result)
     if _defer_capture(job, result):return False
     if platform in ('instagram','twitter','threads','youtube') and credential is not None and result['auth_required']:
-        transition(job,label+' 此工作帳號的 Cookie 需在帳號池更新',state='paused');return False
+        transition(job,_login_message(label, credential),state='paused');return False
     add_files(job,result['files'])
     reason=tiktok.failure_message(result.get('failure'),job['mode']) if platform=='tiktok' and result['code'] else ''
     if platform=='instagram' and result.get('failure')=='story_unavailable':reason='指定的限時動態已過期或目前無法存取。'
@@ -418,6 +454,8 @@ def download(job):
     if platform=='youtube' and result['code']:
         from .yt_runner import youtube_failure_message
         reason=youtube_failure_message(result.get('failure'))
+    if job.get('browser_profile'):
+        reason = _profile_failure(result.get('failure')) or reason
     if result.get('failure') == 'conversion_failed':
         reason='影片播放版轉換失敗，原檔保留並按文件交付。'
     if platform in ('twitter','threads') and result.get('no_media'):
@@ -508,7 +546,7 @@ def process_batch(job):
             _batch_next(job);return
         platform=item['platform'];label=accounts.LABELS[platform]
         credential, cookies = _select_account(job, platform)
-        if credential is not None and not cookies:
+        if credential is not None and not (cookies or job.get('browser_profile')):
             if platform in ('threads','youtube'):
                 transition(job,label+' 此工作帳號不可用，請更新或啟用已綁定帳號',state='paused');return
             raise ValueError(label+' 帳號池沒有可用 Cookie，請管理員更新')
@@ -527,19 +565,24 @@ def process_batch(job):
                 transition(job,str(error),state='paused');return
             raise
         if result is None or cancelled(job):return
+        if not _profile_current(platform, credential):
+            transition(job, 'Browser profile assignment changed. Retry the job.', state='paused')
+            return
         from . import preferences
         preferences.record_notice(job['id'],result.get('preference_notice'))
         if _cancel_oversized(job,result):return
         _report_account(platform, credential, result)
         if _defer_capture(job, result):return
         if platform in ('threads','youtube') and credential is not None and result.get('auth_required'):
-            transition(job,label+' 此工作帳號的 Cookie 需在帳號池更新',state='paused');return
+            transition(job,_login_message(label, credential),state='paused');return
         reason=''
-        if result.get('auth_required'):reason=threads.failure_message('login_required') if platform=='threads' else label+' 此工作帳號的 Cookie 需在帳號池更新'
+        if result.get('auth_required'):reason=threads.failure_message('login_required') if platform=='threads' else _login_message(label, credential)
         elif result.get('failure')=='conversion_failed':reason='影片播放版轉換失敗，原檔保留並按文件交付。'
         elif platform=='instagram' and result.get('failure')=='story_unavailable':reason='指定的限時動態已過期或目前無法存取。'
         elif platform=='instagram' and instagram_limits.result_reason(result)=='local_request_budget':
             reason=instagram_limit_message('local_request_budget')
+        elif job.get('browser_profile') and _profile_failure(result.get('failure')):
+            reason = _profile_failure(result.get('failure'))
         elif result.get('no_media'):reason='此貼文沒有圖片或影片'
         elif platform=='youtube' and result['code']:
             from .yt_runner import youtube_failure_message

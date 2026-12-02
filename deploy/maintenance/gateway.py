@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 from aiohttp import ClientError, ClientSession, ClientTimeout, DummyCookieJar, UnixConnector, WSMsgType, web
 
 from platforms import START
+from profiles import MAX_VIEWERS, read_inventory, viewer_socket
 
 
 def validate(cfg):
@@ -44,43 +45,52 @@ def app_for(cfg):
     assets = Path(cfg['assets']).resolve()
     source = Path(__file__).resolve().parent
     auth = None
+    registry = cfg.get('profiles_file')
+
+    def registered(slot):
+        if registry is None:
+            return slot in START  # Gateways installed before the per-slot registry.
+        try:
+            return slot in read_inventory(registry)
+        except (OSError, KeyError, TypeError, ValueError):
+            return False
     # The web application's Unix listener accepts a small burst. The viewer
-    # imports dozens of modules at once. Reserve a third connection for live
-    # revocation checks while at most two page requests contact the listener.
+    # imports dozens of modules at once. Reserve a live revocation connection
+    # per active viewer while at most two page requests contact the listener.
     page_checks = asyncio.Semaphore(2)
 
     async def lifetime(app):
         nonlocal auth
-        async with ClientSession(connector=UnixConnector(path=cfg['web_socket'], limit=3), cookie_jar=DummyCookieJar(),
+        async with ClientSession(connector=UnixConnector(path=cfg['web_socket'], limit=2 + MAX_VIEWERS), cookie_jar=DummyCookieJar(),
                                  timeout=ClientTimeout(total=2), trust_env=False) as auth:
             yield
 
-    async def check_session(request, platform):
+    async def check_session(request, slot):
         cookie = request.headers.get('Cookie', '')
-        if not cookie or len(cookie) > 8192:
+        if not cookie or len(cookie) > 8192 or not registered(slot):
             return False
         # Unix transport performs no TLS; Host and the path are fixed locally.
-        url = 'http://' + urlsplit(cfg['origin']).netloc + cfg['base'] + 'maintenance/desktop-auth/' + platform
+        url = 'http://' + urlsplit(cfg['origin']).netloc + cfg['base'] + 'maintenance/desktop-auth/' + slot
         try:
             async with auth.get(url, headers={'Cookie': cookie}, allow_redirects=False) as response:
                 return response.status == 204
         except (ClientError, OSError, TimeoutError):
             return False
 
-    async def authorized(request, platform):
+    async def authorized(request, slot):
         try:
             # Queueing for a module must not consume its two-second upstream
             # timeout. Bound the complete wait if the authority stops serving.
             async with asyncio.timeout(15):
                 async with page_checks:
-                    return await check_session(request, platform)
+                    return await check_session(request, slot)
         except TimeoutError:
             return False
 
-    async def socket_view(request, platform):
+    async def socket_view(request, slot):
         if request.headers.get('Origin') != cfg['origin']:
             raise web.HTTPForbidden()
-        socket_path = Path(cfg['run_dir']) / ('tsm-' + platform) / 'view.sock'
+        socket_path = viewer_socket(cfg['run_dir'], slot)
         ws = web.WebSocketResponse(protocols=('binary',), compress=False, max_msg_size=4 * 1024 * 1024)
         if not ws.can_prepare(request).ok:
             raise web.HTTPBadRequest()
@@ -94,7 +104,7 @@ def app_for(cfg):
                     raise web.HTTPServiceUnavailable()
             except (OSError, TimeoutError, asyncio.IncompleteReadError):
                 raise web.HTTPServiceUnavailable() from None
-            if not await authorized(request, platform):
+            if not await authorized(request, slot):
                 raise web.HTTPForbidden()
             await ws.prepare(request)
 
@@ -112,7 +122,7 @@ def app_for(cfg):
             async def guard():
                 while True:
                     await asyncio.sleep(2)
-                    if not await check_session(request, platform):
+                    if not await check_session(request, slot):
                         break
 
             jobs = {asyncio.create_task(action()) for action in (from_desktop, to_desktop, guard)}
@@ -128,17 +138,17 @@ def app_for(cfg):
         return ws
 
     async def view(request):
-        platform = request.match_info['platform']
-        if (platform not in START or request.method != 'GET' or request.query_string or
+        slot = request.match_info['slot']
+        if (request.method != 'GET' or request.query_string or
                 request.headers.get('Host') != urlsplit(cfg['origin']).netloc or
                 request.headers.get('X-Forwarded-Proto') != 'https' or
                 request.headers.get('Origin', cfg['origin']) != cfg['origin']):
             raise web.HTTPForbidden()
-        if not await authorized(request, platform):
+        if not await authorized(request, slot):
             raise web.HTTPForbidden()
         target = request.match_info['target']
         if target == 'ws':
-            return await socket_view(request, platform)
+            return await socket_view(request, slot)
         if target in ('', 'viewer.js'):
             return web.FileResponse(source / (target or 'viewer.html'))
         if (not re.fullmatch(r'(core|vendor)/[A-Za-z0-9_./-]+', target) or
@@ -154,7 +164,7 @@ def app_for(cfg):
 
     site.cleanup_ctx.append(lifetime)
     site.on_response_prepare.append(headers)
-    site.router.add_route('*', prefix + '{platform}/{target:.*}', view)
+    site.router.add_route('*', prefix + '{slot}/{target:.*}', view)
     return site
 
 

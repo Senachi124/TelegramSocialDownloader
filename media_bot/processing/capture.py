@@ -59,6 +59,11 @@ def run(job, cookies, *, root, should_cancel, stop, timeout):
     result_path = root / 'result.json'
     result_path.unlink(missing_ok=True)
     runner = 'media_bot.threads.runner' if job['platform'] == 'threads' else 'media_bot.gallery_runner'
+    slot = job.get('browser_profile')
+    if slot:
+        if cookies:
+            raise ValueError('Conflicting credential sources')
+        runner = 'media_bot.profile_client'
     deadline = time.monotonic() + timeout
     process = subprocess.Popen(
         [sys.executable, '-m', runner],
@@ -75,6 +80,10 @@ def run(job, cookies, *, root, should_cancel, stop, timeout):
             'platform': job['platform'], 'mode': job['mode'], 'url': job['url'],
             'root': str(root), 'cookies': cookies, 'preferences': preferences,
         }
+        if slot:
+            payload.pop('cookies')
+            payload['browser_profile'] = slot
+            payload['browser_subject'] = job['browser_subject']
         if job['platform'] == 'youtube' and cookies and job.get('account_revision') is not None:
             payload['youtube_account'] = {'id': job['account_id'], 'revision': job['account_revision']}
         process.stdin.write(json.dumps(payload))

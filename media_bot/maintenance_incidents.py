@@ -80,7 +80,7 @@ def _sync_accounts(db, pools, checks, fetched):
     current = {}
     for platform in login_health.PLATFORMS:
         for item in pools[platform]['items']:
-            if not item['enabled'] or not item['cookie_set']:
+            if not item['enabled'] or not (item['cookie_set'] or item.get('browser_profile')):
                 continue
             key = core.digest(item['id'])
             current[platform, key] = item['revision']

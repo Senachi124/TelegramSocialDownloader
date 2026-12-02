@@ -1,0 +1,55 @@
+[Unit]
+Description=Isolated local account operation for %i
+Requires=tsm-egress@@PLATFORM@.service
+After=tsm-egress@@PLATFORM@.service
+
+[Service]
+User=tsm-%i
+Group=tsm-%i
+SupplementaryGroups=tsm-browser-slot tsm-egress-@PLATFORM@
+Slice=tsm-browsers.slice
+RootDirectory=/var/lib/telegram-maintenance/ops-root
+MountAPIVFS=yes
+BindReadOnlyPaths=@VENV@:@VENV@
+BindReadOnlyPaths=@BASE_PYTHON@:@BASE_PYTHON@ /usr/bin/python3:/usr/bin/python3
+BindReadOnlyPaths=/usr/bin/ffmpeg /usr/bin/ffprobe @DENO@:/usr/local/bin/deno
+BindReadOnlyPaths=/usr/lib -/usr/lib64 -/usr/share/ffmpeg -/usr/share/zoneinfo
+BindReadOnlyPaths=/etc/ssl/certs/ca-certificates.crt -/etc/ld.so.cache -/etc/alternatives
+BindReadOnlyPaths=/var/lib/telegram-maintenance/%i:/profile /run/tsm-egress-@PLATFORM@:/egress
+BindReadOnlyPaths=/var/lib/telegram-maintenance/control/operation.lock:/operation.lock
+TemporaryFileSystem=/tmp:rw,nosuid,nodev,noexec,mode=1777,size=512M
+Environment=HOME=/tmp MEDIA_BOT_DATA=/tmp XDG_CACHE_HOME=/tmp/cache PATH=@VENV@/bin:/usr/local/bin:/usr/bin
+Environment=SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+Environment=PROFILE_WORKER_GID=@WORKER_GID@
+WorkingDirectory=/tmp
+ExecStart=@APP_PYTHON@ -IB -m media_bot.profile_service %i
+PrivateNetwork=yes
+PrivateIPC=yes
+PrivateDevices=yes
+PrivatePIDs=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectSystem=strict
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallFilter=~@mount @reboot @swap @raw-io @debug
+UMask=0077
+LimitCORE=0
+MemoryMax=896M
+OOMScoreAdjust=500
+TasksMax=96
+RuntimeMaxSec=32min
+TimeoutStopSec=10s
+StandardOutput=null
+StandardError=null

@@ -7,11 +7,12 @@ import os
 from pathlib import Path
 import pwd
 import re
-import shutil
 import stat
 import subprocess
+import tempfile
 
 from platforms import DOMAINS
+from profiles import MAX_VIEWERS, REGISTRY, inventory, read_inventory
 
 HERE = Path(__file__).resolve().parent
 APP = Path('/opt/telegram-maintenance')
@@ -23,6 +24,18 @@ PLATFORMS = tuple(DOMAINS)
 
 def run(*args):
     subprocess.run(args, check=True)
+
+
+def publish(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as output:
+        tmp = Path(output.name)
+        try:
+            output.write(data.encode() if isinstance(data, str) else data)
+            output.flush()
+            os.fchmod(output.fileno(), 0o644)
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 def account(name, home='/nonexistent'):
@@ -54,6 +67,67 @@ def path_field(value):
     if not path.is_absolute() or not re.fullmatch(r'/[A-Za-z0-9_./-]+', str(path)) or '..' in path.parts:
         raise ValueError('Expected an absolute path without spaces or systemd specifiers')
     return path
+
+
+def trusted_path(path):
+    # Ubuntu release venvs can be root:root 0775. Only root may be a member
+    # of gid 0 when accepting group-writable release paths.
+    root_private = (not grp.getgrgid(0).gr_mem and
+                    all(p.pw_uid == 0 for p in pwd.getpwall() if p.pw_gid == 0))
+    for part in (path, *path.parents, path.resolve(strict=True), *path.resolve().parents):
+        info = part.stat()
+        if (info.st_uid != 0 or info.st_mode & 0o002 or
+                (info.st_mode & 0o020 and (info.st_gid != 0 or not root_private))):
+            raise ValueError('Expected a root-owned trusted runtime under protected ancestors')
+
+
+def operation_settings(args):
+    if not args.app_python and not args.worker_group and not args.deno:
+        return None
+    if not args.app_python or not args.worker_group or not re.fullmatch('[a-z_][a-z0-9_-]*', args.worker_group):
+        raise ValueError('Profile-local operations require both --app-python and --worker-group')
+    worker_gid = grp.getgrnam(args.worker_group).gr_gid
+    if worker_gid == 0:
+        raise ValueError('Use a dedicated, unprivileged worker group')
+    # PrivatePIDs prevents other processes with the same uid from being visible.
+    version = subprocess.check_output(['systemctl', '--version'], text=True).split()[1]
+    if int(version) < 257:
+        raise ValueError('Profile-local operations require systemd 257 or newer')
+    executable = path_field(args.app_python)
+    venv = executable.parent.parent
+    if executable.parent.name != 'bin' or not re.fullmatch(r'/usr/bin/python3\.\d+', str(executable.resolve(strict=True))):
+        raise ValueError('Use an installed venv with a host /usr/bin/python3.x interpreter')
+    deno = path_field(args.deno) if args.deno else venv.parent / 'tools/deno'
+    if deno.is_relative_to(STATE) or venv.is_relative_to(STATE):
+        raise ValueError('Expected an application release outside private profile storage')
+    for path in (venv / 'pyvenv.cfg', executable, deno, Path('/usr/bin/ffmpeg'), Path('/usr/bin/ffprobe')):
+        trusted_path(path)
+        if not path.is_file() or (path.name != 'pyvenv.cfg' and not os.access(path, os.X_OK)):
+            raise ValueError(f'Missing required operation runtime {path}')
+    return {'APP_PYTHON': str(executable), 'BASE_PYTHON': str(executable.resolve()),
+            'VENV': str(venv), 'DENO': str(deno), 'WORKER_GROUP': args.worker_group,
+            'WORKER_GID': str(worker_gid)}
+
+
+def operation_root():
+    jail = STATE / 'ops-root'
+    jail.mkdir(mode=0o755, exist_ok=True)
+    trusted_path(jail)
+    for directory in ('usr/bin', 'usr/local/bin', 'usr/lib', 'etc/ssl/certs', 'dev', 'proc', 'sys',
+                      'tmp', 'profile', 'egress', 'run', 'opt'):
+        (jail / directory).mkdir(mode=0o755, parents=True, exist_ok=True)
+    for name in ('lib', 'lib64'):
+        link = jail / name
+        if not link.is_symlink():
+            link.symlink_to('usr/' + name)
+        if os.readlink(link) != 'usr/' + name:
+            raise ValueError('Unexpected library path in the operation sandbox')
+
+
+def render_unit(template, values):
+    for name, value in values.items():
+        template = template.replace('@' + name + '@', value)
+    return template
 
 
 def preflight(args):
@@ -125,47 +199,109 @@ location ^~ {base}maintenance/desktop/ {{
 
 def install(args):
     root = preflight(args)
+    ops = operation_settings(args)
+    registry = inventory(args.profiles_per_platform)
+    slots = {row['id']: row['platform'] for row in registry['profiles']}
+    previous = read_inventory(REGISTRY) if REGISTRY.exists() else {}
+    if not previous.keys() <= slots.keys():
+        raise ValueError('Refusing to remove previously provisioned accounts')
+    cfg = {'origin': args.origin, 'base': args.base, 'web_socket': args.web_socket,
+           'gateway_socket': '/run/tsm-gateway/web.sock', 'assets': str(root / 'opt/novnc'),
+           'run_dir': '/run', 'profiles_file': str(REGISTRY)}
+    sources = ('gateway.py', 'platforms.py', 'profiles.py', 'browser.py', 'egress.py', 'viewer.js', 'viewer.html')
+    if args.expand_only:
+        if (not previous or json.loads((ETC / 'gateway.json').read_text()) != cfg or
+                any((APP / name).read_bytes() != (HERE / name).read_bytes() for name in sources)):
+            raise ValueError('Expansion requires the matching installed multi-profile release and settings')
+        if (UNITS / 'tsm-profile-op@.socket').exists() != bool(ops):
+            raise ValueError('Use the installed profile-operation options when expanding')
+    elif not ops and (UNITS / 'tsm-profile-op@.socket').exists():
+        raise ValueError('An existing operation installation requires its explicit runtime settings')
     if args.check:
         return
     if os.geteuid() != 0:
         raise ValueError('Installation requires root')
     # An explicit stop keeps a live browser out of an image/config upgrade.
     units = [f'tsm-browser@{p}.service' for p in PLATFORMS]
-    if any(subprocess.run(['systemctl', 'is-active', '--quiet', u]).returncode == 0 for u in units):
-        raise ValueError('Stop the maintenance browser units before installing an update')
+    if not args.expand_only:
+        if any(subprocess.run(['systemctl', 'is-active', '--quiet', u]).returncode == 0
+               for u in ('tsm-gateway.service', *(f'tsm-browser@{s}.service' for s in slots),
+                         *(f'tsm-browser@{s}.socket' for s in slots if s not in PLATFORMS),
+                         *(f'tsm-profile-op@{s}.{ext}' for s in slots for ext in ('service', 'socket') if ops))):
+            raise ValueError('Close the viewers, then stop the maintenance gateway, browser sockets and services before updating')
     for directory in (APP, STATE, ETC, STATE / 'control'):
         directory.mkdir(parents=True, exist_ok=True, mode=0o755)
-    for file in ('gateway.py', 'platforms.py', 'browser.py', 'egress.py', 'viewer.js', 'viewer.html'):
-        shutil.copyfile(HERE / file, APP / file)
-        (APP / file).chmod(0o644)
+    if not args.expand_only:
+        for file in sources:
+            publish(APP / file, (HERE / file).read_bytes())
     slot_group = system_group('tsm-browser-slot')
     control = STATE / 'control'
     os.chown(control, 0, slot_group)
     control.chmod(0o750)
-    lock = control / 'browser.lock'
-    lock.touch(mode=0o440, exist_ok=True)
-    os.chown(lock, 0, slot_group)
-    lock.chmod(0o440)
+    locks = ['browser.lock', *(f'browser-{i}.lock' for i in range(2, MAX_VIEWERS + 1))]
+    if ops:
+        locks.append('operation.lock')
+    for name in locks:
+        lock = control / name
+        lock.touch(mode=0o440, exist_ok=True)
+        os.chown(lock, 0, slot_group)
+        lock.chmod(0o440)
     account('tsm-gateway')
     account('tsm-egress')
     for platform in PLATFORMS:
         system_group('tsm-egress-' + platform)
-        identity = account('tsm-' + platform)
-        state = STATE / platform
-        state.mkdir(mode=0o700, exist_ok=True)
-        os.chown(state, identity.pw_uid, identity.pw_gid)
-        state.chmod(0o700)
-        (ETC / (platform + '.json')).write_text(json.dumps(config(platform)) + '\n')
-    cfg = {'origin': args.origin, 'base': args.base, 'web_socket': args.web_socket,
-           'gateway_socket': '/run/tsm-gateway/web.sock', 'assets': str(root / 'opt/novnc'), 'run_dir': '/run'}
-    (ETC / 'gateway.json').write_text(json.dumps(cfg, indent=2) + '\n')
-    apparmor = browser_apparmor(root)
-    for name in ('tsm-gateway.service', 'tsm-egress@.service', 'tsm-browser@.service'):
-        unit = (HERE / name).read_text().replace('@ROOTFS@', str(root)).replace('@PROXY_GROUP@', args.proxy_group).replace('@WEB_GROUP@', args.web_group).replace('@APPARMOR@', apparmor)
-        (UNITS / name).write_text(unit)
-    (ETC / 'nginx-location.conf').write_text(nginx_location(args.base, args.origin))
+        if not args.expand_only:
+            publish(ETC / (platform + '.json'), json.dumps(config(platform)) + '\n')
+    if args.expand_only:
+        legacy_unit = (UNITS / 'tsm-browser@.service').read_text()
+        apparmor = 'AppArmorProfile=tsm-maintenance-browser' if 'AppArmorProfile=tsm-maintenance-browser' in legacy_unit else ''
+    else:
+        apparmor = browser_apparmor(root)
+        publish(ETC / 'gateway.json', json.dumps(cfg, indent=2) + '\n')
+        publish(ETC / 'nginx-location.conf', nginx_location(args.base, args.origin))
+    substitutions = {'ROOTFS': str(root), 'PROXY_GROUP': args.proxy_group, 'WEB_GROUP': args.web_group,
+                     'APPARMOR': apparmor, 'PLATFORM': '%i'}
+    templates = ['tsm-gateway.service', 'tsm-egress@.service', 'tsm-browser@.service',
+                 'tsm-browser@.socket', 'tsm-browsers.slice']
+    if ops:
+        operation_root()
+        substitutions.update(ops)
+        templates.extend(('tsm-profile-op@.socket', 'tsm-profile-op@.service'))
+    for name in templates:
+        text = render_unit((HERE / name).read_text(), substitutions)
+        if args.expand_only:
+            if (UNITS / name).read_text() != text:
+                raise ValueError('Expansion requires matching installed unit settings')
+        else:
+            publish(UNITS / name, text)
+    activated = []
+    for slot, platform in slots.items():
+        if args.expand_only and slot in previous:
+            continue
+        identity = account('tsm-' + slot)
+        state = STATE / slot
+        try:
+            state.mkdir(mode=0o700)
+        except FileExistsError:
+            info = state.lstat()
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != identity.pw_uid or
+                    info.st_gid != identity.pw_gid or stat.S_IMODE(info.st_mode) != 0o700):
+                raise ValueError(f'Unexpected owner or permissions for {state}')
+        else:
+            os.chown(state, identity.pw_uid, identity.pw_gid)
+        if slot != platform:
+            for service in ('tsm-browser', 'tsm-profile-op') if ops else ('tsm-browser',):
+                unit = render_unit((HERE / f'{service}@.service').read_text(), substitutions | {'PLATFORM': platform})
+                publish(UNITS / f'{service}@{slot}.service', unit)
+            activated.append(f'tsm-browser@{slot}.socket')
+        if ops:
+            activated.append(f'tsm-profile-op@{slot}.socket')
     run('systemctl', 'daemon-reload')
-    run('systemctl', 'enable', '--now', 'tsm-gateway.service', *units)
+    if activated:
+        run('systemctl', 'enable', '--now', *activated)
+    publish(REGISTRY, json.dumps(registry, indent=2) + '\n')
+    if not args.expand_only:
+        run('systemctl', 'enable', '--now', *units, 'tsm-gateway.service')
 
 
 if __name__ == '__main__':
@@ -176,5 +312,10 @@ if __name__ == '__main__':
     parser.add_argument('--web-socket', required=True)
     parser.add_argument('--proxy-group', default='www-data')
     parser.add_argument('--web-group', default='www-data')
+    parser.add_argument('--profiles-per-platform', type=int, default=4)
+    parser.add_argument('--expand-only', action='store_true', help='Add slots without restarting existing viewers')
+    parser.add_argument('--app-python', help='Installed root-owned application venv interpreter for local profile operations')
+    parser.add_argument('--worker-group', help='Dedicated worker group allowed to invoke private profile operations')
+    parser.add_argument('--deno', help='Trusted Deno executable; defaults to the application release tools/deno')
     parser.add_argument('--check', action='store_true', help='Check host prerequisites without changing them')
     install(parser.parse_args())

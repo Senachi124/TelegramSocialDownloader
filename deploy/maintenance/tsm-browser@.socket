@@ -1,0 +1,12 @@
+[Unit]
+Description=Activate the isolated maintenance viewer for %i
+
+[Socket]
+ListenStream=/run/tsm-profile-sockets/%i.sock
+SocketUser=tsm-gateway
+SocketMode=0600
+DirectoryMode=0755
+RemoveOnStop=true
+
+[Install]
+WantedBy=sockets.target

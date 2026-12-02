@@ -1,0 +1,14 @@
+[Unit]
+Description=Private account operation socket for %i
+
+[Socket]
+ListenStream=/run/tsm-profile-ops/%i.sock
+SocketUser=root
+SocketGroup=@WORKER_GROUP@
+SocketMode=0660
+DirectoryMode=0755
+RemoveOnStop=true
+Backlog=2
+
+[Install]
+WantedBy=sockets.target

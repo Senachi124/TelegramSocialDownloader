@@ -1,0 +1,8 @@
+[Unit]
+Description=Maintenance browser and profile operation resource limits
+
+[Slice]
+MemoryHigh=1600M
+MemoryMax=2G
+TasksMax=640
+CPUWeight=35

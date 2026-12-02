@@ -2,7 +2,7 @@
 
 ## 本人手動管理
 
-在 HTTPS 管理介面開啟 **Accounts** (`/media-bot/accounts`)。在 **Account settings** 選擇平台，每張卡都顯示一個帳戶的登入方式及狀態。在卡內展開 **Sign-in checks and dates** 可檢查登入和查看下次覆核日期。**Manage account** 可更名、啟用或停用該帳戶。
+在 HTTPS 管理介面開啟 **Accounts** (`/media-bot/accounts`)。在 **Account settings** 選擇平台，每張卡都顯示一個帳戶的登入方式及狀態。使用匯入 cookies 的 Instagram 帳戶可在 **Credential dates** 查看更新和覆核日期，下載媒體時才會使用 cookies。使用瀏覽器登入的帳戶可在 **Sign-in checks and dates** 驗證登入。**Manage account** 可更名、啟用或停用該帳戶。
 
 1. **使用瀏覽器**。在目標帳戶的 **Download sign-in method** 區域開啟專屬 noVNC 並登入。回到同一張卡，按 **Switch to browser**，核對按鈕上的瀏覽器編號。完成登入後關閉 noVNC。若瀏覽器仍被佔用，切換請求會在原有的十分鐘期限內等候；按 **Refresh switch status** 可查看進度。驗證成功後才會改用瀏覽器並清除先前匯入的 cookies。
 2. **使用 cookies**。在同一帳戶選擇匯入。Instagram 接受 Cookie header 或 Netscape 格式；YouTube 支援貼上或上載 Netscape `cookies.txt`。從瀏覽器切回 cookies 時，需要提供新的匯入資料。帳戶仍保有原來的專屬瀏覽器。
@@ -21,7 +21,7 @@ Open **Accounts** in the owner's HTTPS console. A registered host supplies one p
 
 The console shows the most recent credential update and successful sign-in verification for the current revision in Hong Kong time. Review is due seven days after the applicable check or update, or earlier if the last stored sign-in cookie expires. The provider can request sign-in earlier. Previously unrecorded dates appear as unknown. Open **General settings** and choose a platform to set its primary or rotation policy or to test a download. **Across all platforms** contains the shared login incident history.
 
-Owners can request a sign-in check and retry eligible jobs after verification. The existing platform cooldown and thirty-minute job recovery policy apply. Jobs with uncertain delivery receipts are protected against duplicate sends. The homepage shows recent errors, and **Error log** contains the longer history.
+Owners can request a sign-in check for a linked browser or a YouTube cookie account and retry eligible jobs after verification. The existing platform cooldown and thirty-minute job recovery policy apply. Jobs with uncertain delivery receipts are protected against duplicate sends. The homepage shows recent errors, and **Error log** contains the longer history.
 
 ## Optional paired operator
 

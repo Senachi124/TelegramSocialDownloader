@@ -12,6 +12,21 @@ with TemporaryDirectory() as bootstrap, patch.dict(os.environ, {'MEDIA_BOT_DATA'
 
 
 class CredentialViewTests(unittest.TestCase):
+    def test_sign_in_controls_match_the_download_method(self):
+        from media_bot.admin.maintenance_console import account_checks
+
+        row = dict(platform='instagram', id='fixture', enabled=True, status='unverified')
+        key = (row['platform'], row['id'])
+        retired = dict(state='deferred', requested_at=1, retry_at=2)
+        for owner in (True, False):
+            html = account_checks(row, '', {key: retired}, owner)
+            self.assertNotIn('Check downloader sign-in', html)
+            self.assertNotIn('next check allowed', html)
+            candidate = dict(retired, candidate_profile='instagram-5')
+            self.assertIn('Browser sign-in verification', account_checks(row, '', {key: candidate}, owner))
+            for supported in (dict(row, browser_profile='instagram-5'), dict(row, platform='youtube')):
+                self.assertIn('Check downloader sign-in', account_checks(supported, '', {}, owner))
+
     def test_instagram_account_displays_the_reported_upstream_limit(self):
         data = {}
         accounts.update_primary(data, 'instagram', {'fixture': 'value'})
@@ -68,7 +83,9 @@ class CredentialViewTests(unittest.TestCase):
         outside_cards = re.sub(r'<article\b[^>]*>.*?</article>', '', page, flags=re.S)
         self.assertNotRegex(outside_cards, r'name="id" value="fixture[12]"')
         self.assertIn('Add account with a browser', outside_cards)
-        self.assertIn('Check downloader sign-in', page)
+        self.assertNotIn('Check downloader sign-in', page)
+        self.assertIn('Credential dates', page)
+        self.assertIn('Import fresh Instagram cookies for the next download.', page)
         self.assertIn('Last credential update</dt><dd>Unknown', page)
         self.assertIn('Sign in again and replace cookies', page)
         for shared in ('Choose an enabled account as primary', 'Report HTTP 429', 'Service maintenance fixture'):

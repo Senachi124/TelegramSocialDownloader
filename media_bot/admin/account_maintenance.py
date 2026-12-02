@@ -14,7 +14,7 @@ STATUS_TEXT = {
     'login_required': 'Sign-in required',
     'pending_profile': 'Awaiting browser profile verification',
     'review_due': 'Review due',
-    'unverified': 'Awaiting sign-in verification',
+    'unverified': 'Sign-in unverified',
     'verified': 'Sign-in verified',
 }
 

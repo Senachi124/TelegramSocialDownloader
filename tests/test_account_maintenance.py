@@ -87,7 +87,6 @@ class AccountMaintenanceTests(unittest.TestCase):
         self.assertEqual(edit('bind-profile', id=key, browser_profile='instagram-32', revision=3,
                               compare_only=True), {'ok': False, 'reason': 'superseded'})
         self.assertEqual(self.private['instagram_cookies'], {})
-        self.assertEqual(instagram_maintenance.snapshot(self.private, key), {})
         self.assertNotIn('synthetic-secret', json.dumps(self.private))
         pending = edit('add-pending-profile', label='New')['id']
         row, = [entry for entry in accounts.public_summary(self.private)['instagram']['items'] if entry['id'] == pending]
@@ -164,19 +163,13 @@ class AccountMaintenanceTests(unittest.TestCase):
         self.assertEqual(row['status'], 'disabled')
         self.assertIsNone(row['review_at'])
 
-    def test_verified_sign_in_recovers_only_the_failure_seen_before_the_probe(self):
-        from media_bot.instagram import cookie_refresh
+    def test_youtube_sign_in_recovers_only_the_failure_seen_before_the_probe(self):
         data = {}
-        examples = {
-            'instagram': {'sessionid': 'synthetic', 'csrftoken': 'synthetic'},
-            'youtube': youtube_cookies.parse('.youtube.com\tTRUE\t/\tTRUE\t0\tSID\tsynthetic'),
-        }
-        ids = {}
-        for platform, sample in examples.items():
-            accounts.update_primary(data, platform, sample)
-            item = accounts.pool(data, platform)['items'][0]
-            ids[platform] = item['id']
-            accounts.report(data, {'platform': platform, 'id': item['id'], 'revision': 1, 'outcome': 'auth_required'})
+        cookies = youtube_cookies.parse('.youtube.com\tTRUE\t/\tTRUE\t0\tSID\tsynthetic')
+        accounts.update_primary(data, 'youtube', cookies)
+        key = accounts.pool(data, 'youtube')['items'][0]['id']
+        failure = {'platform': 'youtube', 'id': key, 'revision': 1, 'outcome': 'auth_required'}
+        accounts.report(data, failure)
         sock = str(core.DATA / 'broker.sock')
         self.enterContext(patch.dict(os.environ, {'MEDIA_BOT_SECRET_DIR': str(core.DATA / 'private')}))
         self.enterContext(patch.object(core, 'SECRET_SOCKET', sock))
@@ -186,31 +179,26 @@ class AccountMaintenanceTests(unittest.TestCase):
         thread.start()
         self.addCleanup(thread.join, 2)
         self.addCleanup(server.shutdown)
-        self.enterContext(patch.object(instagram_maintenance, 'RequestWindow'))
-        self.enterContext(patch.object(cookie_refresh, 'expected_identity', return_value='synthetic'))
         self.enterContext(patch.object(youtube_maintenance, 'available', return_value=True))
-        for platform in ('instagram', 'youtube'):
-            run, target, method = ((instagram_maintenance.run, cookie_refresh, 'check') if platform == 'instagram'
-                                   else (youtube_maintenance.run, youtube_maintenance, 'check_session'))
-            expected = ('unchanged', None) if platform == 'instagram' else ('valid', examples[platform])
-            def concurrent_failure(*args, **kwargs):
-                self.clock.return_value += 10
-                core.rpc(sock, '/report', {'platform': platform, 'id': ids[platform], 'revision': 1,
-                                           'outcome': 'auth_required'})
-                return expected
-            if platform == 'youtube':
-                self.assertEqual(core.rpc(sock, '/youtube-refresh/snapshot', {'id': ids[platform]}), {})
-            with patch.object(target, method, side_effect=concurrent_failure):
-                self.assertEqual(run(), {'superseded': 1})
-            self.assertEqual(core.rpc(sock, '/accounts')[platform]['items'][0]['last_result'], 'auth_required')
-            with patch.object(target, method, return_value=expected), patch.object(broker, 'save', wraps=broker.save) as save:
-                self.assertEqual(run(), {'unchanged': 1})
-                self.assertEqual(run(), {'unchanged': 1})
-                self.assertEqual(save.call_count, 1)
-            state = core.rpc(sock, '/accounts')[platform]['items'][0]
-            self.assertEqual((state['revision'], state['last_result']), (1, 'login_verified'))
-            self.assertEqual(accounts.select(broker.load(), {'platform': platform, 'id': ids[platform]})['id'], ids[platform])
-            self.assertEqual(next(r for r in ui.list_accounts() if r['platform'] == platform)['status'], 'verified')
+
+        def concurrent_failure(*args):
+            self.clock.return_value += 10
+            core.rpc(sock, '/report', failure)
+            return 'valid', cookies
+
+        self.assertEqual(core.rpc(sock, '/youtube-refresh/snapshot', {'id': key}), {})
+        with patch.object(youtube_maintenance, 'check_session', side_effect=concurrent_failure):
+            self.assertEqual(youtube_maintenance.run(), {'superseded': 1})
+        self.assertEqual(core.rpc(sock, '/accounts')['youtube']['items'][0]['last_result'], 'auth_required')
+        with patch.object(youtube_maintenance, 'check_session', return_value=('valid', cookies)), \
+                patch.object(broker, 'save', wraps=broker.save) as save:
+            self.assertEqual(youtube_maintenance.run(), {'unchanged': 1})
+            self.assertEqual(youtube_maintenance.run(), {'unchanged': 1})
+            self.assertEqual(save.call_count, 1)
+        state = core.rpc(sock, '/accounts')['youtube']['items'][0]
+        self.assertEqual((state['revision'], state['last_result']), (1, 'login_verified'))
+        self.assertEqual(accounts.select(broker.load(), {'platform': 'youtube', 'id': key})['id'], key)
+        self.assertEqual(ui.list_accounts()[0]['status'], 'verified')
 
     def test_youtube_only_binds_first_party_check_to_current_revision(self):
         item = dict(self.item, enabled=True, cookie_set=True)
@@ -232,28 +220,12 @@ class AccountMaintenanceTests(unittest.TestCase):
             self.assertEqual(youtube_maintenance.run(), {'updated': 1})
             self.assertTrue(login_health.observations()[('youtube', item['id'], 5)]['verified_at'])
 
-    def test_instagram_unchanged_session_counts_as_verified_and_rate_limit_does_not_expire_it(self):
-        from media_bot.instagram import cookie_refresh
-        from media_bot.instagram.policy import RequestWindow
-        def rpc(sock, path, payload=None):
-            if path == '/accounts':
-                return self.pools
-            self.assertEqual(path, '/instagram-refresh/snapshot')
-            return {'id': self.item['id'], 'revision': 1, 'cookies': {'example': 'synthetic-secret'}}
-        window = RequestWindow(core.DATA / 'instagram-api-rate.sqlite3', clock=self.clock)
-        with (patch.object(core, 'rpc', side_effect=rpc), patch.object(instagram_maintenance, 'RequestWindow', return_value=window),
-              patch.object(cookie_refresh, 'expected_identity', return_value='fixture-account'),
-              patch.object(cookie_refresh, 'check', side_effect=[('unchanged', None), ('http_429', 3600),
-                                                                  ('login_required', None)]) as probe):
-            self.assertEqual(instagram_maintenance.run(), {'unchanged': 1})
-            self.clock.return_value += 60
-            self.assertEqual(instagram_maintenance.run(), {'rate_limited': 1})
-            self.assertEqual(ui.list_accounts(self.pools)[0]['status'], 'verified')
-            deadline, reason = core.platform_cooldown('instagram')
-            self.assertEqual(reason, 'http_429')
-            self.assertGreaterEqual(deadline, self.clock.return_value + 3600)
-            self.assertEqual(instagram_maintenance.run(), {'deferred': 1})
-            self.assertEqual(probe.call_count, 2)
-            self.clock.return_value = deadline + 1
-            self.assertEqual(instagram_maintenance.run(), {'login_required': 1})
-            self.assertEqual(ui.list_accounts(self.pools)[0]['status'], 'login_required')
+    def test_instagram_cookie_maintenance_only_reads_public_account_settings(self):
+        with patch.object(core, 'rpc', return_value=self.pools) as rpc:
+            self.assertEqual(instagram_maintenance.run(self.item['id'], self.item['revision']), {})
+            rpc.assert_not_called()
+            self.assertEqual(instagram_maintenance.run(), {})
+            rpc.assert_called_once_with(core.SECRET_SOCKET, '/accounts')
+        self.assertFalse(login_health.check_requests())
+        self.assertFalse(login_health.observations())
+        self.assertFalse((core.DATA / 'instagram-api-rate.sqlite3').exists())

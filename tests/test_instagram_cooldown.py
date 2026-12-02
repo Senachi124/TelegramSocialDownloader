@@ -149,17 +149,12 @@ class InstagramCooldownTests(unittest.TestCase):
         self.assertEqual(session.request.call_count, 2)
         self.assertEqual(block.call_count, 2)
 
-    def test_cookie_maintenance_observed_cause_and_legacy_status(self):
-        from media_bot.instagram import cookie_refresh, maintenance
+    def test_legacy_cookie_check_never_contacts_instagram_or_creates_a_cooldown(self):
+        from media_bot import ig_cookie_refresh
 
-        cookies = maintenance.cookie_jar({'sessionid': '123%3Afixture', 'csrftoken': 'fixture'})
-        for status, reason in ((429, 'http_429'), (200, 'upstream_restriction')):
-            with self.subTest(status=status), patch.object(cookie_refresh.http.client, 'HTTPSConnection') as connect:
-                response = connect.return_value.getresponse.return_value.__enter__.return_value
-                response.status = status
-                response.read.return_value = b'{"message":"feedback_required"}'
-                self.assertEqual(cookie_refresh.check(cookies, '123', detailed_limit=True), (reason, None))
-                self.assertEqual(cookie_refresh.check(cookies, '123'), ('rate_limited', None))
-                if status == 429:
-                    response.getheader.return_value = '3600'
-                    self.assertEqual(cookie_refresh.check(cookies, '123', detailed_limit=True), ('http_429', 3600))
+        with patch('http.client.HTTPSConnection') as connection:
+            for detailed in (True, False):
+                result = ig_cookie_refresh.check({}, 'fixture', detailed_limit=detailed)
+                self.assertEqual(result, ('disabled', None))
+            connection.assert_not_called()
+        self.assertEqual(self.limits.active_cooldown(), (0, 'unknown'))

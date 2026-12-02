@@ -63,7 +63,7 @@ class RequestWindow:
             db.close()
 
     @staticmethod
-    def _block_state(db):
+    def block_state(db):
         return db.execute("""SELECT blocked_until,coalesce(reason,'unknown')
             FROM state LEFT JOIN cooldown_origin ON blocked_until=deadline WHERE state.id=1""").fetchone()
 
@@ -73,7 +73,7 @@ class RequestWindow:
             with self.connect() as db:
                 db.execute("BEGIN IMMEDIATE")
                 stamp = self.clock()
-                blocked, reason = self._block_state(db)
+                blocked, reason = self.block_state(db)
                 if blocked > stamp:
                     raise WindowBlocked(blocked, reason)
                 db.execute("DELETE FROM requests WHERE sent_at<=?", (stamp - HISTORY_SECONDS,))
@@ -96,7 +96,7 @@ class RequestWindow:
         until = self.clock() + max(900, seconds)
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            previous = self._block_state(db)
+            previous = self.block_state(db)
             if previous[0] >= until:
                 return previous
             db.execute('UPDATE state SET blocked_until=? WHERE id=1', (until,))

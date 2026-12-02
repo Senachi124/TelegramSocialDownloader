@@ -157,7 +157,7 @@ def _probe(row):
         return 'cancelled', 0
     until, _ = core.platform_cooldown(platform)
     if until > time.time() or frozen() or not core.get_setting('enabled', False) or not features.download_enabled(platform):
-        return 'deferred', until
+        return 'deferred', None if platform == 'instagram' else until
     if profile:
         from . import profile_jobs
         return profile_jobs.probe(row, account)
@@ -194,10 +194,18 @@ def run_next():
             logging.getLogger(__name__).warning('Downloader sign-in check incomplete (%s)', type(error).__name__)
             state, retry = 'unverified', 0
         finished_at = 0 if state == 'queued' else time.time()
-        core.retry_write(lambda db: db.execute("""UPDATE account_check_requests
+        def finish(db):
+            next_retry = retry
+            if next_retry is None:
+                # Bind the check to the Instagram pause still in force at commit.
+                # A busy viewer supplies its own numeric retry and stays independent.
+                from .instagram.limits import active_cooldown
+                next_retry = active_cooldown(db)[0]
+            db.execute("""UPDATE account_check_requests
                          SET state=?, finished_at=?, retry_at=MAX(retry_at,?)
                          WHERE platform=? AND account_id=? AND revision=? AND requested_at=? AND candidate_profile=? AND state='running'""",
-                         (state, finished_at, retry, row['platform'], row['account_id'], row['revision'], row['requested_at'], row['candidate_profile'])))
+                       (state, finished_at, next_retry, row['platform'], row['account_id'], row['revision'], row['requested_at'], row['candidate_profile']))
+        core.retry_write(finish)
 
 
 def run_requests(stop):

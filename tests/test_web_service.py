@@ -8,6 +8,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from html import unescape
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from urllib.parse import urlencode
@@ -324,6 +325,58 @@ class WebServiceTests(unittest.TestCase):
         self.assertNotIn('Report HTTP 429', html)
         self.assertIn('Report HTTP 429', self.request(general, cookie=owner)[1])
         self.assertNotIn('Report HTTP 429', self.request('accounts?platform=youtube&scope=general', cookie=owner)[1])
+
+    def test_owner_can_refresh_and_cancel_the_displayed_instagram_cooldown(self):
+        from media_bot.instagram import limits
+
+        owner, csrf = self.login()
+        general = 'accounts?platform=instagram&scope=general'
+        route = 'instagram-cancel-cooldown'
+        fields = {'platform': 'instagram', 'label': 'Local fixture', 'action': 'save',
+                  'cookie': 'sessionid=fixture; csrftoken=fixture', 'csrf': csrf}
+        self.assertEqual(self.request('account', cookie=owner, form=fields)[0], 303)
+        account, = self.c.rpc(self.c.SECRET_SOCKET, '/accounts')['instagram']['items']
+        self.enterContext(patch.object(http.client.HTTPSConnection, 'connect', side_effect=AssertionError))
+        html = self.request(general, cookie=owner)[1]
+        self.assertIn('No active Instagram cooldown.', html)
+        self.assertNotIn('Cancel cooldown', html)
+        self.assertIn('Local fixture</a> · Imported cookies', html)
+        self.assertIn('#account-' + account['id'], html)
+        self.assertNotIn('Sign in again and replace cookies', html)
+        refresh = unescape(re.search(r'href="([^"]+)">Refresh now</a>', html)[1])
+        self.assertRegex(refresh, r'^/bot/accounts\?platform=instagram&scope=general&refresh=\d+#instagram$')
+        self.c.rpc(self.c.SECRET_SOCKET, '/report', {'platform': 'instagram', 'id': account['id'],
+                  'revision': account['revision'], 'outcome': 'auth_required'})
+        until, _ = limits.pause_after_browser_limit()
+        status, active, _ = self.request(refresh.removeprefix('/bot/').split('#')[0], cookie=owner)
+        self.assertEqual(status, 200)
+        self.assertIn('Instagram returned HTTP 429', active)
+        self.assertIn('Cancel cooldown', active)
+        self.assertIn('Sign in again and replace cookies', active)
+        with self.c.db() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM account_check_requests').fetchone()[0], 0)
+        form = {'csrf': csrf, 'until': re.search(r'name="until" value="([^"]+)"', active)[1]}
+        self.assertEqual(float(form['until']), until)
+        self.assertEqual(self.request(route, form=form)[0], 401)
+        self.assertEqual(self.request(route, cookie=owner, form=dict(form, csrf=''))[0], 403)
+        self.assertEqual(self.request(route, cookie=owner)[0], 404)
+        self.assertEqual(self.request(route, cookie=owner, form=dict(form, until='nan'))[0], 400)
+        self.assertEqual(self.c.platform_cooldown('instagram'), (until, 'http_429'))
+        later = until + 120
+        limits.extend_cooldown(later, 'upstream_restriction')
+        self.assertEqual(self.request(route, cookie=owner, form=form)[0], 409)
+        self.assertEqual(self.c.platform_cooldown('instagram'), (later, 'upstream_restriction'))
+        status, _, headers = self.request(route, cookie=owner, form=dict(form, until=str(later)))
+        self.assertEqual((status, headers['Location']), (303, '/bot/' + general + '#instagram'))
+        flash = headers['Set-Cookie'].split(';', 1)[0]
+        html = self.request(general, cookie=owner + '; ' + flash)[1]
+        self.assertIn('Instagram cooldown cancelled.', html)
+        self.assertIn('No active Instagram cooldown.', html)
+        self.assertNotIn('Cancel cooldown', html)
+        for page in ('accounts', 'accounts?platform=youtube&scope=general'):
+            html = self.request(page, cookie=owner)[1]
+            self.assertNotIn('Refresh now', html)
+            self.assertNotIn('Cancel cooldown', html)
 
     def test_maintenance_retry_only_resumes_bound_verified_login_failures(self):
         from media_bot.admin import account_maintenance

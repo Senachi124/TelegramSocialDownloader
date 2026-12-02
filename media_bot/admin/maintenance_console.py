@@ -81,7 +81,7 @@ def account_checks(row, session_fields, requests, owner):
             body += f'<p>Downloader sign-in check: {status} · {_when(check["requested_at"])}'
         if check.get('candidate_profile'):
             explanation = {
-                'identity_unavailable': 'The browser is signed in, but the provider did not identify its account. Check which account or channel is active in this profile.',
+                'identity_unavailable': 'The provider did not identify the active account. Open this profile in noVNC to confirm which account or channel is signed in.',
                 'identity_mismatch': 'Another account is signed in. Switch back to the account originally linked to this profile.',
                 'challenge': 'The provider requested additional verification. Open this profile in noVNC to review it.',
                 'http_429': 'Instagram limited requests. Wait before retrying and keep this account’s current sign-in method.',
@@ -90,6 +90,9 @@ def account_checks(row, session_fields, requests, owner):
             }.get(check['state'])
             if explanation:
                 body += ' · ' + explanation
+        details = views._verification_details(check) if check.get('revision') == row.get('revision') else ''
+        if details:
+            body += ' · ' + escape(details)
         if check.get('finished_at'):
             body += f' · finished {_when(check["finished_at"])}'
         if check.get('retry_at'):

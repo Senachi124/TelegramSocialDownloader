@@ -256,10 +256,33 @@ _SWITCH_RESULT = {
     'challenge': 'Complete the provider’s verification in this account’s browser, then close noVNC and try again.',
     'identity_unavailable': 'The provider did not identify the signed-in account. Check the active account in noVNC.',
     'identity_mismatch': 'The signed-in account differs from the one linked to this browser. Check the active account in noVNC.',
-    'forbidden': 'The provider refused the browser sign-in check.',
-    'unverified': 'The downloader could not verify the browser sign-in.',
+    'forbidden': 'The provider refused the browser sign-in check. Open noVNC and check for a verification prompt before retrying.',
+    'unverified': 'The downloader could not verify the browser sign-in. Confirm the active account in noVNC before retrying.',
     'cancelled': 'The browser verification request was cancelled.',
 }
+
+
+def _verification_details(check):
+    from .. import profile_protocol
+
+    diagnostic = check.get('profile_diagnostic')
+    if not profile_protocol.capture_diagnostic(diagnostic) or diagnostic['stage'] == 'complete':
+        return ''
+    stage = diagnostic['stage'].replace('_', ' ').capitalize()
+    reason = {
+        'human_verification': 'verification prompt',
+        'upstream_login': 'sign-in required',
+        'upstream_limit': 'provider rate limit',
+        'upstream_forbidden': 'access refused',
+        'identity_unavailable': 'account identity unavailable',
+        'profile_unavailable': 'browser profile unavailable',
+        'unclassified': 'cause not recorded',
+    }.get(diagnostic['reason'], diagnostic['reason'].replace('_', ' '))
+    parts = [stage, reason]
+    status = diagnostic.get('http_status')
+    if type(status) is int and 100 <= status <= 599:
+        parts.append(f'HTTP {status}')
+    return ' · '.join(parts)
 
 
 def _browser_controls(platform, item, entry, gateway, check, platform_cooldown):
@@ -284,9 +307,13 @@ def _browser_controls(platform, item, entry, gateway, check, platform_cooldown):
     retry_at = max(retry_at, until)
     cooling = retry_at > now
     can_switch = not item.get('browser_profile') and (item['enabled'] or item.get('pending_profile'))
+    feedback_id = f'switch-status-{slot}'
     controls = ''
     if can_switch and not (pending or cooling):
         controls += form('maintenance/use-profile', entry, button(f'Switch to browser · {browser_name}'))
+    elif can_switch and platform == 'instagram':
+        controls += (f'<button type="button" class="secondary" disabled aria-describedby="{feedback_id}">'
+                     f'Switch to browser · {browser_name}</button>')
     if gateway:
         url = f'{c.BASE}maintenance/desktop/{slot}/{generation}/'
         controls += f'<a class="browser-link" href="{url}" target="_blank" rel="noopener">Open {browser_name} in noVNC ↗</a>'
@@ -297,11 +324,14 @@ def _browser_controls(platform, item, entry, gateway, check, platform_cooldown):
             message = 'Browser verification is paused. ' + escape(instagram_limit_message(reason, 'en')) + '.'
         else:
             message = _SWITCH_RESULT.get(state, 'Finish signing in to this account in noVNC, then close the viewer.')
+        details = _verification_details(check) if candidate else ''
+        if details:
+            message += ' ' + escape(details) + '.'
         if cooling and (platform_paused or not pending):
             message += ' Try again after ' + account_maintenance.date(retry_at) + '.'
-        if pending or cooling:
+        if pending or cooling or (platform == 'instagram' and candidate):
             message += f' <a href="{refresh}">Refresh switch status</a>'
-        controls += f'<p class="method-feedback">{message}</p>'
+        controls += f'<p class="method-feedback" id="{feedback_id}">{message}</p>'
         if item.get('cookie_set'):
             controls += '<p class="muted">Successful verification replaces the imported cookies with this browser for downloads.</p>'
     return controls

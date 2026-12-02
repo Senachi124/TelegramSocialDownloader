@@ -66,6 +66,16 @@ class ProfileTransportTests(unittest.TestCase):
                         {'stage':'complete', 'reason':'private-marker'}):
             self.assertEqual(wire.capture_diagnostic(invalid), {})
 
+    def test_check_returns_only_finite_diagnostics_and_a_numeric_status(self):
+        detail = {'stage': 'account_verification', 'reason': 'provider_client_error'}
+        for status in (403, None, True, 700, '403 private-marker'):
+            result = {'state': 'unknown', 'profile_diagnostic': dict(detail, http_status=status, body='private-marker')}
+            header, files = service.output(self.root, result, False)
+            expected = dict(detail, http_status=403) if status == 403 else detail
+            self.assertEqual(header['profile_diagnostic'], expected)
+            self.assertNotIn('private-marker', str(header))
+            self.assertFalse(files)
+
     def test_truncated_or_conflicting_transfer_does_not_replace_job_media(self):
         files = [dict(name='a.jpg',size=2),dict(name='b.jpg',size=2)]
         with self.assertRaises(ValueError):

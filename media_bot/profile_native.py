@@ -205,8 +205,32 @@ def _bind_subject(result, subject, expected):
         raise _Stop('account_mismatch')
 
 
+def _initialize_instagram(extractor):
+    original_init = extractor._init
+
+    def init():
+        # gallery-dl 1.32.17 loads Chromium's cookies immediately before _init,
+        # which then replaces the root csrftoken with a newly generated cookie.
+        jar = extractor.cookies
+        domain = extractor.cookies_domain
+        original = next((cookie for cookie in jar if cookie.name == 'csrftoken'
+                         and cookie.domain == domain and cookie.path == '/'), None)
+        original_init()
+        jar.clear(domain, '/', 'csrftoken')
+        if original is not None:
+            jar.set_cookie(original)
+        extractor.csrf_token = original.value if original is not None else ''
+
+    extractor._init = init
+    try:
+        extractor.initialize()
+    finally:
+        del extractor._init
+
+
 @contextmanager
 def _instagram_client(url, result):
+    from requests.exceptions import RequestException
     from gallery_dl import config
     from gallery_dl.extractor.instagram import InstagramPostExtractor, InstagramStoriesExtractor
 
@@ -220,7 +244,7 @@ def _instagram_client(url, result):
     config.set(('cache',), 'file', ':memory:')
     cls = InstagramStoriesExtractor if '/stories/' in url else InstagramPostExtractor
     extractor = cls.from_url(url)
-    extractor.initialize()
+    _initialize_instagram(extractor)
     session = extractor.session
     adapter = session.get_adapter('https://')
     previous = vars(adapter).get('send')
@@ -231,12 +255,27 @@ def _instagram_client(url, result):
         kind = _endpoint(request.url, 'instagram')
         if kind == 'site':
             _reserve('instagram_request', 0)
-        response = original_send(request, **kwargs)
+        identity = urlsplit(request.url).path == '/api/v1/accounts/current_user/' and kind == 'site'
+        if 'X-CSRFToken' in request.headers:
+            # Use the token actually sent for this host/path, including any
+            # provider-issued rotation. Never forward a site token to the CDN.
+            cookies = request.headers.get('Cookie', '').split('; ')
+            token = next((c.removeprefix('csrftoken=') for c in cookies if c.startswith('csrftoken=')), '') if kind == 'site' else ''
+            if token:
+                request.headers['X-CSRFToken'] = token
+            else:
+                del request.headers['X-CSRFToken']
         try:
+            response = original_send(request, **kwargs)
+        except (RequestException, OSError):
+            raise _Stop('network_error', reason='transport_error') from None
+        try:
+            if identity and 100 <= response.status_code <= 599:
+                result['profile_diagnostic']['http_status'] = response.status_code
             if 300 <= response.status_code < 400:
                 _endpoint(urljoin(request.url, response.headers.get('Location', '')), 'instagram')
-                if urlsplit(request.url).path == '/api/v1/accounts/current_user/':
-                    raise _Stop('unknown')
+                if identity:
+                    raise _Stop('unknown', reason='unexpected_client_result')
             if response.status_code == 429:
                 _http(429, response.headers)
             if kind == 'site' and not 300 <= response.status_code < 400:
@@ -248,12 +287,18 @@ def _instagram_client(url, result):
                 # Preserve the body for the stock extractor after the bounded read.
                 response._content = bytes(content)
                 try:
-                    if 'json' in response.headers.get('Content-Type', '').lower():
+                    if identity or 'json' in response.headers.get('Content-Type', '').lower():
                         _ig_status(response.json())
                 except ValueError:
-                    pass
+                    if identity and response.status_code < 400:
+                        raise _Stop('unknown', reason='unexpected_client_result') from None
+            if identity and response.status_code >= 400 and response.status_code not in (401, 403, 404):
+                raise _Stop('unknown', reason='provider_client_error')
             _http(response.status_code, response.headers)
             return response
+        except (RequestException, OSError):
+            response.close()
+            raise _Stop('network_error', reason='transport_error') from None
         except BaseException:
             response.close()
             raise
@@ -280,12 +325,16 @@ def _instagram(result, target, preferences, root, mode):
         data = extractor.api._call('/v1/accounts/current_user/', params={'edit': 'true'})
         _ig_status(data)
         user = data.get('user') if isinstance(data, dict) and data.get('status') == 'ok' else None
-        identifier = str(user.get('pk', '')) if isinstance(user, dict) else ''
-        if not re.fullmatch(r'[1-9][0-9]{0,24}', identifier):
-            raise _Stop('identity_unavailable' if isinstance(user, dict) and user.get('username') else 'unknown')
-        _bind_subject(result, _subject('instagram', identifier), preferences.get('_profile_subject'))
+        identifiers = {str(user[key]) for key in ('pk', 'pk_id', 'id') if key in user
+                       and re.fullmatch(r'[1-9][0-9]{0,24}', str(user[key]))} if isinstance(user, dict) else set()
+        if len(identifiers) != 1:
+            if isinstance(data, dict) and data.get('status') == 'ok':
+                raise _Stop('identity_unavailable')
+            raise _Stop('unknown', reason='unexpected_client_result')
+        _bind_subject(result, _subject('instagram', identifiers.pop()), preferences.get('_profile_subject'))
         if root is None:
             return
+        result['profile_diagnostic'].pop('http_status', None)
 
         if mode == 'stories' and '/stories/' not in urlsplit(target).path:
             # The existing "author's stories" choice resolves through this same
@@ -301,7 +350,7 @@ def _instagram(result, target, preferences, root, mode):
                 raise _Stop('story_unavailable')
             stories = InstagramStoriesExtractor.from_url(f'https://www.instagram.com/stories/{author}/')
             stories.session = extractor.session
-            stories.initialize()
+            _initialize_instagram(stories)
             extractor = stories
         parse_post = extractor._parse_post
         extractor._parse_post = lambda post: parse_post(prepare_post(post, preferences))
@@ -715,7 +764,8 @@ def _run(platform, target=None, mode=None, preferences=None, root=None):
         result['wait_reason'] = 'quota'
     state = result['failure'] if result['code'] else 'verified'
     result['state'] = state if state in CHECK_STATES else 'unknown'
-    if platform != 'youtube' or target is None:
+    if not ((platform == 'youtube' and target is not None) or
+            (platform == 'instagram' and target is None and result['code'])):
         result.pop('profile_diagnostic')
     return result
 
@@ -725,6 +775,8 @@ def check(platform):
     check_result = {'state': result['state'], 'subject': result['subject']}
     if result['state'] == 'rate_limited':
         check_result['retry_at'] = result['retry_at']
+    if 'profile_diagnostic' in result:
+        check_result['profile_diagnostic'] = result['profile_diagnostic']
     return check_result
 
 

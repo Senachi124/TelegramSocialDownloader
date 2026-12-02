@@ -104,7 +104,7 @@ def output(root, result, capture):
         subject = ''
     if state == 'verified' and not subject:
         state = 'unknown'
-    header = {'state': state, 'subject': subject}
+    header = {'state': state, 'subject': subject, **wire.capture_diagnostic(result.get('profile_diagnostic'))}
     if state == 'rate_limited':
         until = result.get('retry_at')
         if type(until) in (int, float) and 0 < until < float('inf'):
@@ -116,7 +116,6 @@ def output(root, result, capture):
         failure = 'unknown'
     header.update(failure=failure, files=[])
     header.setdefault('retry_at', 0)
-    header.update(wire.capture_diagnostic(result.get('profile_diagnostic')))
     opened = []
     try:
         if state == 'verified' and not failure:

@@ -120,7 +120,7 @@ def operate(platform, slot, operation, *, root=None, subject=None):
             else:
                 until = 0
             if root is None:
-                return {'state': state, 'subject': fingerprint}
+                return {'state': state, 'subject': fingerprint, **wire.capture_diagnostic(result.get('profile_diagnostic'))}
             failure = result.get('failure') or ''
             if failure not in wire.FAILURES:
                 failure = 'unknown'
@@ -140,8 +140,12 @@ def operate(platform, slot, operation, *, root=None, subject=None):
 def check(platform, slot, generation=''):
     try:
         return operate(platform, slot, {'op': 'check', 'generation': generation} if generation else {'op': 'check'})
-    except (OSError, ValueError, KeyError):
-        return {'state': 'unknown', 'subject': ''}
+    except (OSError, ValueError, KeyError) as exc:
+        result = {'state': 'unknown', 'subject': ''}
+        if platform == 'instagram':
+            reason = 'transport_error' if isinstance(exc, OSError) else 'invalid_outcome'
+            result['profile_diagnostic'] = {'stage': 'service', 'reason': reason}
+        return result
 
 
 def main():

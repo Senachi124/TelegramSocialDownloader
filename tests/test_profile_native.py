@@ -54,12 +54,14 @@ class NativeProfile(unittest.TestCase):
         self.budget = self.enterContext(patch.object(native, '_reserve'))
         self.subject = native._subject('instagram', '223355')
 
-    def ig_transport(self, data=None, items=1, code=200, retry_after=''):
+    def ig_transport(self, data=None, items=1, code=200, retry_after='', inspect_request=None):
         calls = []
         owner = self
         user = {'status': 'ok', 'user': {'pk': '223355', 'username': 'synthetic-private-marker'}}
         def send(adapter, req, **kwargs):
             calls.append(req.url)
+            if inspect_request:
+                inspect_request(req)
             response = requests.Response()
             response.url = req.url
             response.status_code = code
@@ -69,7 +71,7 @@ class NativeProfile(unittest.TestCase):
             else:
                 owner.assertEqual(req.url, 'https://www.instagram.com/api/v1/accounts/current_user/?edit=true')
                 response.headers['Content-Type'] = 'application/json'
-                body = json.dumps(user if data is None else data).encode()
+                body = data if isinstance(data, bytes) else json.dumps(user if data is None else data).encode()
             response.headers['Content-Length'] = str(len(body))
             if retry_after:
                 response.headers['Retry-After'] = retry_after
@@ -119,6 +121,51 @@ class NativeProfile(unittest.TestCase):
         self.assertNotIn('synthetic-private-marker', json.dumps(result))
         self.assertNotIn(MEDIA, json.dumps(result))
 
+    def test_original_scoped_csrf_survives_profile_and_story_initialization(self):
+        headers = []
+        calls, loader = self.ig_transport(inspect_request=lambda req: headers.append(dict(req.headers)))
+        def load_cookies(extractor, source):
+            extractor.cookies.set('csrftoken', 'browser-root-fixture', domain='.instagram.com', secure=True)
+            extractor.cookies.set('csrftoken', 'identity-route-fixture', domain='.instagram.com',
+                                  path='/api/v1/accounts/current_user/', secure=True)
+            extractor.cookies.set('sessionid', 'synthetic-session-fixture', domain='.instagram.com', secure=True)
+        loader.side_effect = load_cookies
+        def media(api, shortcode):
+            yield {'code': shortcode, 'user': {'username': 'synthetic_author'}}
+        def stories(extractor):
+            self.assertEqual(extractor.cookies.get('csrftoken', domain='.instagram.com', path='/'), 'browser-root-fixture')
+            self.assertEqual(extractor.csrf_token, 'browser-root-fixture')
+            yield Message.Url, MEDIA, {'extension': 'jpg'}
+        with patch.object(InstagramAPI, 'media', media), patch.object(InstagramStoriesExtractor, 'items', stories):
+            result = native.capture('instagram', IG_URL, 'stories', {'_profile_subject': self.subject}, self.root)
+        self.assertEqual(result['subject'], self.subject)
+        self.assertEqual(result['state'], 'verified')
+        self.assertEqual(len(calls), 2)
+        self.assertIn('csrftoken=browser-root-fixture', headers[0]['Cookie'])
+        self.assertIn('csrftoken=identity-route-fixture', headers[0]['Cookie'])
+        self.assertEqual(headers[0]['X-CSRFToken'], 'identity-route-fixture')
+        self.assertNotIn('Cookie', headers[1])
+        self.assertNotIn('X-CSRFToken', headers[1])
+        self.assertNotIn('fixture', json.dumps(result))
+
+    def test_current_user_requires_a_consistent_provider_id(self):
+        user = {'pk_id': '223355', 'id': 223355}
+        self.ig_transport(data={'status': 'ok', 'user': user})
+        self.assertEqual(native.check('instagram'), {'state': 'verified', 'subject': self.subject})
+        user['id'] = '8765'
+        result = native.check('instagram')
+        self.assertEqual((result['state'], result['subject']), ('identity_unavailable', ''))
+        self.assertEqual(result['profile_diagnostic'], {'stage':'account_verification', 'reason':'identity_unavailable', 'http_status':200})
+
+    def test_invalid_identity_response_and_transport_failure_have_fixed_diagnostics(self):
+        self.ig_transport(data=b'<html>private response</html>')
+        self.assertEqual(native.check('instagram')['profile_diagnostic'],
+                         {'stage':'account_verification', 'reason':'unexpected_client_result', 'http_status':200})
+        with patch.object(requests.adapters.HTTPAdapter, 'send', side_effect=requests.ConnectionError('private transport details')):
+            result = native.check('instagram')
+        self.assertEqual(result, {'state':'unknown', 'subject':'', 'profile_diagnostic':{
+            'stage':'account_verification', 'reason':'transport_error'}})
+
     def test_changed_account_never_starts_a_download(self):
         calls, _ = self.ig_transport()
         result = native.capture('instagram', IG_URL, 'post', {'_profile_subject': 'a' * 64}, self.root)
@@ -127,14 +174,16 @@ class NativeProfile(unittest.TestCase):
 
     def test_challenge_stops_and_preserves_only_fixed_result(self):
         calls, _ = self.ig_transport(data={'message': 'challenge_required', 'checkpoint_url': 'secret'})
-        self.assertEqual(native.check('instagram'), {'state': 'challenge', 'subject': ''})
+        self.assertEqual(native.check('instagram'), {'state': 'challenge', 'subject': '', 'profile_diagnostic':{
+            'stage':'account_verification', 'reason':'human_verification', 'http_status':200}})
         self.assertEqual(len(calls), 1)
 
     def test_known_upstream_limit_honors_retry_after(self):
         self.ig_transport(data={'message': 'rate limit'}, code=429, retry_after='3600')
         with patch.object(native.time, 'time', return_value=100):
             check = native.check('instagram')
-            self.assertEqual(check, {'state': 'rate_limited', 'subject': '', 'retry_at': 3700})
+            self.assertEqual(check, {'state': 'rate_limited', 'subject': '', 'retry_at': 3700, 'profile_diagnostic':{
+                'stage':'account_verification', 'reason':'upstream_limit', 'http_status':429}})
             result = native.capture('instagram', IG_URL, 'post', {'_profile_subject': self.subject}, self.root)
         self.assertEqual((result['failure'], result['retry_at'], result['media_attempts']), ('rate_limited', 3700, 0))
 
@@ -161,7 +210,8 @@ class NativeProfile(unittest.TestCase):
 
     def test_rejected_and_identity_unavailable_are_distinct_from_expiry(self):
         self.ig_transport(data={'status': 'fail'}, code=403)
-        self.assertEqual(native.check('instagram'), {'state': 'forbidden', 'subject': ''})
+        self.assertEqual(native.check('instagram'), {'state': 'forbidden', 'subject': '', 'profile_diagnostic':{
+            'stage':'account_verification', 'reason':'upstream_forbidden', 'http_status':403}})
         self.youtube_transport(settings())
         self.assertEqual(native.check('youtube'), {'state': 'identity_unavailable', 'subject': ''})
 

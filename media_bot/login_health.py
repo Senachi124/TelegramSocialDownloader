@@ -1,9 +1,10 @@
 """Store revision-bound outcomes of explicit upstream sign-in checks."""
+import json
 import logging
 import sqlite3
 import time
 
-from . import core
+from . import core, profile_protocol
 
 
 PLATFORMS = ('instagram', 'youtube')
@@ -58,7 +59,12 @@ def observations():
 
 
 def _public_request(row):
-    return {key: row[key] or None for key in ('revision', 'state', 'requested_at', 'finished_at', 'retry_at', 'candidate_profile')}
+    public = {key: row[key] or None for key in ('revision', 'state', 'requested_at', 'finished_at', 'retry_at', 'candidate_profile')}
+    try:
+        public.update(profile_protocol.capture_diagnostic(json.loads(row['profile_diagnostic'])))
+    except (ValueError, TypeError):
+        pass
+    return public
 
 
 def check_requests():
@@ -142,7 +148,7 @@ def _claim(db):
     return row
 
 
-def _probe(row):
+def _probe(row, diagnostic):
     from . import features
     from .pool_checks import frozen
 
@@ -160,7 +166,7 @@ def _probe(row):
         return 'deferred', None if platform == 'instagram' else until
     if profile:
         from . import profile_jobs
-        return profile_jobs.probe(row, account)
+        return profile_jobs.probe(row, account, diagnostic)
     from .youtube_maintenance import run
     counts = run(row['account_id'], row['revision'])
     if counts.get('updated') or counts.get('unchanged'):
@@ -188,10 +194,12 @@ def run_next():
         row = core.retry_write(_claim)
         if not row:
             return
+        diagnostic = {}
         try:
-            state, retry = _probe(row)
+            state, retry = _probe(row, diagnostic)
         except Exception as error:
             logging.getLogger(__name__).warning('Downloader sign-in check incomplete (%s)', type(error).__name__)
+            diagnostic.clear()
             state, retry = 'unverified', 0
         finished_at = 0 if state == 'queued' else time.time()
         def finish(db):
@@ -202,9 +210,10 @@ def run_next():
                 from .instagram.limits import active_cooldown
                 next_retry = active_cooldown(db)[0]
             db.execute("""UPDATE account_check_requests
-                         SET state=?, finished_at=?, retry_at=MAX(retry_at,?)
+                         SET state=?, finished_at=?, retry_at=MAX(retry_at,?), profile_diagnostic=?
                          WHERE platform=? AND account_id=? AND revision=? AND requested_at=? AND candidate_profile=? AND state='running'""",
-                       (state, finished_at, next_retry, row['platform'], row['account_id'], row['revision'], row['requested_at'], row['candidate_profile']))
+                       (state, finished_at, next_retry, json.dumps(diagnostic), row['platform'], row['account_id'],
+                        row['revision'], row['requested_at'], row['candidate_profile']))
         core.retry_write(finish)
 
 

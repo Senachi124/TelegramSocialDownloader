@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use the Instagram browser's saved CSRF token during profile verification and show the failed verification step and available HTTP status on the account card.
+
 - Add controls to refresh Instagram status and cancel the current local cooldown from General settings.
 
 - Download media included in the directly quoted post when a Threads post has no media of its own. Report when Threads withholds the quote.

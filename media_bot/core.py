@@ -147,8 +147,11 @@ def initialize():
         ''')
         # Both the web and worker processes initialize after deployment.
         c.execute('BEGIN IMMEDIATE')
-        if 'candidate_profile' not in {row[1] for row in c.execute('PRAGMA table_info(account_check_requests)')}:
+        check_columns = {row[1] for row in c.execute('PRAGMA table_info(account_check_requests)')}
+        if 'candidate_profile' not in check_columns:
             c.execute("ALTER TABLE account_check_requests ADD COLUMN candidate_profile TEXT NOT NULL DEFAULT ''")
+        if 'profile_diagnostic' not in check_columns:
+            c.execute("ALTER TABLE account_check_requests ADD COLUMN profile_diagnostic TEXT NOT NULL DEFAULT '{}'")
         columns={r[1] for r in c.execute('PRAGMA table_info(jobs)')}
         if 'account_id' not in columns:c.execute("ALTER TABLE jobs ADD COLUMN account_id TEXT NOT NULL DEFAULT ''")
         if 'preferences' not in columns:

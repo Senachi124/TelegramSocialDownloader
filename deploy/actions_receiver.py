@@ -64,10 +64,12 @@ def staged_distribution(sha):
 
 
 def trial_wheel(host, sha, api):
-    runs = api('actions/workflows/release.yml/runs?event=push&status=success&head_sha='+sha)
+    # GitHub's status filter can lag behind the completion recorded on the run.
+    runs = api('actions/workflows/release.yml/runs?event=push&head_sha='+sha)
     run = next((r for r in runs['workflow_runs'] if r['head_sha'] == sha
                 and r['head_branch'] == host['branch'] and r['event'] == 'push'
-                and r['conclusion'] == 'success' and r['path'] == '.github/workflows/release.yml'
+                and r['status'] == 'completed' and r['conclusion'] == 'success'
+                and r['path'] == '.github/workflows/release.yml'
                 and r['head_repository']['full_name'].lower() == host['repository'].lower()), None)
     if run is None:
         raise ValueError('Default-branch CI has not passed for the trial commit')

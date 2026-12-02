@@ -113,8 +113,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 from . import error_log
                 body = layout.errors(error_log.recent())
             elif route=='accounts':
-                platform = parse_qs(path.query).get('platform', [''])[0]
-                body = layout.pools(hidden, selected_platform=platform)
+                query = parse_qs(path.query)
+                body = layout.pools(hidden, selected_platform=query.get('platform', [''])[0],
+                                    scope=query.get('scope', [''])[0])
             elif route=='keys':
                 body = layout.keys(hidden)
             else:

@@ -57,16 +57,45 @@ button.secondary { background: white; border-color: #879da5; color: #224953 }
 button.danger { background: white; border-color: #b77b78; color: #922d2a }
 button + button { margin-inline-start: .25rem }
 .actions button { margin: 0 }
-.account-tabs { display: flex; flex-wrap: wrap; gap: .35rem; margin: 0 0 1.25rem }
-.account-tabs a { padding: .5rem .85rem; border-radius: .4rem; color: var(--muted); text-decoration: none }
-.account-tabs a[aria-current], .account-tabs a:hover { background: var(--tint); color: var(--teal) }
-.account-tabs a[aria-current] { font-weight: 700 }
-.account-card { border-block-start: 1px solid var(--line); padding: 1rem 0 }
-.account-card h3 { margin: 0 }
-.account-card p, .account-card > form { margin: .5rem 0 }
-.account-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .8rem; margin-top: .65rem }
-.account-actions p { flex-basis: 100% }
-.browser-link { display: inline-flex; align-items: center; font-weight: 600; min-height: 2.75rem }
+.accounts-workspace { --account-pad: clamp(1rem, 2.4vw, 1.5rem); padding: 0; border: 0; background: transparent }
+.account-scope-tabs, .account-tabs { display: flex; flex-wrap: wrap; align-items: center }
+.account-scope-tabs { gap: .25rem 1.25rem; border-bottom: 1px solid var(--line); margin-bottom: 1rem }
+.account-scope-tabs a, .account-tabs a { display: inline-flex; align-items: center; min-height: 2.75rem; text-decoration: none; color: var(--muted); font-weight: 600 }
+.account-scope-tabs a { padding: .55rem .15rem; border-bottom: 3px solid transparent }
+.account-scope-tabs a:hover, .account-tabs a:hover { color: var(--teal) }
+.account-scope-tabs a[aria-current] { color: var(--teal); border-bottom-color: currentColor }
+.account-tabs { gap: .4rem; margin-bottom: 1.5rem }
+.account-tabs a { padding: .4rem .85rem; border: 1px solid var(--line); border-radius: 2rem; background: white; font-size: .92rem }
+.account-tabs a:hover { border-color: var(--teal) }
+.account-tabs a[aria-current] { background: var(--teal); border-color: var(--teal); color: white }
+.account-list-head, .account-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .4rem 1rem }
+.account-list-head { margin: 1.25rem 0 .85rem }
+.account-list-head p { color: var(--muted); font-size: .94rem }
+.accounts-list { display: grid; gap: 1rem; padding: 0; margin: 0; border: 0; background: transparent }
+.account-card { min-width: 0; padding: var(--account-pad); background: white; border: 1px solid #b7cbce; border-radius: .85rem; box-shadow: 0 2px 5px #18383e0b }
+.account-identity { min-width: 0 }
+.account-card-head h3 { margin: 0; font-size: 1.2rem; letter-spacing: -.015em }
+.account-card-head .state { border-radius: 2rem; padding-inline: .7rem }
+.account-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); gap: .8rem 1.15rem; margin: .9rem 0; padding: .85rem 1rem; background: var(--surface); border-radius: .45rem }
+.account-facts dt { font-size: .84rem }
+.account-facts dd { margin-top: .15rem; line-height: 1.4 }
+.account-browser-tools { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem }
+.account-browser-tools p { flex-basis: 100%; color: var(--muted) }
+.account-browser-tools .browser-link { display: inline-flex; align-items: center; justify-content: center; min-height: 2.75rem; padding: .45rem .9rem; border-radius: .4rem; color: white; background: var(--teal); font-weight: 650; text-decoration: none }
+.account-browser-tools .browser-link:hover { background: #064955 }
+.account-browser-tools button { background: white; color: var(--teal) }
+.account-details { margin-top: 1rem; border-top: 1px solid var(--line) }
+.account-details > details, .account-add-panel > details, .platform-settings details, .service-settings details { padding-block: .2rem }
+.account-details > details + details, .account-add-panel > details + details { border-top: 1px solid var(--line) }
+.account-details > details > summary:hover, .account-add-panel > details > summary:hover { color: var(--ink) }
+.account-details :is(form, p) { margin-block: .55rem }
+.account-details dd + dt { margin-top: .65rem }
+.account-checks { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem }
+.account-checks p { flex-basis: 100% }
+.account-checks :is(form, p) { margin: 0 }
+.account-add-panel, .platform-settings, .service-settings { min-width: 0; margin: 1.25rem 0; padding: var(--account-pad); border: 1px solid var(--line); border-radius: .75rem; background: white }
+.account-add-panel { background: #f9fbfb }
+.account-add-panel h3, .platform-settings h2, .service-settings h2 { margin: 0 0 .6rem }
 .field-grid label { min-width: 0 }
 .notice, [role=alert], .callout { padding: .75rem 1rem; border-inline-start: 3px solid; border-radius: .25rem; margin: .75rem 0 }
 .notice { position: sticky; top: .4rem; z-index: 1; background: #e1f2e9; color: #174d38; box-shadow: 0 1px 4px #29463420 }
@@ -110,4 +139,10 @@ fieldset { min-width: 0; border: 1px solid var(--line); margin: 1rem 0; padding:
 @media (max-width: 23rem) {
   .rail nav { grid-template-columns: repeat(2,minmax(0,1fr)) }
   .feature-copy { flex-basis: 100% }
+}
+@media (max-width: 34rem) {
+  .account-tabs { gap: .35rem }
+  .account-tabs a { padding-inline: .7rem }
+  .account-browser-tools :is(form, button, .browser-link) { width: 100% }
+  .account-list-head { align-items: baseline }
 }

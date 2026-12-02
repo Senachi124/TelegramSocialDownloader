@@ -58,17 +58,31 @@ ACTIONS = {
 }
 
 
+def accounts_path(platform, *, general=False, account_id=''):
+    scope = '&scope=general' if general else ''
+    anchor = platform
+    if not general and re.fullmatch(r'[A-Za-z0-9_-]{1,64}', account_id):
+        anchor = 'account-' + account_id
+    return f'accounts?platform={platform}{scope}#{anchor}'
+
+
 def destination(route, form):
     action = (route or '').split('/', 1)[0]
     page, anchor, _ = ACTIONS.get(action, ('', '', ''))
     if route == 'instagram-pause':
-        return 'accounts?platform=instagram#instagram'
+        return accounts_path('instagram', general=True)
+    if route in ('maintenance/approve', 'maintenance/revoke'):
+        platform = form.get('platform')
+        return accounts_path(platform if platform in accounts.PLATFORMS else 'instagram', general=True)
     if route == 'fanclub-test':
         return 'subscriptions#fanclub-connection'
-    if action in ('account', 'pool-check') or route in ('maintenance/add-profile-account', 'maintenance/use-profile'):
+    if action in ('account', 'pool-check') or route in ('maintenance/add-profile-account', 'maintenance/use-profile',
+                                                         'maintenance/check', 'maintenance/retry'):
         platform = route.removeprefix('pool-check/') if action == 'pool-check' else form.get('platform')
         if platform in accounts.PLATFORMS:
-            return f'accounts?platform={platform}#{platform}'
+            general = action == 'pool-check' or (action == 'account' and form.get('action') == 'policy')
+            account_id = '' if form.get('action') == 'delete' else form.get('id', '')
+            return accounts_path(platform, general=general, account_id=account_id)
     if action == 'access' and re.fullmatch(r'[1-9][0-9]{0,6}', form.get('offset', '')):
         page += '?offset=' + form['offset']
     if action == 'subscriptions' and re.fullmatch(r'[a-z][a-z0-9-]{0,47}', form.get('provider', '')):

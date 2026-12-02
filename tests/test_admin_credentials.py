@@ -1,4 +1,5 @@
 import os
+import re
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -24,31 +25,58 @@ class CredentialViewTests(unittest.TestCase):
 
     def test_pool_editing_and_download_check_states(self):
         data = accounts.public_summary({})
-        data['instagram']['items'] = [dict(id='fixture', label='Photo <team>', enabled=True,
-                                            revision=2, last_result='auth_required')]
+        data['instagram']['items'] = [
+            dict(id='fixture1', label='Photo <team>', enabled=True, revision=2, last_result='auth_required',
+                 owned_profile='instagram', profile_generation='a' * 32, browser_state='ready'),
+            dict(id='fixture2', label='Backup', enabled=False, revision=1, last_result='unknown',
+                 owned_profile='instagram-2', profile_generation='b' * 32, browser_state='ready'),
+        ]
         latest = {'state': 'queued', 'account_label': '', 'detail': '', 'requested': 0}
         flags = {f'download_{p}': p != 'twitter' for p in accounts.PLATFORMS}
         with (patch.object(views.c, 'rpc', return_value=data),
               patch.object(views.account_maintenance.login_health, 'check_requests', return_value={}),
-              patch('media_bot.admin.maintenance_console.owner_extras', return_value=''),
+              patch('media_bot.admin.maintenance_console.owner_extras', return_value='<p>Service maintenance fixture</p>'),
+              patch('media_bot.admin.maintenance_console._can_connect', return_value=True),
               patch.object(views.c, 'platform_cooldown', return_value=(0, '')),
               patch.object(views.account_maintenance.login_health, 'observations', return_value={}),
               patch.object(views.c, 'get_setting', return_value=True),
               patch.object(features, 'snapshot', return_value=flags),
               patch.object(views.pool_checks, 'latest', side_effect=lambda p: latest if p == 'youtube' else None)):
             page = views.pools('', selected_platform='instagram')
+            general = views.pools('', selected_platform='instagram', scope='general')
             youtube = views.pools('', selected_platform='youtube')
-            twitter = views.pools('', selected_platform='twitter')
+            youtube_general = views.pools('', selected_platform='youtube', scope='general')
+            twitter_general = views.pools('', selected_platform='twitter', scope='general')
         self.assertIn('aria-current="page">Instagram</a>', page)
-        self.assertNotIn('class="pool" id="youtube"', page)
-        self.assertIn('Photo &lt;team&gt;', page)
+        articles = re.findall(r'<article\b[^>]*>.*?</article>', page, re.S)
+        self.assertEqual(len(articles), 2)
+        for card, item in zip(articles, data['instagram']['items'], strict=True):
+            heading = re.search(r'aria-labelledby="([^"]+)"', card)[1]
+            self.assertRegex(card, rf'<h3\b[^>]* id="{re.escape(heading)}"')
+            self.assertIn(f'desktop/{item["owned_profile"]}/{item["profile_generation"]}/', card)
+            forms = re.findall(r'<form\b.*?</form>', card, re.S)
+            self.assertTrue(forms)
+            for account_form in forms:
+                self.assertEqual(re.findall(r'name="id" value="([^"]*)"', account_form), [item['id']])
+            self.assertNotIn('Add account', card)
+        self.assertIn('Photo &lt;team&gt;', articles[0])
+        self.assertIn('Backup', articles[1])
+        self.assertNotIn('Delete account permanently', articles[0])
+        self.assertIn('Delete account permanently', articles[1])
+        outside_cards = re.sub(r'<article\b[^>]*>.*?</article>', '', page, flags=re.S)
+        self.assertNotRegex(outside_cards, r'name="id" value="fixture[12]"')
+        self.assertIn('Add account with a browser', outside_cards)
         self.assertIn('Check downloader sign-in', page)
         self.assertIn('Last credential update</dt><dd>Unknown', page)
         self.assertIn('Sign in again and replace cookies', page)
-        self.assertIn('Choose an enabled account as primary', page)
-        self.assertIn('features#download_twitter', twitter)
-        self.assertNotIn('pool-check/twitter"', twitter)
-        self.assertIn('pool-check/youtube"', youtube)  # An old queued check may be replaced.
+        for shared in ('Choose an enabled account as primary', 'Report HTTP 429', 'Service maintenance fixture'):
+            self.assertNotIn(shared, page)
+            self.assertIn(shared, general)
+        self.assertNotIn('<article', general)
+        self.assertNotIn('Add account with cookies', general)
+        self.assertIn('features#download_twitter', twitter_general)
+        self.assertNotIn('pool-check/twitter"', twitter_general)
+        self.assertIn('pool-check/youtube"', youtube_general)  # An old queued check may be replaced.
         self.assertIn('multipart/form-data', page)
         self.assertIn('name="youtube_cookie_file"', youtube)
         self.assertIn('name="instagram_cookie_file"', page)

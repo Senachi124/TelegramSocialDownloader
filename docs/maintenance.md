@@ -2,7 +2,7 @@
 
 ## 本人手動管理
 
-在 HTTPS 管理介面開啟 **Accounts** (`/media-bot/accounts`)，選擇 Instagram 或 YouTube。每張帳戶卡顯示該帳戶正在使用的登入來源、上次驗證及下次覆核日期。已儲存的登入資料仍然有效時，可繼續使用原來源。
+在 HTTPS 管理介面開啟 **Accounts** (`/media-bot/accounts`)。在 **Account settings** 選擇平台，每張卡都顯示一個帳戶的登入方式及狀態。在卡內展開 **Sign-in checks and dates** 可檢查登入和查看下次覆核日期。**Manage account** 可更名、啟用或停用該帳戶。
 
 1. **使用瀏覽器**。在目標帳戶開啟其專屬 noVNC，在平台網站登入。完成後關閉遠端分頁，再回到該帳戶驗證瀏覽器。成功後，下載器會使用該設定檔，並清除先前匯入的 cookies。如果瀏覽器登入失敗，已有的 cookies 仍可繼續使用。
 2. **使用 cookies**。在同一帳戶選擇匯入。Instagram 接受 Cookie header 或 Netscape 格式；YouTube 支援貼上或上載 Netscape `cookies.txt`。從瀏覽器切回 cookies 時，需要提供新的匯入資料。帳戶仍保有原來的專屬瀏覽器。
@@ -11,13 +11,13 @@
 
 ## Instagram 回應 HTTP 429
 
-如果遠端桌面已顯示 Chromium，而頁面顯示 **HTTP ERROR 429**，Instagram 正在限制來自伺服器的請求。關閉 noVNC 分頁，在 Instagram 帳戶頁回報 429 並暫停請求。服務會保留目前登入來源，在冷卻期間延後新工作和登入檢查。已記錄的下次重試時間以香港時間顯示。排程登入檢查收到 429 後也會通知其他下載工作，並遵守平台提供的較長等候時間。冷卻結束後可用同一帳戶再開啟一次，平台決定實際恢復時間。
+如果遠端桌面已顯示 Chromium，而頁面顯示 **HTTP ERROR 429**，Instagram 正在限制來自伺服器的請求。關閉 noVNC 分頁，在 **General settings → Instagram** 回報 429 並暫停請求。服務會保留目前登入來源，在冷卻期間延後新工作和登入檢查。已記錄的下次重試時間以香港時間顯示。排程登入檢查收到 429 後也會通知其他下載工作，並遵守平台提供的較長等候時間。冷卻結束後可用同一帳戶再開啟一次，平台決定實際恢復時間。
 
 ## Sign-in checks and download checks
 
 Open **Accounts** in the owner's HTTPS console. A registered host supplies one persistent browser per Instagram or YouTube account. The saved source changes after a successful browser check or a fresh cookie import. A verified browser binding stores its slot and an identity fingerprint. Subsequent captures compare the signed-in identity. To validate a specific media item, use the platform's **Test download** control with a link the account is allowed to access. A successful sign-in can coexist with a restricted media item.
 
-The console shows the most recent credential update and successful sign-in verification for the current revision in Hong Kong time. Review is due seven days after the applicable check or update, or earlier if the last stored sign-in cookie expires. The provider can request sign-in earlier. Previously unrecorded dates appear as unknown. Enable or disable accounts and select the pool's primary or rotation policy on the same page.
+The console shows the most recent credential update and successful sign-in verification for the current revision in Hong Kong time. Review is due seven days after the applicable check or update, or earlier if the last stored sign-in cookie expires. The provider can request sign-in earlier. Previously unrecorded dates appear as unknown. Open **General settings** and choose a platform to set its primary or rotation policy or to test a download. **Across all platforms** contains the shared login incident history.
 
 Owners can request a sign-in check and retry eligible jobs after verification. The existing platform cooldown and thirty-minute job recovery policy apply. Jobs with uncertain delivery receipts are protected against duplicate sends. The homepage shows recent errors, and **Error log** contains the longer history.
 

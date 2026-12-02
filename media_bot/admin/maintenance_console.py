@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 from .. import accounts, browser_profiles, core as c, login_health
 from . import maintenance_access as access, views
-from .actions import resume_accounts
+from .actions import destination, resume_accounts
 
 PAIR_CSRF = 'mb_maintenance_csrf'
 START = 'maintenance/'
@@ -285,7 +285,5 @@ def post(handler, route, form, cookies, owner, csrf_matches):
     else:
         return handler.respond(404)
     if owner:
-        platform = form.get('platform')
-        target = f'accounts?platform={platform}#{platform}' if platform in access.PLATFORMS else 'accounts'
-        return handler.redirect(c.BASE + target)
+        return handler.redirect(c.BASE + destination(route, form))
     return handler.redirect(c.BASE + START)

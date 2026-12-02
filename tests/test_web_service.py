@@ -226,7 +226,7 @@ class WebServiceTests(unittest.TestCase):
         fields = {'csrf': csrf, 'platform': 'youtube', 'id': row['id'], 'revision': row['revision']}
         html = displayed()
         self.assertIn('Studio &lt;one&gt;', html)
-        self.assertIn('Dedicated browser</strong> · YouTube 1', html)
+        self.assertIn('YouTube 1', html)
         self.assertIn(url + current_epoch + '/', html)
         self.assertIn('Verify and use dedicated browser', html)
         self.assertNotIn('name="slot"', html)
@@ -240,7 +240,8 @@ class WebServiceTests(unittest.TestCase):
             route = 'maintenance/use-profile'
             self.assertEqual(self.request(route, cookie=owner, form=dict(fields, slot='youtube-2'))[0], 400)
             self.assertEqual(self.request(route, cookie=owner, form=dict(fields, revision=0))[0], 409)
-            self.assertEqual(self.request(route, cookie=owner, form=fields)[0], 303)
+            status, _, headers = self.request(route, cookie=owner, form=fields)
+            self.assertEqual((status, headers['Location']), (303, '/bot/accounts?platform=youtube#account-' + row['id']))
             check.assert_called_once_with('youtube', row['id'], 'youtube', row['revision'])
         bind = dict(fields, action='bind-profile', browser_profile='youtube', browser_subject='d' * 64, profile_generation=current_epoch)
         self.assertEqual(self.request('account', cookie=owner, form=bind)[0], 400)
@@ -252,7 +253,7 @@ class WebServiceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.c.rpc(self.c.SECRET_SOCKET, '/select', {'platform': 'youtube'})
         html = displayed()
-        self.assertIn('Download sign-in method</strong> · Dedicated browser', html)
+        self.assertIn('<dt>Download sign-in method</dt><dd>Dedicated browser</dd>', html)
         self.assertIn('Use imported cookies', html)
         self.assertNotIn('d' * 64, html)
         self.assertNotIn('Delete account permanently', html)
@@ -263,7 +264,7 @@ class WebServiceTests(unittest.TestCase):
         import_form = dict(fields, label=row['label'], cookie=cookie_line, action='import-cookies')
         self.assertEqual(self.request('account', cookie=owner, form=import_form)[0], 303)
         html = displayed()
-        self.assertIn('Download sign-in method</strong> · Imported cookies', html)
+        self.assertIn('<dt>Download sign-in method</dt><dd>Imported cookies</dd>', html)
         self.assertIn(url + current_epoch + '/', html)
         self.assertNotIn('fixture-only', html)
         fields['revision'] = pool()['items'][0]['revision']
@@ -273,7 +274,8 @@ class WebServiceTests(unittest.TestCase):
         self.assertIn('Reassignment is possible only after cleanup succeeds', displayed())
         for confirmation in ({}, {'confirm_label': 'wrong'}, {'confirm_label': row['label'], 'revision': 0}):
             self.assertEqual(self.request('account', cookie=owner, form={**fields, 'action': 'delete', **confirmation})[0], 400)
-        self.assertEqual(self.request('account', cookie=owner, form=dict(fields, action='delete', confirm_label=row['label']))[0], 303)
+        status, _, headers = self.request('account', cookie=owner, form=dict(fields, action='delete', confirm_label=row['label']))
+        self.assertEqual((status, headers['Location']), (303, '/bot/accounts?platform=youtube#youtube'))
         self.assertEqual(access_status(owner, seed), 403)
         with patch.dict(os.environ, {'MEDIA_BOT_MAINTENANCE_PROFILES': str(self.root / 'missing-registry')}):
             self.assertEqual(access_status(owner, ''), 403)
@@ -312,12 +314,15 @@ class WebServiceTests(unittest.TestCase):
         self.assertEqual(self.c.platform_cooldown('instagram')[0], 0)
         longer = time.time() + 3600
         limits.extend_cooldown(longer, 'http_429')
-        self.assertEqual(self.request(route, cookie=owner, form={'csrf': csrf})[2]['Location'], '/bot/accounts?platform=instagram#instagram')
+        general = 'accounts?platform=instagram&scope=general'
+        self.assertEqual(self.request(route, cookie=owner, form={'csrf': csrf})[2]['Location'], '/bot/' + general + '#instagram')
         self.assertEqual(self.c.platform_cooldown('instagram'), (longer, 'http_429'))
         html = self.request('accounts', cookie=owner)[1]
         self.assertIn('Instagram requests are paused until at least', html)
         self.assertIn('HKT', html)
-        self.assertNotIn('Report HTTP 429', self.request('accounts?platform=youtube', cookie=owner)[1])
+        self.assertNotIn('Report HTTP 429', html)
+        self.assertIn('Report HTTP 429', self.request(general, cookie=owner)[1])
+        self.assertNotIn('Report HTTP 429', self.request('accounts?platform=youtube&scope=general', cookie=owner)[1])
 
     def test_maintenance_retry_only_resumes_bound_verified_login_failures(self):
         from media_bot.admin import account_maintenance
@@ -569,6 +574,26 @@ class WebServiceTests(unittest.TestCase):
         self.assertNotIn('class="pool" id="youtube"', body)
         self.assertIn('Max-Age=0', headers['Set-Cookie'])
         self.assertNotIn('sessionid=fixture-only', body)
+
+        general = 'accounts?platform=tiktok&scope=general'
+        self.assertIn('href="/bot/accounts?platform=tiktok&amp;scope=general#tiktok"', body)
+        policy = {'csrf': csrf, 'action': 'policy', 'platform': 'tiktok', 'policy': 'round_robin'}
+        status, _, headers = self.request('account', cookie=cookie, form=policy)
+        self.assertEqual((status, headers['Location']), (303, '/bot/' + general + '#tiktok'))
+        status, body, _ = self.request(general, cookie=cookie)
+        self.assertEqual(status, 200)
+        self.assertIn('aria-current="page">General settings</a>', body)
+        self.assertIn('href="/bot/accounts?platform=youtube&amp;scope=general#youtube"', body)
+        self.assertIn('href="/bot/accounts?platform=tiktok#tiktok"', body)
+        self.assertIn('name="policy"', body)
+        self.assertNotIn('name="cookie"', body)
+        self.assertNotIn('Login incident history', self.request('accounts?platform=tiktok', cookie=cookie)[1])
+        self.assertIn('Login incident history', body)
+        with patch('media_bot.pool_checks.start') as check:
+            url = 'https://www.tiktok.com/@fixture/video/12345'
+            status, _, headers = self.request('pool-check/tiktok', cookie=cookie, form={'csrf': csrf, 'url': url})
+            self.assertEqual((status, headers['Location']), (303, '/bot/' + general + '#tiktok'))
+            check.assert_called_once_with('tiktok', url)
 
     def test_conflicting_youtube_inputs_return_to_editor(self):
         from requests_toolbelt import MultipartEncoder

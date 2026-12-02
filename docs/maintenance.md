@@ -11,6 +11,8 @@
 
 主機啟用公開 HTTPS 網域後，Instagram 的 noVNC 可以跟隨登入頁跳轉到其他網站。若已開啟的桌面仍顯示 **This page is blocked**，可關閉 noVNC 分頁，再從同一張帳戶卡重新開啟，沿用該帳戶已儲存的登入狀態。
 
+切換 Instagram 瀏覽器時，等候中或冷卻中的 **Switch to browser** 按鈕會暫停接受新請求。按同一張卡的 **Refresh switch status** 可查看進度或下次可重試時間。驗證失敗時，畫面會顯示服務記錄的步驟、原因及可用的 HTTP 狀態碼。帳戶卡上的 **Download sign-in method** 會顯示目前實際使用的方式。
+
 ## Instagram 冷卻狀態
 
 在 **General settings → Instagram** 可查看共用冷卻原因、香港時間的截止時間，以及每個帳戶的下載登入方式和最近狀態。**Refresh now** 會從 VM 重新讀取這些紀錄。冷卻期間會顯示 **Cancel cooldown**，可立即取消畫面上那次本機暫停。若 Instagram 在下一次請求再次要求暫停，頁面會顯示新的冷卻。

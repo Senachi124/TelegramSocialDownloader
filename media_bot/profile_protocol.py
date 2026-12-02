@@ -29,7 +29,11 @@ def capture_diagnostic(data):
         return {}
     stage, reason = data.get('stage'), data.get('reason')
     if isinstance(stage, str) and isinstance(reason, str) and stage in STAGES and reason in REASONS:
-        return {'profile_diagnostic': {'stage': stage, 'reason': reason}}
+        diagnostic = {'stage': stage, 'reason': reason}
+        status = data.get('http_status')
+        if type(status) is int and 100 <= status <= 599:
+            diagnostic['http_status'] = status
+        return {'profile_diagnostic': diagnostic}
     return {}
 
 

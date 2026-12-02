@@ -58,6 +58,21 @@ class ProfileBindingTests(unittest.TestCase):
     def later(self):
         self.clock.return_value += login_health.REQUEST_COOLDOWN + 1
 
+    def test_failed_switch_diagnostic_is_bound_to_its_request(self):
+        key = self.edit('save', label='Test', cookie='sessionid=example; csrftoken=sample')['id']
+        self.update(key, 'instagram', 1)
+        info = dict(stage='account_verification', reason='provider_client_error', http_status=400)
+        self.adapter.return_value = dict(state='unknown', profile_diagnostic=dict(info, body='unsafe-fixture'))
+        self.assertEqual(self.run_check(key), 'unverified')
+        self.assertEqual(profile_jobs.latest('instagram', key)['profile_diagnostic'], info)
+        with core.db() as db:
+            saved = db.execute("SELECT profile_diagnostic FROM account_check_requests WHERE account_id=?", (key,)).fetchone()[0]
+        self.assertNotIn('unsafe-fixture', saved)
+        self.assertTrue(self.account(key)['cookie_set'])
+        self.later()
+        self.update(key, 'instagram', 1)
+        self.assertNotIn('profile_diagnostic', profile_jobs.latest('instagram', key))
+
     def test_failed_candidate_preserves_cookie_account_and_new_slot_never_supplies_public_fallback(self):
         key = self.edit('save', label='Current', cookie='sessionid=example; csrftoken=sample')['id']
         self.update(key, 'instagram', 1)

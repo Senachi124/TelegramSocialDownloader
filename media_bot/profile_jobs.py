@@ -1,7 +1,7 @@
 """Owner-requested verification and conditional binding of a service browser profile."""
 import time
 
-from . import browser_profiles, core, login_health
+from . import browser_profiles, core, login_health, profile_protocol
 
 
 def request_update(platform, account_id, slot, expected_revision):
@@ -16,7 +16,7 @@ def latest(platform, account_id):
     return login_health.check_requests().get((platform, account_id), {})
 
 
-def probe(row, account):
+def probe(row, account, diagnostic):
     from . import profile_client
     platform, candidate = row['platform'], row['candidate_profile']
     slot = candidate or account.get('browser_profile')
@@ -31,6 +31,8 @@ def probe(row, account):
     observed = time.time()
     generation = account.get('profile_generation', '')
     outcome = profile_client.check(platform, slot, generation)
+    safe = profile_protocol.capture_diagnostic(outcome.get('profile_diagnostic'))
+    diagnostic.update(safe.get('profile_diagnostic', {}))
     state = outcome['state']
     if state == 'busy':
         # A viewer and the verifier need exclusive use of the same profile.

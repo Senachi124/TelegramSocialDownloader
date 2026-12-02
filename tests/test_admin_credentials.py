@@ -129,13 +129,16 @@ class CredentialViewTests(unittest.TestCase):
         self.assertIn('Close noVNC', queued)
         self.assertIn('Refresh switch status', queued)
         self.assertIn('<dd>Imported cookies</dd>', queued)
-        self.assertNotIn(switch, queued)
+        disabled = r'<button[^>]*disabled[^>]*aria-describedby="([^"]+)"[^>]*>' + re.escape(switch)
+        feedback = re.search(disabled, queued)[1]
+        self.assertIn(f'id="{feedback}"', queued)
+        self.assertNotIn('action="' + views.c.BASE + 'maintenance/use-profile"', queued)
         failed = dict(check, state='login_required', retry_at=180)
         with patch.object(views.time, 'time', return_value=120):
             waiting = display({key: failed})
             self.assertIn('Sign in to the provider', waiting)
             self.assertIn('Try again after <time', waiting)
-            self.assertNotIn(switch, waiting)
+            self.assertRegex(waiting, disabled)
         with patch.object(views.time, 'time', return_value=200):
             self.assertIn(switch, display({key: failed}))
             deferred = {key: dict(check, state='deferred')}
@@ -143,9 +146,38 @@ class CredentialViewTests(unittest.TestCase):
             self.assertIn('Browser verification is paused. Instagram returned HTTP 429', paused)
             self.assertIn('Try again after <time', paused)
             self.assertNotIn('Close any open noVNC', paused)
-            self.assertNotIn(switch, paused)
+            self.assertRegex(paused, disabled)
             self.assertIn(switch, display(deferred, (180, 'http_429')))
             self.assertNotIn('HTTP 429', display(deferred))
+
+    def test_failed_browser_check_exposes_only_finite_current_diagnostics(self):
+        from media_bot.admin.maintenance_console import account_checks
+
+        item = dict(id='fixture', label='Private', enabled=True, revision=4, last_result='unknown', cookie_set=True,
+                    owned_profile='instagram-5', profile_generation='a' * 32, browser_state='ready')
+        row = dict(platform='instagram', id='fixture', enabled=True, status='unverified', revision=4)
+        key = ('instagram', 'fixture')
+        diagnostic = dict(stage='account_verification', reason='upstream_forbidden', http_status=403,
+                          url='sensitive-raw-value')
+        check = dict(state='forbidden', revision=4, candidate_profile='instagram-5',
+                     requested_at=1, finished_at=2, retry_at=0, profile_diagnostic=diagnostic)
+
+        def card(candidate):
+            return views._account_record('instagram', '', item, False, checks={key: candidate}, gateway=True)
+
+        pages = [card(check), account_checks(row, '', {key: check}, True),
+                 account_checks(row, '', {key: check}, False)]
+        for html in pages:
+            self.assertIn('Account verification · access refused · HTTP 403', html)
+            self.assertNotIn('sensitive-raw-value', html)
+        self.assertIn('<dd>Imported cookies</dd>', pages[0])
+        self.assertIn('action="' + views.c.BASE + 'maintenance/use-profile"', pages[0])
+        self.assertNotIn('HTTP 403', card(dict(check, revision=3)))
+        for field in ('stage', 'reason', 'http_status'):
+            invalid = dict(check, profile_diagnostic=dict(diagnostic, **{field: 'sensitive-raw-value'}))
+            html = card(invalid)
+            self.assertNotIn('sensitive-raw-value', html)
+            self.assertNotIn('HTTP 403', html)
 
     def test_key_actions_match_enabled_and_primary_state(self):
         keys = [{'id': 'one', 'label': 'Primary', 'primary': True, 'enabled': True},

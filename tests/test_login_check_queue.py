@@ -118,7 +118,7 @@ class CheckQueueTests(unittest.TestCase):
         checks.run_next()
         self.assertEqual(checks.check_requests()[key]['state'], 'cancelled')
         checks.request_check(*key)
-        def replace(during):
+        def replace(during, diagnostic):
             item['revision'] = 2
             checks.request_check(*key)
             return 'verified', 0
@@ -165,8 +165,8 @@ class CheckQueueTests(unittest.TestCase):
         deadline, _ = limits.extend_cooldown(self.clock.return_value + 900, 'http_429')
         probe = checks._probe
 
-        def clear_before_finish(row):
-            result = probe(row)
+        def clear_before_finish(row, diagnostic):
+            result = probe(row, diagnostic)
             self.assertTrue(limits.clear_cooldown(deadline))
             return result
 

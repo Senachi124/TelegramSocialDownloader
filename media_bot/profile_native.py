@@ -24,7 +24,7 @@ MAX_ITEMS = 100
 MAX_REQUESTS = 350
 CHANNEL = re.compile(r'UC[A-Za-z0-9_-]{22}')
 EXTENSIONS = {'mp4', 'm4v', 'webm', 'mkv', 'jpg', 'jpeg', 'png', 'gif', 'webp'}
-CHECK_STATES = {'verified', 'login_required', 'challenge', 'rate_limited', 'unknown'}
+CHECK_STATES = {'verified', 'login_required', 'challenge', 'rate_limited', 'forbidden', 'identity_unavailable', 'unknown'}
 
 
 class _Stop(BaseException):
@@ -95,6 +95,8 @@ def _endpoint(url, platform):
         raise _Stop('unknown')
     if host in {'accounts.google.com', 'consent.youtube.com', 'consent.google.com'}:
         raise _Stop('challenge' if 'challenge' in parsed.path or host.startswith('consent.') else 'login_required')
+    if host in {'www.google.com', 'google.com'} and parsed.path.startswith('/sorry/'):
+        raise _Stop('challenge')
     first_party = ({'www.youtube.com', 'youtube.com', 'youtubei.googleapis.com'} if platform == 'youtube'
                    else {'www.instagram.com', 'instagram.com', 'i.instagram.com'})
     if host in first_party:
@@ -253,7 +255,7 @@ def _instagram(result, target, preferences, root, mode):
         user = data.get('user') if isinstance(data, dict) and data.get('status') == 'ok' else None
         identifier = str(user.get('pk', '')) if isinstance(user, dict) else ''
         if not re.fullmatch(r'[1-9][0-9]{0,24}', identifier):
-            raise _Stop('unknown')
+            raise _Stop('identity_unavailable' if isinstance(user, dict) and user.get('username') else 'unknown')
         _bind_subject(result, _subject('instagram', identifier), preferences.get('_profile_subject'))
         if root is None:
             return
@@ -370,6 +372,8 @@ def _youtube_subject(page):
     settings.feed(page)
     settings.close()
     data = settings.data or {}
+    if not isinstance(data.get('contents'), dict):
+        raise _Stop('unknown')
     identifiers = set()
 
     def walk(value, depth):
@@ -403,7 +407,7 @@ def _youtube_subject(page):
 
     fields(data.get('contents', {}))
     if len(identifiers) != 1:
-        raise _Stop('unknown')
+        raise _Stop('identity_unavailable')
     return _subject('youtube', identifiers.pop())
 
 

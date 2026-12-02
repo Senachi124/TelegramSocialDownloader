@@ -9,7 +9,7 @@ from unittest.mock import PropertyMock, patch
 import requests
 from gallery_dl import config
 from gallery_dl.extractor import common
-from gallery_dl.extractor.instagram import InstagramPostExtractor
+from gallery_dl.extractor.instagram import InstagramAPI, InstagramPostExtractor, InstagramStoriesExtractor
 from gallery_dl.extractor.message import Message
 from yt_dlp import YoutubeDL
 from yt_dlp.cookies import YoutubeDLCookieJar
@@ -133,14 +133,44 @@ class NativeProfile(unittest.TestCase):
     def test_youtube_settings_requires_unique_explicit_channel_id(self):
         page = settings(CHANNEL_ID)
         self.assertEqual(native._youtube_subject(page), native._subject('youtube', CHANNEL_ID))
-        for invalid in (settings(), settings(CHANNEL_ID, 'UC' + 'b' * 22),
-                        page.replace('Channel ID', 'Featured channel'), page.replace('<body>', '<body><template>')):
+        for invalid in (settings(), settings(CHANNEL_ID, 'UC' + 'b' * 22), page.replace('Channel ID', 'Featured channel')):
             with self.assertRaises(native._Stop) as exc:
                 native._youtube_subject(invalid)
-            self.assertEqual(exc.exception.state, 'unknown')
+            self.assertEqual(exc.exception.state, 'identity_unavailable')
+        with self.assertRaises(native._Stop) as exc:
+            native._youtube_subject(page.replace('<body>', '<body><template>'))
+        self.assertEqual(exc.exception.state, 'unknown')
         with self.assertRaises(native._Stop) as exc:
             native._youtube_subject(settings(CHANNEL_ID, signed_in=False))
         self.assertEqual(exc.exception.state, 'login_required')
+
+    def test_rejected_and_identity_unavailable_are_distinct_from_expiry(self):
+        self.ig_transport(data={'status': 'fail'}, code=403)
+        self.assertEqual(native.check('instagram'), {'state': 'forbidden', 'subject': ''})
+        self.youtube_transport(settings())
+        self.assertEqual(native.check('youtube'), {'state': 'identity_unavailable', 'subject': ''})
+
+    def test_modern_attributed_channel_label_and_copy_button(self):
+        row = {'fieldLabel': {'attributedText': {'content': 'YouTube Channel ID'}},
+               'copyButton': {'copyTextCommand': {'text': CHANNEL_ID}}}
+        page = settings().replace('{"settings": []}', json.dumps({'settings': [row]}))
+        self.assertEqual(native._youtube_subject(page), native._subject('youtube', CHANNEL_ID))
+
+    def test_post_to_author_stories_keeps_verified_session(self):
+        calls, _ = self.ig_transport()
+        sessions = []
+        def media(api, shortcode):
+            self.assertEqual(shortcode, 'abc')
+            sessions.append(api.extractor.session)
+            yield {'code': shortcode, 'user': {'username': 'synthetic_author'}}
+        def stories(source):
+            self.assertIs(source.session, sessions[0])
+            self.assertEqual(source.user, 'synthetic_author')
+            yield Message.Url, MEDIA, {'extension': 'jpg'}
+        with patch.object(InstagramAPI, 'media', media), patch.object(InstagramStoriesExtractor, 'items', stories):
+            result = native.capture('instagram', IG_URL, 'stories', {'_profile_subject': self.subject}, self.root)
+        self.assertEqual(result['state'], 'verified')
+        self.assertEqual(calls.count(MEDIA), 1)
 
     def test_youtube_native_options_and_single_client_capture(self):
         calls = self.youtube_transport(settings(CHANNEL_ID))

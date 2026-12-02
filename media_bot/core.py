@@ -103,7 +103,7 @@ def update_album_index(db, operation, *args):
     return True
 
 def initialize():
-    from . import pool_checks, access
+    from . import pool_checks, access, maintenance_incidents
 
     if not DATA.is_dir():raise ValueError('Configured data directory is unavailable')
     (DATA/'media').mkdir(exist_ok=True)
@@ -111,6 +111,9 @@ def initialize():
         c.executescript('''
         PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT);
+        CREATE TABLE IF NOT EXISTS account_login_checks(
+          platform TEXT NOT NULL, account_id TEXT NOT NULL, revision INTEGER NOT NULL,
+          verified_at REAL NOT NULL, login_failed_at REAL NOT NULL, PRIMARY KEY(platform,account_id));
         CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, update_key TEXT UNIQUE, chat INTEGER,
           url TEXT, platform TEXT, mode TEXT, state TEXT, message TEXT DEFAULT '', status_id INTEGER,
           bridge_id TEXT, retry_at REAL DEFAULT 0, created REAL, delivered REAL, cancel INTEGER DEFAULT 0);
@@ -166,7 +169,10 @@ def initialize():
         c.execute('DROP TABLE IF EXISTS translation_albums')
         c.execute('CREATE TABLE IF NOT EXISTS media_expiry(path TEXT PRIMARY KEY, expires REAL NOT NULL)')
         c.execute("INSERT OR IGNORE INTO settings VALUES ('enabled','true')")
+        from .admin import maintenance_access
+        maintenance_access.initialize(c)
         pool_checks.initialize(c)
+        maintenance_incidents.initialize(c)
     if os.environ.get('MEDIA_BOT_ALLOWED_USERS'):
         with db() as connection:
             connection.executemany("""INSERT OR IGNORE INTO bot_users(id,state,requested,last_seen)

@@ -1,3 +1,5 @@
 include .env.example CHANGELOG.md INSTAGRAM-WEB-NOTICE.txt
 recursive-include docs *.md
 recursive-include deploy *.py *.sh *.service *.service.in *.timer *.json
+graft deploy/maintenance
+global-exclude __pycache__ *.py[cod]

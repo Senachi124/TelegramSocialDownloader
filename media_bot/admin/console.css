@@ -73,6 +73,7 @@ details.pool[open] { padding-bottom: 1.35rem }
 ul { padding-left: 1.4rem }
 li { margin: .55rem 0 }
 .error-log { list-style: none }
+#recent-errors > :is(.error-log, section) { border: 0; padding: 0; margin: .5rem 0 0 }
 .error-log li { margin: 0; padding: .8rem 0 }
 .error-log li + li { border-top: 1px solid var(--line) }
 .error-meta { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .15rem 1rem; margin-bottom: .25rem }

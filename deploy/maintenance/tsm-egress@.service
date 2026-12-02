@@ -1,0 +1,20 @@
+[Unit]
+Description=First-party HTTPS proxy for the %i maintenance browser
+
+[Service]
+User=tsm-egress
+Group=tsm-egress-%i
+RuntimeDirectory=tsm-egress-%i
+RuntimeDirectoryMode=0750
+ExecStart=/usr/bin/python3 -B /opt/telegram-maintenance/egress.py %i /run/tsm-egress-%i/connect.sock
+UMask=0077
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+LimitCORE=0
+Restart=on-failure
+RestartSec=5

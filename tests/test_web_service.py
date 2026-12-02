@@ -76,6 +76,74 @@ class WebServiceTests(unittest.TestCase):
         self.assertEqual(status,200)
         return cookie,re.search('name="csrf" value="([^"]+)"',body)[1]
 
+    def test_device_pairing_is_scoped_expires_and_rechecks_desktop_access(self):
+        from media_bot.admin import maintenance_access as access
+        def enter(cookie=''):
+            status, body, headers = self.request('maintenance/', cookie=cookie)
+            self.assertEqual(status, 200)
+            csrf = re.search('name="csrf" value="([^"]+)"', body)[1]
+            return csrf, headers.get('Set-Cookie').split(';', 1)[0], body
+
+        csrf, form_cookie, _ = enter()
+        route = 'maintenance/desktop-auth/instagram'
+        self.assertEqual(self.request(route)[0], 403)
+        self.assertEqual(self.request('maintenance/pair', cookie=form_cookie, form={'csrf': csrf},
+                                      origin='https://other.example')[0], 403)
+        status, _, headers = self.request('maintenance/pair', cookie=form_cookie, form={'csrf': csrf})
+        self.assertEqual(status, 303)
+        issued = headers.get_all('Set-Cookie')[0]
+        for attr in ('Path=/bot/maintenance/', 'Secure', 'HttpOnly', 'SameSite=Strict'):
+            self.assertIn(attr, issued)
+        device = issued.split(';', 1)[0]
+        csrf, preauth, page = enter(device)
+        code = re.search(r'[0-9A-F]{6}-[0-9A-F]{6}', page)[0]
+        user_cookies = device + '; ' + preauth
+        self.assertEqual(self.request('maintenance/sign-in', cookie=user_cookies, form={'csrf': csrf})[0], 403)
+        self.assertEqual(self.request('maintenance/approve', cookie=user_cookies, form={'csrf': csrf, 'code': code})[0], 401)
+        owner, owner_csrf = self.login()
+        self.assertEqual(self.request('maintenance/approve', cookie=owner, form={'csrf': owner_csrf, 'code': code})[0], 303)
+        self.assertFalse(access.approve(code))
+        status, _, headers = self.request('maintenance/sign-in', cookie=user_cookies, form={'csrf': csrf})
+        self.assertEqual(status, 303)
+        session_cookie = headers.get_all('Set-Cookie')[0].split(';', 1)[0]
+        operator = device + '; ' + session_cookie
+        self.assertEqual(self.request(route, cookie=operator)[0], 204)
+        self.assertEqual(self.request(route, cookie=session_cookie)[0], 403)
+        self.assertEqual(self.request('maintenance/desktop-auth/twitter', cookie=operator)[0], 404)
+        status, page, _ = self.request('maintenance/', cookie=operator)
+        self.assertEqual(status, 200)
+        self.assertIn('Login incident history', page)
+        self.assertNotIn('Approve device', page)
+        op_csrf = re.search('name="csrf" value="([^"]+)"', page)[1]
+        self.assertEqual(self.request('accounts', cookie=operator)[0], 303)
+        self.assertEqual(self.request('account', cookie=operator, form={'csrf': op_csrf})[0], 401)
+        self.assertEqual(self.request('maintenance/revoke', cookie=operator, form={'csrf': op_csrf})[0], 403)
+        device_id = access.authorized_devices()[0]['id']
+        with patch('media_bot.admin.maintenance_access.time.time', return_value=time.time() + 3 * 86400 + 5):
+            self.assertEqual(self.request(route, cookie=operator)[0], 403)
+        self.assertEqual(self.request('maintenance/revoke', cookie=owner, form={'csrf': owner_csrf, 'device': device_id})[0], 303)
+        self.assertEqual(self.request(route, cookie=operator)[0], 403)
+        self.assertIsNone(access.sign_in(device.split('=', 1)[1]))
+
+    def test_maintenance_retry_only_resumes_bound_verified_login_failures(self):
+        from media_bot.admin import account_maintenance
+        owner, csrf = self.login()
+        now = time.time()
+        auth_error = 'Instagram 此工作帳號的 Cookie 需在帳號池更新'
+        with self.c.db() as db:
+            for key, account, message in [('eligible','abc',auth_error), ('other','def',auth_error),
+                                          ('unbound','',auth_error), ('disk','abc','Storage full')]:
+                db.execute("""INSERT INTO jobs(id,chat,platform,mode,state,message,account_id,created)
+                           VALUES (?,1,'instagram','post','paused',?,?,?)""", (key, message, account, now))
+        form = {'csrf': csrf, 'platform': 'instagram', 'id': 'abc'}
+        row = {'platform': 'instagram', 'id': 'abc', 'enabled': True, 'status': 'login_required'}
+        with patch.object(account_maintenance, 'list_accounts', return_value=[row]):
+            self.assertEqual(self.request('maintenance/retry', cookie=owner, form=form)[0], 409)
+            row['status'] = 'verified'
+            self.assertEqual(self.request('maintenance/retry', cookie=owner, form=form)[0], 303)
+        with self.c.db() as db:
+            self.assertEqual([r[0] for r in db.execute("SELECT id FROM jobs WHERE state='queued'")], ['eligible'])
+
     def test_provider_refresh_token_save_requires_admin_and_csrf(self):
         from media_bot import push
         entry = {'control': '/run/test-provider.sock', 'uid': 2000}
@@ -219,12 +287,14 @@ class WebServiceTests(unittest.TestCase):
         recent.assert_not_called()
 
         cookie, csrf = self.login()
+        recent.assert_called_once_with(5)
+        recent.reset_mock()
         status, page, headers = self.request('errors', cookie=cookie)
         self.assertEqual(status, 200)
         self.assertEqual(headers['Cache-Control'], 'no-store')
         self.assertIn('aria-current="page">Error log</a>', page)
         self.assertIn('<h1>Error log</h1>', page)
-        self.assertIn('2024-01-01 00:00:00 UTC</time>', page)
+        self.assertIn('2024-01-01 08:00:00 HKT</time>', page)
         self.assertIn('Time unavailable', page)
         self.assertIn('Download &lt;fixture&gt;', page)
         self.assertIn('Request &amp; processing failed.', page)
@@ -240,6 +310,24 @@ class WebServiceTests(unittest.TestCase):
         status, page, _ = self.request('errors', cookie=cookie)
         self.assertEqual(status, 200)
         self.assertIn('No recent errors.', page)
+
+    def test_home_shows_only_latest_five_sanitized_errors_when_broker_is_down(self):
+        with self.c.db() as db:
+            for reason in ('format','account','rate_limit','access','network','unavailable'):
+                db.execute("INSERT INTO admin_errors(observed,source,reason) VALUES (1704067200,'youtube',?)", (reason,))
+        status, body, headers = self.request('')
+        self.assertEqual((status, headers['Location']), (303, '/bot/login'))
+        self.assertNotIn('Recent errors', body)
+        cookie, _ = self.login()
+        with patch.object(self.c, 'rpc', side_effect=OSError('private broker path')):
+            status, page, _ = self.request('', cookie=cookie)
+        self.assertEqual(status, 200)
+        self.assertIn('credential broker is unavailable', page)
+        self.assertIn('href="/bot/errors">View error history', page)
+        self.assertEqual(page.count('2024-01-01 08:00:00 HKT'), 5)
+        self.assertLess(page.index('The source content is unavailable'), page.index('The platform connection failed'))
+        self.assertNotIn('The downloader could not process this format', page)
+        self.assertNotIn('private broker path', page)
 
     def test_independent_connection_forms_and_validation_return(self):
         from media_bot import accounts

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add owner-approved NotSena maintenance devices for Instagram and YouTube. The console shows account verification and review dates, preserves HTTPS cookie import for the owner, and limits retries to eligible sign-in failures.
+- Show recent error history on the service homepage and support a private Grok routine for login incidents. Ship the optional noVNC desktop as a separately installed host component.
+- Keep production activation independent of publishing a release. Hosts can opt in to tagged-release deployments with `AUTO_DEPLOY_RELEASE_TAGS`.
+
 - Instagram completion messages explain when Instagram muted the music and the downloaded video has no audio track. A licensing notice is shown when Instagram gives that specific reason.
 - Threads WebP originals are uploaded as individual documents. Each successful upload has its own receipt. An unconfirmed send stops further delivery for the job. The downloader error log distinguishes transport failures, ambiguous album replies, missing message IDs and failures to save a receipt.
 

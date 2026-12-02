@@ -79,6 +79,7 @@ def output(root, result, capture):
     if failure not in wire.FAILURES or result.get('code', 1) and not failure:
         failure = 'unknown'
     header.update(failure=failure, files=[], retry_at=0)
+    header.update(wire.capture_diagnostic(result.get('profile_diagnostic')))
     until = result.get('retry_at', 0)
     if type(until) in (int, float) and 0 < until <= time.time() + 86400:
         header['retry_at'] = until
@@ -151,10 +152,16 @@ async def execute(peer, platform, op, proxy):
                     raise ConnectionError('Profile operation stopped')
                 await asyncio.sleep(.2)
             if proc.returncode:
-                raise ValueError('Profile operation incomplete')
-            with (root.parent / 'outcome.json').open('rb') as stream:
-                result = wire.read(stream)
-            header, opened = output(root, result, op['op'] == 'capture')
+                header, opened = {'state': 'unknown', 'failure': 'unknown', 'files': [],
+                                  'profile_diagnostic': {'stage': 'service', 'reason': 'child_exit'}}, []
+            else:
+                try:
+                    with (root.parent / 'outcome.json').open('rb') as stream:
+                        result = wire.read(stream)
+                    header, opened = output(root, result, op['op'] == 'capture')
+                except (OSError, ValueError, KeyError, TypeError):
+                    header, opened = {'state': 'unknown', 'failure': 'unknown', 'files': [],
+                                      'profile_diagnostic': {'stage': 'service', 'reason': 'invalid_outcome'}}, []
             try:
                 peer.setblocking(False)
                 await loop.sock_sendall(peer, wire.packet(header))

@@ -50,6 +50,17 @@ class ProfileTransportTests(unittest.TestCase):
         with self.assertRaises(OSError):
             service.output(self.root, result, True)
 
+    def test_capture_diagnostics_only_forward_finite_metadata(self):
+        expected = {'stage': 'provider_extraction', 'reason': 'human_verification'}
+        result = {'code': 1, 'failure': 'challenge', 'profile_diagnostic': dict(expected, url='private-marker')}
+        header, streams = service.output(self.root, result, True)
+        self.assertEqual(header['profile_diagnostic'], expected)
+        self.assertFalse(streams)
+        self.assertNotIn('private-marker', str(header))
+        for invalid in ({'stage': [], 'reason': 'complete'}, {'stage':'private-marker', 'reason':'complete'},
+                        {'stage':'complete', 'reason':'private-marker'}):
+            self.assertEqual(wire.capture_diagnostic(invalid), {})
+
     def test_truncated_or_conflicting_transfer_does_not_replace_job_media(self):
         files = [dict(name='a.jpg',size=2),dict(name='b.jpg',size=2)]
         with self.assertRaises(ValueError):

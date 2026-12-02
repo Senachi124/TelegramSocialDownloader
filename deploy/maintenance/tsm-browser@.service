@@ -1,12 +1,12 @@
 [Unit]
 Description=On-demand isolated Chromium maintenance browser for %i
-Requires=tsm-egress@@PLATFORM@.service
-After=tsm-egress@@PLATFORM@.service
+Requires=tsm-egress@@VIEWER_EGRESS@.service
+After=tsm-egress@@VIEWER_EGRESS@.service
 
 [Service]
 User=tsm-%i
 Group=tsm-%i
-SupplementaryGroups=tsm-browser-slot tsm-egress-@PLATFORM@
+SupplementaryGroups=tsm-browser-slot tsm-egress-@VIEWER_EGRESS@
 Slice=tsm-browsers.slice
 @APPARMOR@
 RootDirectory=@ROOTFS@
@@ -15,7 +15,7 @@ RuntimeDirectory=tsm-%i
 RuntimeDirectoryMode=0750
 BindReadOnlyPaths=/opt/telegram-maintenance:/opt/desktop
 BindReadOnlyPaths=/etc/telegram-maintenance/@PLATFORM@.json:/etc/chromium/policies/managed/maintenance.json
-BindReadOnlyPaths=/run/tsm-egress-@PLATFORM@:/egress
+BindReadOnlyPaths=/run/tsm-egress-@VIEWER_EGRESS@:/egress
 BindReadOnlyPaths=/var/lib/telegram-maintenance/control:/control
 @LIFECYCLE_BIND@
 BindPaths=/run/tsm-%i:/bridge /var/lib/telegram-maintenance/%i:/profile

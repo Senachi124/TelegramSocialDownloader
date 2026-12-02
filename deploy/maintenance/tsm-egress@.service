@@ -1,12 +1,12 @@
 [Unit]
-Description=First-party HTTPS proxy for the %i maintenance browser
+Description=@EGRESS_SCOPE@ HTTPS proxy for the %i maintenance browser
 
 [Service]
 User=tsm-egress
 Group=tsm-egress-%i
 RuntimeDirectory=tsm-egress-%i
 RuntimeDirectoryMode=0750
-ExecStart=/usr/bin/python3 -B /opt/telegram-maintenance/egress.py %i /run/tsm-egress-%i/connect.sock
+ExecStart=/usr/bin/python3 -B /opt/telegram-maintenance/egress.py @EGRESS_PLATFORM@ /run/tsm-egress-%i/connect.sock@EGRESS_ARGS@
 UMask=0077
 PrivateTmp=yes
 PrivateDevices=yes

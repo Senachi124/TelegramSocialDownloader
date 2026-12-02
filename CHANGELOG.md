@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fetch the latest account verification or download-check status on every refresh and show the recorded Instagram cooldown reason when browser switching is paused.
+
 - Switch an account's download sign-in method from its card and see its browser verification result there. A switch requested while the dedicated browser is busy stays queued for up to ten minutes.
 - Allow the Instagram maintenance browser and its HTTPS proxy to reach first-party Facebook Login and Meta account services.
 - Give every account its own settings card. Keep platform-wide download controls and service-wide maintenance in General settings, and return to the same account after edits.

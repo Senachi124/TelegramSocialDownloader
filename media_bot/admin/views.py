@@ -251,7 +251,7 @@ _ACCOUNT_RESULTS = {
 _SWITCH_RESULT = {
     'queued': 'Browser verification is queued. Close noVNC when you finish signing in. The request waits up to 10 minutes for this browser.',
     'running': 'Checking the browser sign-in.',
-    'deferred': 'Verification was deferred. Close any open noVNC viewer for this account and retry when checks are available.',
+    'deferred': 'Verification was deferred. Retry when the downloader can check this account.',
     'login_required': 'Sign in to the provider in this account’s browser, then close noVNC and try again.',
     'challenge': 'Complete the provider’s verification in this account’s browser, then close noVNC and try again.',
     'identity_unavailable': 'The provider did not identify the signed-in account. Check the active account in noVNC.',
@@ -262,12 +262,12 @@ _SWITCH_RESULT = {
 }
 
 
-def _browser_controls(platform, item, entry, gateway, check):
+def _browser_controls(platform, item, entry, gateway, check, platform_cooldown):
     slot = item.get('owned_profile', '')
     generation = item.get('profile_generation', '')
     if not browser_profiles.valid_slot(platform, slot):
         return '<p class="muted">A dedicated browser is currently unavailable for this account.</p>'
-    refresh = escape(c.BASE + accounts_path(platform, account_id=item['id']), quote=True)
+    refresh = escape(c.BASE + accounts_path(platform, account_id=item['id'], refresh=True), quote=True)
     if item.get('browser_state') == 'waiting':
         return f'<p class="muted">Preparing this account’s browser. <a href="{refresh}">Refresh status</a></p>'
     if (item.get('browser_state') != 'ready' or not isinstance(generation, str)
@@ -278,7 +278,11 @@ def _browser_controls(platform, item, entry, gateway, check):
     state = check.get('state') if candidate else ''
     pending = state in ('queued', 'running')
     retry_at = (check.get('retry_at') or 0) if candidate else 0
-    cooling = retry_at > time.time()
+    until, reason = platform_cooldown
+    now = time.time()
+    platform_paused = until > now
+    retry_at = max(retry_at, until)
+    cooling = retry_at > now
     can_switch = not item.get('browser_profile') and (item['enabled'] or item.get('pending_profile'))
     controls = ''
     if can_switch and not (pending or cooling):
@@ -289,8 +293,11 @@ def _browser_controls(platform, item, entry, gateway, check):
     else:
         controls += '<p class="muted">The browser gateway is offline.</p>'
     if can_switch:
-        message = _SWITCH_RESULT.get(state, 'Finish signing in to this account in noVNC, then close the viewer.')
-        if cooling and not pending:
+        if platform_paused:
+            message = 'Browser verification is paused. ' + escape(instagram_limit_message(reason, 'en')) + '.'
+        else:
+            message = _SWITCH_RESULT.get(state, 'Finish signing in to this account in noVNC, then close the viewer.')
+        if cooling and (platform_paused or not pending):
             message += ' Try again after ' + account_maintenance.date(retry_at) + '.'
         if pending or cooling:
             message += f' <a href="{refresh}">Refresh switch status</a>'
@@ -300,7 +307,8 @@ def _browser_controls(platform, item, entry, gateway, check):
     return controls
 
 
-def _account_record(platform, prefix, item, primary, maintenance=None, *, checks=None, gateway=False, session_fields=''):
+def _account_record(platform, prefix, item, primary, maintenance=None, *, checks=None, gateway=False, session_fields='',
+                    platform_cooldown=(0, '')):
     from . import maintenance_console
 
     entry = prefix + hidden_field('id', item['id']) + hidden_field('revision', item['revision'])
@@ -334,7 +342,8 @@ def _account_record(platform, prefix, item, primary, maintenance=None, *, checks
     body += '<dl class="account-facts">' + ''.join(facts) + '</dl>'
     if has_browser:
         check = (checks or {}).get((platform, item['id']), {})
-        body += '<div class="account-browser-tools">' + _browser_controls(platform, item, entry, gateway, check) + '</div>'
+        body += ('<div class="account-browser-tools">'
+                 + _browser_controls(platform, item, entry, gateway, check, platform_cooldown) + '</div>')
         switching = item.get('browser_profile') or item.get('pending_profile')
         title = 'Switch to imported cookies' if switching else 'Update imported cookies'
         body += (f'<details class="cookie-method"><summary>{title}</summary>'
@@ -376,7 +385,7 @@ def _pool_check(platform, hidden, polling, downloads):
         body += f'<p>Last check: {result}</p>'
         pending = check['state'] == 'queued' and check['requested'] >= time.time() - pool_checks.QUEUE_TTL
         if pending or check['state'] == 'running':
-            url = escape(c.BASE + accounts_path(platform, general=True), quote=True)
+            url = escape(c.BASE + accounts_path(platform, general=True, refresh=True), quote=True)
             return body + f'<a href="{url}">Refresh check status</a>'
     if not polling:
         return body + f'<p><a href="{c.BASE}">Enable Telegram polling</a> to test a download.</p>'
@@ -447,8 +456,10 @@ def pools(hidden, selected_platform=None, scope=''):
                  f'<nav class="account-scope-tabs" aria-label="Settings scope">{scope_tabs}</nav>'
                  f'<nav class="account-tabs" aria-label="Account platforms">{platform_tabs}</nav>')
     pause = ''
+    cooldown = (0, '')
     if platform == 'instagram':
-        until, _ = c.platform_cooldown(platform)
+        cooldown = c.platform_cooldown(platform)
+        until, _ = cooldown
         if until > time.time():
             pause = '<p class="callout">Instagram requests are paused until at least ' + account_maintenance.date(until) + '.'
             if not general:
@@ -467,7 +478,8 @@ def pools(hidden, selected_platform=None, scope=''):
         checks = login_health.check_requests()
         gateway = maintenance_console._can_connect()
         cards = (_account_record(platform, prefix, item, pool['primary'] == item['id'], health.get((platform, item['id'])),
-                                 checks=checks, gateway=gateway, session_fields=hidden) for item in items)
+                                 checks=checks, gateway=gateway, session_fields=hidden, platform_cooldown=cooldown)
+                 for item in items)
         section += '<div class="accounts-list">' + ''.join(cards) + '</div>'
     elif platform in ('threads', 'youtube'):
         section += '<p>Downloads can use public access while this pool is empty.</p>'

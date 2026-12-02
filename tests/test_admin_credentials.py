@@ -1,8 +1,10 @@
 import os
 import re
+from html import unescape
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from urllib.parse import urldefrag
 
 with TemporaryDirectory() as bootstrap, patch.dict(os.environ, {'MEDIA_BOT_DATA': bootstrap}):
     from media_bot import accounts, features
@@ -87,8 +89,9 @@ class CredentialViewTests(unittest.TestCase):
         key = ('instagram', item['id'])
         check = dict(state='queued', revision=4, candidate_profile='instagram-5', retry_at=0)
 
-        def display(checks):
-            return views._account_record('instagram', '', item, False, checks=checks, gateway=True)
+        def display(checks, cooldown=(0, '')):
+            return views._account_record('instagram', '', item, False, checks=checks, gateway=True,
+                                         platform_cooldown=cooldown)
 
         switch = 'Switch to browser · Instagram 5'
         for other in ({('instagram', 'other'): check}, {key: dict(check, revision=3)},
@@ -96,7 +99,15 @@ class CredentialViewTests(unittest.TestCase):
             html = display(other)
             self.assertIn(switch, html)
             self.assertNotIn('Refresh switch status', html)
-        queued = display({key: check})
+        with patch.object(views.time, 'time_ns', side_effect=[101, 102]):
+            queued = display({key: check})
+            running = display({key: dict(check, state='running')})
+        def refresh_target(html):
+            return urldefrag(unescape(re.search(r'<a href="([^"]+)">Refresh switch status</a>', html)[1]))
+        first, second = refresh_target(queued), refresh_target(running)
+        self.assertEqual((first.fragment, second.fragment), ('account-first', 'account-first'))
+        self.assertNotEqual(first.url, views.c.BASE + 'accounts?platform=instagram')
+        self.assertNotEqual(first.url, second.url)
         self.assertIn('Browser verification is queued', queued)
         self.assertIn('Close noVNC', queued)
         self.assertIn('Refresh switch status', queued)
@@ -110,6 +121,14 @@ class CredentialViewTests(unittest.TestCase):
             self.assertNotIn(switch, waiting)
         with patch.object(views.time, 'time', return_value=200):
             self.assertIn(switch, display({key: failed}))
+            deferred = {key: dict(check, state='deferred')}
+            paused = display(deferred, (480, 'http_429'))
+            self.assertIn('Browser verification is paused. Instagram returned HTTP 429', paused)
+            self.assertIn('Try again after <time', paused)
+            self.assertNotIn('Close any open noVNC', paused)
+            self.assertNotIn(switch, paused)
+            self.assertIn(switch, display(deferred, (180, 'http_429')))
+            self.assertNotIn('HTTP 429', display(deferred))
 
     def test_key_actions_match_enabled_and_primary_state(self):
         keys = [{'id': 'one', 'label': 'Primary', 'primary': True, 'enabled': True},

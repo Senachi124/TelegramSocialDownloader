@@ -35,6 +35,15 @@ Install the [separate desktop package](maintenance-desktop.md), sign in to **Acc
 
 The browser profile keeps its own sign-in. An owner can bind an installed profile to a downloader account after verification. The broker records the slot, revision and a private digest used to check the provider account identity. Owner-registered profiles are accessible only through owner sign-in. Installations with the original two unregistered desktops can still use paired access. For a full download check, use an authorized item that requires the intended account.
 
+### Assign the browser to a downloader account
+
+1. In **Account maintenance**, open a numbered noVNC browser for the platform. Sign in to the intended provider account, then close the remote tab so Chromium finishes saving the profile.
+2. Under **Downloader accounts**, find the account by name. To add another one, choose the platform, enter a name and click **Add browser account**. The new account waits for verification before accepting jobs.
+3. In that account's **Downloader browser profile** menu, choose the browser you just used and click **Use and verify this profile**. Refresh the maintenance page to see the result. A successful check displays the assigned profile and the last verified time. A failed first-time check leaves the existing download credential active.
+4. For an additional account, repeat with a separate browser on the same platform. To renew a login, reopen the assigned profile, sign in as the same provider account, and verify it again. **Check downloader sign-in** also checks the current binding.
+
+The installed downloader uses its built-in Chromium profile authentication inside the service account that owns that profile. The broker stores the binding and an identity fingerprint. On a successful switch from imported cookies, it clears the previous imported credentials. The HTTPS cookie editor remains available to the owner. A **Test download** checks a specific authorized link separately from the sign-in check.
+
 ## Review dates and job recovery
 
 The console displays the last credential update and the last successful sign-in check for that credential revision in Hong Kong time. An unknown historical date stays unknown. The seven-day review reminder is calculated from the applicable check or update; a platform can end access earlier. Review the platform's reported result before replacing credentials. Limits, transient network errors and login failures have different recovery paths.

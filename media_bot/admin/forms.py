@@ -14,6 +14,10 @@ class ServiceUnavailable(FormError):
     status = 503
 
 
+class FormConflict(FormError):
+    status = 409
+
+
 def parse_form(content_type, raw, *, allow_upload=False, unique_fields=False):
     if not content_type.lower().startswith('multipart/form-data'):
         try:

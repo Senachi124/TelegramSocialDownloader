@@ -73,6 +73,60 @@ class InstagramCooldownTests(unittest.TestCase):
         self.assertEqual(self.limits.result_reason(result), reason)
         self.assertEqual(self.limits.active_cooldown(), (until, reason))
 
+    def test_clear_removes_only_the_displayed_pause_and_its_deferred_checks(self):
+        self.core.initialize()
+        self.enterContext(patch.object(self.limits.time, 'time', return_value=105))
+        window = RequestWindow(self.root / 'instagram-api-rate.sqlite3', clock=lambda: 100)
+        window.reserve()
+        deadline, reason = window.block(900, 'upstream_restriction')
+        self.limits.extend_cooldown(deadline, reason)
+        self.core.setting('youtube_cooldown', deadline)
+        rows = [('instagram', 'same', 'deferred', deadline), ('instagram', 'busy', 'queued', deadline),
+                ('instagram', 'different', 'deferred', deadline+30), ('youtube', 'same', 'deferred', deadline)]
+        with self.core.db() as db:
+            db.executemany("""INSERT INTO account_check_requests
+                (platform,account_id,state,retry_at,revision,requested_at,started_at,finished_at)
+                VALUES(?,?,?,?,1,101,102,103)""", rows)
+        self.assertFalse(self.limits.clear_cooldown(deadline-1))
+        with self.assertRaises(WindowBlocked):
+            window.reserve()
+        self.assertTrue(self.limits.clear_cooldown(str(deadline)))
+        self.assertFalse(self.limits.clear_cooldown(deadline))
+        self.assertEqual(self.limits.active_cooldown(), (0, 'unknown'))
+        # A worker that had already observed the window pause cannot restore it.
+        self.assertEqual(self.limits.sync_window_cooldown(window), (0, 'unknown'))
+        with window.connect() as rate:
+            self.assertEqual(window.block_state(rate), (0, 'unknown'))
+            self.assertEqual(rate.execute('SELECT sent_at FROM requests').fetchall(), [(100,)])
+            self.assertEqual(rate.execute('SELECT count(*) FROM history_coverage').fetchone()[0], 1)
+        with self.core.db() as db:
+            saved = {(r[0], r[1]): (r[2], r[3]) for r in db.execute(
+                'SELECT platform,account_id,state,retry_at FROM account_check_requests')}
+        self.assertEqual(saved, {(platform, key): (state, 162 if key=='same' and platform=='instagram' else retry)
+                                 for platform,key,state,retry in rows})
+        self.assertEqual(self.core.get_setting('youtube_cooldown'), deadline)
+
+    def test_clear_preserves_new_window_block_and_shorter_subsequent_blocks(self):
+        self.core.initialize()
+        self.enterContext(patch.object(self.limits.time, 'time', return_value=105))
+        window = RequestWindow(self.root / 'instagram-api-rate.sqlite3', clock=lambda: 100)
+        self.limits.extend_cooldown(1000, 'http_429')
+        new, reason = window.block(3600, 'upstream_restriction')
+        self.assertFalse(self.limits.clear_cooldown(1000))
+        self.assertEqual(self.limits.active_cooldown(), (new, reason))
+        self.assertTrue(self.limits.clear_cooldown(new))
+        next_block = window.block(900, 'http_429')
+        self.assertEqual(self.limits.sync_window_cooldown(window), next_block)
+        self.assertEqual(self.limits.active_cooldown(), next_block)
+
+    def test_clear_refuses_invalid_deadlines(self):
+        self.limits.extend_cooldown(1000, 'http_429')
+        self.assertFalse(self.limits.clear_cooldown(1000))
+        self.assertEqual(self.limits.active_cooldown(), (1000, 'http_429'))
+        for value in ('nan', 'inf', '-1', None, 'invalid', '0', True):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.limits.clear_cooldown(value)
+
     def test_owner_report_blocks_workers_and_preserves_a_longer_existing_cooldown(self):
         until, reason = RequestWindow(self.root / 'instagram-api-rate.sqlite3').block(3600, 'http_429')
         self.assertEqual(self.limits.pause_after_browser_limit(), (until, reason))

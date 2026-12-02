@@ -37,7 +37,7 @@ def probe(row, account):
         # Keep the owner's switch request until the viewer closes or the queue TTL expires.
         return ('queued' if candidate else 'deferred'), outcome['retry_at']
     if state == 'rate_limited':
-        return 'deferred', core.platform_cooldown(platform)[0]
+        return 'deferred', None if platform == 'instagram' else core.platform_cooldown(platform)[0]
     if state == 'verified' and not outcome.get('subject'):
         return 'unverified', 0
     if state != 'verified' and not (current and state == 'login_required'):

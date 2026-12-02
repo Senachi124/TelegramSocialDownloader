@@ -155,3 +155,23 @@ class CheckQueueTests(unittest.TestCase):
             self.clock.return_value += checks.PLATFORM_INTERVAL
             checks.run_next()
             self.assertEqual(probe.call_count, 3)
+
+    def test_cancellation_during_a_browser_check_keeps_only_the_account_minimum(self):
+        from media_bot.instagram import limits
+
+        key = ('instagram', 'selected')
+        self.add(*key).update(browser_profile='instagram-5', cookie_set=False)
+        checks.request_check(*key)
+        deadline, _ = limits.extend_cooldown(self.clock.return_value + 900, 'http_429')
+        probe = checks._probe
+
+        def clear_before_finish(row):
+            result = probe(row)
+            self.assertTrue(limits.clear_cooldown(deadline))
+            return result
+
+        with patch.object(checks, '_probe', side_effect=clear_before_finish):
+            checks.run_next()
+        record = checks.check_requests()[key]
+        self.assertEqual(record['state'], 'deferred')
+        self.assertEqual(record['retry_at'], self.clock.return_value + checks.REQUEST_COOLDOWN)

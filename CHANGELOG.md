@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add controls to refresh Instagram status and cancel the current local cooldown from General settings.
+
 - Download media included in the directly quoted post when a Threads post has no media of its own. Report when Threads withholds the quote.
 
 - Remove standalone sign-in checks for imported Instagram cookies. Use cookies for media downloads and keep sign-in verification available for linked browser profiles.

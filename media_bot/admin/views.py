@@ -307,35 +307,39 @@ def _browser_controls(platform, item, entry, gateway, check, platform_cooldown):
     return controls
 
 
-def _account_record(platform, prefix, item, primary, maintenance=None, *, checks=None, gateway=False, session_fields='',
-                    platform_cooldown=(0, '')):
-    from . import maintenance_console
-
-    entry = prefix + hidden_field('id', item['id']) + hidden_field('revision', item['revision'])
-    label = escape(item['label'])
+def _account_summary(platform, item, maintenance):
     result = _ACCOUNT_RESULTS.get(item['last_result'], 'Unknown')
     if platform == 'instagram' and item['last_result'] in ('http_429', 'upstream_restriction'):
         result = instagram_limit_message(item['last_result'], 'en')
     if item.get('browser_profile') and item['last_result'] == 'auth_required':
         result = 'Sign in again in this account’s browser'
-    key = escape(item['id'], quote=True)
-    body = (f'<article class="account-card" id="account-{key}" aria-labelledby="name-{key}">'
-            f'<header class="account-card-head"><h3 class="account-identity" id="name-{key}">{label}</h3>'
-            + _credential_state(item['enabled'], primary) + '</header>')
     if item.get('pending_profile'):
         source = 'Awaiting browser verification'
     elif item.get('browser_profile'):
         source = 'Dedicated browser'
     else:
         source = 'Imported cookies'
+    status = account_maintenance.STATUS_TEXT[maintenance['status']] if maintenance else ''
+    return source, ' · '.join(dict.fromkeys(filter(None, (status, result))))
+
+
+def _account_record(platform, prefix, item, primary, maintenance=None, *, checks=None, gateway=False, session_fields='',
+                    platform_cooldown=(0, '')):
+    from . import maintenance_console
+
+    entry = prefix + hidden_field('id', item['id']) + hidden_field('revision', item['revision'])
+    label = escape(item['label'])
+    key = escape(item['id'], quote=True)
+    body = (f'<article class="account-card" id="account-{key}" aria-labelledby="name-{key}">'
+            f'<header class="account-card-head"><h3 class="account-identity" id="name-{key}">{label}</h3>'
+            + _credential_state(item['enabled'], primary) + '</header>')
+    source, detail = _account_summary(platform, item, maintenance)
     has_browser = platform in ('instagram', 'youtube')
     facts = [f'<div><dt>Download sign-in method</dt><dd>{source}</dd></div>']
     slot = item.get('owned_profile', '')
     if has_browser and browser_profiles.valid_slot(platform, slot):
         ordinal = slot.partition('-')[2] or '1'
         facts.append(f'<div><dt>Dedicated browser</dt><dd>{accounts.LABELS[platform]} {ordinal}</dd></div>')
-    status = account_maintenance.STATUS_TEXT[maintenance['status']] if maintenance else ''
-    detail = ' · '.join(dict.fromkeys(filter(None, (status, result))))
     facts.append(f'<div><dt>Latest status</dt><dd>{escape(detail)}</dd></div>')
     if has_browser:
         body += '<div class="account-signin" role="group" aria-label="Download sign-in method">'
@@ -409,13 +413,45 @@ def _add_accounts(platform, prefix):
     return section + '</section>'
 
 
-def _platform_settings(platform, pool, hidden, prefix, pause):
+def _instagram_status(items, hidden, cooldown, health, checks):
+    until, reason = cooldown
+    refresh = escape(c.BASE + accounts_path('instagram', general=True, refresh=True), quote=True)
+    section = '<h3>Request cooldown</h3>'
+    actions = f'<a class="refresh-link" href="{refresh}">Refresh now</a>'
+    if until > time.time():
+        section += ('<p class="callout">Instagram requests are paused until at least '
+                    + account_maintenance.date(until) + '. ' + escape(instagram_limit_message(reason, 'en')) + '.</p>')
+        actions += form('instagram-cancel-cooldown', hidden + hidden_field('until', until),
+                        button('Cancel cooldown', kind='secondary'))
+    else:
+        section += '<p>No active Instagram cooldown.</p>'
+    section += f'<div class="actions">{actions}</div>'
+    section += '<h3>Account status</h3>'
+    if items:
+        section += '<ul>'
+        for item in items:
+            key = ('instagram', item['id'])
+            source, detail = _account_summary('instagram', item, health.get(key))
+            check = checks.get(key, {})
+            if (check.get('candidate_profile') and check['candidate_profile'] == item.get('owned_profile')
+                    and check.get('revision') == item['revision'] and check.get('state') in ('queued', 'running')):
+                detail += ' · Browser verification ' + check['state']
+            url = escape(c.BASE + accounts_path('instagram', account_id=item['id']), quote=True)
+            section += (f'<li><a href="{url}">{escape(item["label"])}</a> · '
+                        f'{escape(source)} · {escape(detail)}</li>')
+        section += '</ul>'
+    else:
+        section += '<p>No Instagram accounts.</p>'
+    return section
+
+
+def _platform_settings(platform, pool, hidden, prefix, status):
     from .. import features
     from . import maintenance_console
 
     label = accounts.LABELS[platform]
     section = (f'<section class="platform-settings"><h2>{label} settings</h2>'
-               f'<p>Download settings apply to all {label} accounts.</p>' + pause)
+               f'<p>Download settings apply to all {label} accounts.</p>' + status)
     choices = [('primary', 'Use primary account'), ('round_robin', 'Rotate enabled accounts')]
     options = ''.join(f'<option value="{value}"{" selected" if pool["policy"] == value else ""}>{title}</option>'
                       for value, title in choices)
@@ -461,22 +497,23 @@ def pools(hidden, selected_platform=None, scope=''):
     if platform == 'instagram':
         cooldown = c.platform_cooldown(platform)
         until, _ = cooldown
-        if until > time.time():
-            pause = '<p class="callout">Instagram requests are paused until at least ' + account_maintenance.date(until) + '.'
-            if not general:
-                url = escape(c.BASE + accounts_path(platform, general=True), quote=True)
-                pause += f' <a href="{url}">View Instagram settings</a>'
-            pause += '</p>'
-    if general:
-        return workspace + _platform_settings(platform, pool, hidden, prefix, pause) + '</div>'
-
+        if not general and until > time.time():
+            url = escape(c.BASE + accounts_path(platform, general=True), quote=True)
+            pause = ('<p class="callout">Instagram requests are paused until at least ' + account_maintenance.date(until)
+                     + f'. <a href="{url}">View Instagram settings</a></p>')
     items = pool['items']
+    health, checks = {}, {}
+    if items and (not general or platform == 'instagram'):
+        health = {(row['platform'], row['id']): row for row in account_maintenance.list_accounts(data)}
+        checks = login_health.check_requests()
+    if general:
+        status = _instagram_status(items, hidden, cooldown, health, checks) if platform == 'instagram' else ''
+        return workspace + _platform_settings(platform, pool, hidden, prefix, status) + '</div>'
+
     count = f'{sum(item["enabled"] for item in items)} of {len(items)} enabled' if items else 'No accounts'
     section = (f'<div class="account-list-head"><h2>{accounts.LABELS[platform]} accounts</h2>'
                f'<p>{count}</p></div>' + pause)
     if items:
-        health = {(row['platform'], row['id']): row for row in account_maintenance.list_accounts(data)}
-        checks = login_health.check_requests()
         gateway = maintenance_console._can_connect()
         cards = (_account_record(platform, prefix, item, pool['primary'] == item['id'], health.get((platform, item['id'])),
                                  checks=checks, gateway=gateway, session_fields=hidden, platform_cooldown=cooldown)

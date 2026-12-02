@@ -3,7 +3,7 @@ import re
 import time
 
 from .. import access, accounts, core as c, features, pool_checks
-from .forms import FormError
+from .forms import FormConflict, FormError
 
 ACCOUNT_RESUME_MAX_AGE = 30 * 60
 
@@ -51,6 +51,7 @@ ACTIONS = {
     'groups': ('users', 'translation-groups', 'Group settings saved.'),
     'account': ('accounts', '', 'Account pool updated.'),
     'instagram-pause': ('accounts', 'instagram', 'Instagram pause updated.'),
+    'instagram-cancel-cooldown': ('accounts', 'instagram', 'Instagram cooldown cancelled.'),
     'pool-check': ('accounts', '', 'Download check queued.'),
     'api-key': ('keys', 'translation-keys', 'Translation keys updated.'),
     'local-api': ('keys', 'local-api', 'Local API credentials saved.'),
@@ -71,7 +72,7 @@ def accounts_path(platform, *, general=False, account_id='', refresh=False):
 def destination(route, form):
     action = (route or '').split('/', 1)[0]
     page, anchor, _ = ACTIONS.get(action, ('', '', ''))
-    if route == 'instagram-pause':
+    if route in ('instagram-pause', 'instagram-cancel-cooldown'):
         return accounts_path('instagram', general=True)
     if route in ('maintenance/approve', 'maintenance/revoke'):
         platform = form.get('platform')
@@ -145,6 +146,14 @@ def manage(route, form):
     elif route=='instagram-pause':
         from ..instagram.limits import pause_after_browser_limit
         pause_after_browser_limit()
+    elif route=='instagram-cancel-cooldown':
+        from ..instagram.limits import clear_cooldown
+        try:
+            cleared = clear_cooldown(form.get('until', ''))
+        except ValueError:
+            raise FormError('Reload Instagram settings to get the current cooldown.') from None
+        if not cleared:
+            raise FormConflict('The cooldown changed. Return to Instagram settings to see its current status.')
     elif route=='account':
         if form.get('action') not in ('save', 'import-cookies', 'enable', 'disable', 'delete', 'primary', 'policy'):
             raise FormError('Unknown account operation.')

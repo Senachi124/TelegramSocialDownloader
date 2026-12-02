@@ -7,7 +7,7 @@ from .. import core as c
 
 from .web_client import WebClient, WebStop
 from .timeline import pages, TimelineError
-from .limits import active_cooldown, extend_cooldown
+from .limits import active_cooldown, sync_window_cooldown
 from .policy import RequestWindow, WindowBlocked
 
 
@@ -78,18 +78,18 @@ def install_web_graphql(result):
         raise RuntimeError('Review web adapter before changing gallery-dl version')
     limiter = RequestWindow(c.DATA/'instagram-api-rate.sqlite3', policy={'windowMinutes':1,'maxRequests':10,'minIntervalSeconds':6})
     def block(seconds, reason):
-        until, active_reason = limiter.block(seconds, reason)
-        until, _ = extend_cooldown(until, active_reason)
+        limiter.block(seconds, reason)
+        until, _ = sync_window_cooldown(limiter)
         result.update(retry_at=until, wait_reason='platform', instagram_limit_reason=reason)
 
     def reserve():
         until, reason = active_cooldown()
-        if until <= time.time():
+        while until <= time.time():
             try:
                 limiter.reserve()
                 return
-            except WindowBlocked as error:
-                until, reason = extend_cooldown(error.until, error.reason)
+            except WindowBlocked:
+                until, reason = sync_window_cooldown(limiter)
         result.update(retry_at=until, wait_reason='platform', instagram_limit_reason=reason,
                       instagram_cooldown_active=True)
         raise WebStop('platform_cooldown_active')

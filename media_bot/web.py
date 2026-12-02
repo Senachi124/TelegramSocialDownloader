@@ -191,7 +191,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     f'<p>Sign in to continue editing settings.</p><a href="{c.BASE}login">Sign in again</a>'))
             try:
                 form = parse_form(content_type, self.rfile.read(length), allow_upload=route=='account',
-                                  unique_fields=route in ('subscriptions', 'account'))
+                                  unique_fields=route in ('subscriptions', 'account', 'instagram-cancel-cooldown'))
             except FormError as error:
                 if route == 'account' and getattr(error, 'platform', '') in ('instagram', 'youtube'):
                     form = {'platform': error.platform}

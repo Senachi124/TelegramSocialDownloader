@@ -83,8 +83,8 @@ button + button { margin-inline-start: .25rem }
 .account-signin .account-facts { margin: 0 0 .85rem; padding: 0 }
 .account-browser-tools { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem }
 .account-browser-tools p { flex-basis: 100%; color: var(--muted) }
-.account-browser-tools .browser-link, .cookie-method > summary { display: inline-flex; align-items: center; justify-content: center; min-height: 2.75rem; padding: .45rem .9rem; border: 1px solid #879da5; border-radius: .4rem; background: white; color: var(--teal); font-weight: 650; text-decoration: none }
-.account-browser-tools .browser-link:hover, .cookie-method > summary:hover { border-color: var(--teal) }
+.account-browser-tools .browser-link, .cookie-method > summary, .platform-settings .refresh-link { display: inline-flex; align-items: center; justify-content: center; min-height: 2.75rem; padding: .45rem .9rem; border: 1px solid #879da5; border-radius: .4rem; background: white; color: var(--teal); font-weight: 650; text-decoration: none }
+.account-browser-tools .browser-link:hover, .cookie-method > summary:hover, .platform-settings .refresh-link:hover { border-color: var(--teal) }
 .cookie-method { padding: .65rem 0 0 }
 .cookie-method > summary::after { content: '▾'; margin-inline-start: .4rem }
 .cookie-method[open] > summary::after { content: '▴' }

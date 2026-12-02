@@ -93,6 +93,16 @@ def _account_controls(row, csrf, requests, owner):
             body += f'<p>Browser profile verification ({escape(check["candidate_profile"])}): {status} · {_when(check["requested_at"])}'
         else:
             body += f'<p>Downloader sign-in check: {status} · {_when(check["requested_at"])}'
+        if check.get('candidate_profile'):
+            explanation = {
+                'identity_unavailable': 'The browser is signed in, but the provider did not identify its account. Check which account or channel is active in this profile.',
+                'identity_mismatch': 'Another account is signed in. Switch back to the account originally linked to this profile.',
+                'challenge': 'The provider requested additional verification. Open this profile in noVNC to review it.',
+                'forbidden': 'The provider refused the sign-in check from this server.',
+                'unverified': 'The downloader could not confirm the account in this browser profile.',
+            }.get(check['state'])
+            if explanation:
+                body += ' · ' + explanation
         if check.get('finished_at'):
             body += f' · finished {_when(check["finished_at"])}'
         if check.get('retry_at'):

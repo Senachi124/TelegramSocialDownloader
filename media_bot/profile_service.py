@@ -59,7 +59,7 @@ def output(root, result, capture):
     state = result.get('state')
     if capture:
         cause = result.get('failure')
-        if cause in ('challenge', 'rate_limited', 'login_required'):
+        if cause in ('identity_unavailable', 'forbidden', 'challenge', 'rate_limited', 'login_required'):
             state = cause
         elif result.get('subject') and not cause and result.get('code') == 0:
             state = 'verified'

@@ -6,8 +6,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import core, limits
 
-STATES = {'verified', 'login_required', 'challenge', 'rate_limited', 'unknown'}
-FAILURES = {'', 'challenge', 'bot_verification', 'login_required', 'rate_limited', 'region_restricted',
+STATES = {'verified', 'identity_unavailable', 'forbidden', 'login_required', 'challenge', 'rate_limited', 'unknown'}
+FAILURES = {'', 'identity_unavailable', 'challenge', 'bot_verification', 'login_required', 'rate_limited', 'region_restricted',
             'network_error', 'unavailable', 'unknown', 'storage_error', 'extractor_error', 'unsupported_media',
             'too_large', 'account_mismatch', 'forbidden', 'live_unsupported', 'story_unavailable', 'quota', 'busy'}
 EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.gif', '.mp4', '.webm', '.mkv', '.mov', '.m4v'}

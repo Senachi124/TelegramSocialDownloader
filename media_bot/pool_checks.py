@@ -285,6 +285,7 @@ FAILURES = {
     'region_restricted': 'This content is region-restricted.',
     'network_error': 'The platform connection failed or timed out.',
     'conversion_failed': 'Video conversion failed.',
+    'identity_unavailable': 'The browser is signed in, but its account identity could not be confirmed.',
     'account_mismatch': 'A different account is signed in to the assigned browser.',
     'busy': 'Another browser operation is in progress. Try again shortly.',
     'unknown': 'The selected browser session could not be verified.',

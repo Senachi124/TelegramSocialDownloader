@@ -229,6 +229,8 @@ def _run(check):
               and not selected.get('cookies') and not pool['items'])
     if public:
         label, revision = PUBLIC_LABEL, None
+    elif selected.get('waiting_account'):
+        return 'skipped', 'The selected account is waiting for browser verification.'
     elif not (selected.get('cookies') or selected.get('browser_profile')):
         return 'skipped', _unavailable(pool)
     elif not _eligible(selected, item):

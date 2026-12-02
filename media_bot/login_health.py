@@ -79,12 +79,14 @@ def request_check(platform, account_id, *, candidate_profile="", expected_revisi
         raise ValueError('Unknown or disabled downloader account.')
     pool = core.rpc(core.SECRET_SOCKET, '/accounts')[platform]
     account = next((row for row in pool['items'] if row['id'] == account_id
-                    and ((row['enabled'] and (row['cookie_set'] or row.get('browser_profile') or candidate_profile))
-                         or (candidate_profile and row.get('pending_profile')))), None)
+                    and ((row['enabled'] and (row['cookie_set'] or row.get('browser_profile') or row.get('pending_profile')))
+                         or (candidate_profile and row.get('pending_profile') and not row.get('stored_cookie_set')))), None)
     if not account or (candidate_profile and expected_revision != account["revision"]):
         raise ValueError('Unknown or disabled downloader account.')
     if candidate_profile and (account.get('owned_profile') != candidate_profile or account.get('browser_state') != 'ready'):
         raise ValueError('Verify only this account’s own browser.')
+    if candidate_profile and not (account.get('pending_profile') or account.get('browser_profile') == candidate_profile):
+        raise ValueError('Save the browser sign-in method before verifying.')
     key = (platform, account_id)
     now = time.time()
     def queue(db):
@@ -92,6 +94,8 @@ def request_check(platform, account_id, *, candidate_profile="", expected_revisi
         pending = old and old['state'] in ('queued', 'running')
         if pending and old['revision'] == account['revision'] and old['candidate_profile'] and not candidate_profile:
             return _public_request(old)
+        if account.get('pending_profile') and not candidate_profile:
+            raise ValueError('Choose Verify browser for the selected profile.')
         if platform == 'instagram' and not (candidate_profile or account.get('browser_profile')):
             raise ValueError('Instagram sign-in checks require a browser profile.')
         if old and old['revision'] == account['revision'] and old['candidate_profile'] == candidate_profile and (pending or old['retry_at'] > now):
@@ -158,7 +162,7 @@ def _probe(row, diagnostic):
     if not account:
         return 'cancelled', 0
     profile = row['candidate_profile'] or account.get('browser_profile')
-    if platform == 'instagram' and not profile:
+    if not profile and (platform == 'instagram' or account.get('pending_profile')):
         # Requests persisted by older releases can still be in the queue.
         return 'cancelled', 0
     until, _ = core.platform_cooldown(platform)

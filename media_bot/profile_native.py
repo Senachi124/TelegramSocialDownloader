@@ -273,9 +273,16 @@ def _instagram_client(url, result):
             if identity and 100 <= response.status_code <= 599:
                 result['profile_diagnostic']['http_status'] = response.status_code
             if 300 <= response.status_code < 400:
-                _endpoint(urljoin(request.url, response.headers.get('Location', '')), 'instagram')
+                location = response.headers.get('Location', '')
                 if identity:
-                    raise _Stop('unknown', reason='unexpected_client_result')
+                    from .instagram.web_client import redirect_kind
+                    redirect = redirect_kind(location, base=request.url)
+                    result['profile_diagnostic']['redirect'] = redirect
+                    if redirect == 'invalid':
+                        raise _Stop('unknown', reason='identity_redirect')
+                _endpoint(urljoin(request.url, location), 'instagram')
+                if identity:
+                    raise _Stop('unknown', reason='identity_redirect')
             if response.status_code == 429:
                 _http(429, response.headers)
             if kind == 'site' and not 300 <= response.status_code < 400:

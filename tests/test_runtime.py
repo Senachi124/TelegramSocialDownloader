@@ -125,7 +125,9 @@ class RuntimeTests(unittest.TestCase):
 
     def test_single_and_batch_youtube_downloads_bind_refresh_to_selected_revision(self):
         url = 'https://youtu.be/Abc123_X-yZ'
-        self.broker.return_value = {'id': 'yt-test', 'revision': 4, 'cookies': {'synthetic': True}}
+        selected = {'id': 'yt-test', 'revision': 4, 'cookies': {'synthetic': True}}
+        pools = {'youtube': {'items': [dict(id='yt-test', enabled=True, cookie_set=True, revision=5)]}}
+        self.broker.side_effect = lambda _, route, *args: pools if route == '/accounts' else selected
         single = self.job(url)
         batch = c.job_by_id(c.enqueue_batch('two-videos', 123, [url, url], 10))
         result = {'retry_at': 0, 'auth_required': False, 'code': 0, 'files': [], 'youtube_updated_revision': 5}
@@ -371,7 +373,9 @@ class RuntimeTests(unittest.TestCase):
     def test_instagram_single_and_batch_report_limit_source_and_keep_pending_work(self):
         url = 'https://instagram.com/p/Example/'
         until = time.time() + 900
-        self.broker.return_value = {'cookies': {'fixture': 'value'}, 'id': 'test', 'revision': 1}
+        selected = {'cookies': {'fixture': 'value'}, 'id': 'test', 'revision': 1}
+        pools = {'instagram': {'items': [dict(id='test', enabled=True, cookie_set=True, revision=1)]}}
+        self.broker.side_effect = lambda _, route, *args: pools if route == '/accounts' else selected
         cases = [
             ({'wait_reason': 'quota'}, 'Bot 設定的 Instagram 每分鐘媒體配額', 'per-minute Instagram media limit'),
             ({'http_errors': [429]}, 'Instagram 回應 HTTP 429', 'Instagram returned HTTP 429'),

@@ -187,7 +187,10 @@ def users(hidden, offset):
 def _credential_actions(item, primary, noun):
     label = item['label']
     if noun == 'account' and item.get('pending_profile'):
-        return ''
+        if not item.get('stored_cookie_set'):
+            return ''
+        action = 'disable' if item['enabled'] else 'enable'
+        return button(action.capitalize(), action, kind='secondary', aria_label=f'{action.capitalize()} account {label}')
     if item['enabled']:
         controls = ''
         if not primary:
@@ -265,8 +268,8 @@ _SWITCH_RESULT = {
 def _verification_details(check):
     from .. import profile_protocol
 
-    diagnostic = check.get('profile_diagnostic')
-    if not profile_protocol.capture_diagnostic(diagnostic) or diagnostic['stage'] == 'complete':
+    diagnostic = profile_protocol.capture_diagnostic(check.get('profile_diagnostic')).get('profile_diagnostic', {})
+    if not diagnostic or diagnostic['stage'] == 'complete':
         return ''
     stage = diagnostic['stage'].replace('_', ' ').capitalize()
     reason = {
@@ -278,9 +281,19 @@ def _verification_details(check):
         'profile_unavailable': 'browser profile unavailable',
         'unclassified': 'cause not recorded',
     }.get(diagnostic['reason'], diagnostic['reason'].replace('_', ' '))
-    parts = [stage, reason]
     status = diagnostic.get('http_status')
-    if type(status) is int and 100 <= status <= 599:
+    if (diagnostic['stage'] == 'account_verification' and status and 300 <= status < 400
+            and diagnostic['reason'] in ('unexpected_client_result', 'identity_redirect')):
+        reason = {
+            'home': 'redirect to the provider home page',
+            'login': 'redirect to provider sign-in',
+            'verification': 'redirect to provider verification',
+            'same_origin': 'redirect to another page on the same site',
+            'external': 'redirect to another site',
+            'invalid': 'unrecognized redirect destination',
+        }.get(diagnostic.get('redirect'), 'redirect did not identify the account')
+    parts = [stage, reason]
+    if status:
         parts.append(f'HTTP {status}')
     return ' · '.join(parts)
 
@@ -297,43 +310,56 @@ def _browser_controls(platform, item, entry, gateway, check, platform_cooldown):
             or not re.fullmatch('[0-9a-f]{32}', generation)):
         return '<p class="muted">This browser is currently unavailable.</p>'
     browser_name = f'{accounts.LABELS[platform]} {slot.partition("-")[2] or "1"}'
-    candidate = check.get('candidate_profile') == slot and check.get('revision') == item['revision']
-    state = check.get('state') if candidate else ''
-    pending = state in ('queued', 'running')
-    retry_at = (check.get('retry_at') or 0) if candidate else 0
-    until, reason = platform_cooldown
-    now = time.time()
-    platform_paused = until > now
-    retry_at = max(retry_at, until)
-    cooling = retry_at > now
-    can_switch = not item.get('browser_profile') and (item['enabled'] or item.get('pending_profile'))
-    feedback_id = f'switch-status-{slot}'
-    controls = ''
-    if can_switch and not (pending or cooling):
-        controls += form('maintenance/use-profile', entry, button(f'Switch to browser · {browser_name}'))
-    elif can_switch and platform == 'instagram':
-        controls += (f'<button type="button" class="secondary" disabled aria-describedby="{feedback_id}">'
-                     f'Switch to browser · {browser_name}</button>')
     if gateway:
         url = f'{c.BASE}maintenance/desktop/{slot}/{generation}/'
-        controls += f'<a class="browser-link" href="{url}" target="_blank" rel="noopener">Open {browser_name} in noVNC ↗</a>'
+        controls = f'<a class="browser-link" href="{url}" target="_blank" rel="noopener">Open {browser_name} in noVNC ↗</a>'
     else:
-        controls += '<p class="muted">The browser gateway is offline.</p>'
-    if can_switch:
-        if platform_paused:
-            message = 'Browser verification is paused. ' + escape(instagram_limit_message(reason, 'en')) + '.'
-        else:
-            message = _SWITCH_RESULT.get(state, 'Finish signing in to this account in noVNC, then close the viewer.')
-        details = _verification_details(check) if candidate else ''
+        controls = '<p class="muted">The browser gateway is offline.</p>'
+    fields = entry + hidden_field('generation', generation)
+    if not item.get('pending_profile'):
+        if item['enabled'] and not item.get('browser_profile'):
+            controls += form('maintenance/use-profile', fields, button(f'Switch to browser · {browser_name}'))
+            controls += '<p class="muted">Switching pauses downloads for this account until you verify its browser.</p>'
+        return controls
+
+    candidate = check.get('candidate_profile') == slot and check.get('revision') == item['revision']
+    state = check.get('state') if candidate else ''
+    busy = state in ('queued', 'running')
+    until, reason = platform_cooldown
+    retry_at = max((check.get('retry_at') or 0) if candidate else 0, until)
+    now = time.time()
+    disabled_account = not item['enabled'] and item.get('stored_cookie_set')
+    feedback_id = f'verify-status-{slot}'
+    label = ('Retry verification' if state and not busy else 'Verify browser') + f' · {browser_name}'
+    if busy or retry_at > now or disabled_account:
+        controls += f'<button type="button" class="secondary" disabled aria-describedby="{feedback_id}">{label}</button>'
+    else:
+        controls += form('maintenance/verify-profile', fields, button(label))
+    message = _SWITCH_RESULT.get(state, 'Finish signing in to this account in noVNC, close the viewer, then verify the browser.')
+    if disabled_account:
+        message = 'Enable this account under Manage account to verify its browser.'
+    if candidate:
+        details = _verification_details(check)
         if details:
             message += ' ' + escape(details) + '.'
-        if cooling and (platform_paused or not pending):
-            message += ' Try again after ' + account_maintenance.date(retry_at) + '.'
-        if pending or cooling or (platform == 'instagram' and candidate):
-            message += f' <a href="{refresh}">Refresh switch status</a>'
-        controls += f'<p class="method-feedback" id="{feedback_id}">{message}</p>'
-        if item.get('cookie_set'):
-            controls += '<p class="muted">Successful verification replaces the imported cookies with this browser for downloads.</p>'
+        if check.get('finished_at'):
+            message += ' Last attempt finished ' + account_maintenance.date(check['finished_at']) + '.'
+    if until > now:
+        message += ' Browser verification is paused. ' + escape(instagram_limit_message(reason, 'en')) + '.'
+    if retry_at > now and (until > now or not busy):
+        message += ' Try again after ' + account_maintenance.date(retry_at) + '.'
+    message += f' <a href="{refresh}">Refresh verification status</a>'
+    controls += f'<p class="method-feedback" id="{feedback_id}">{message}</p>'
+    previous_state = check.get('state')
+    if (check.get('candidate_profile') == slot and type(check.get('revision')) is int
+            and check['revision'] < item['revision'] and check.get('finished_at')
+            and previous_state not in ('queued', 'running') and (previous_state in _SWITCH_RESULT or previous_state == 'verified')):
+        previous = previous_state.replace('_', ' ').capitalize()
+        detail = _verification_details(check)
+        if detail:
+            previous += ' · ' + detail
+        controls += ('<p class="muted">Previous browser verification · ' + account_maintenance.date(check['finished_at'])
+                     + ' · ' + escape(previous) + '</p>')
     return controls
 
 
@@ -341,15 +367,19 @@ def _account_summary(platform, item, maintenance):
     result = _ACCOUNT_RESULTS.get(item['last_result'], 'Unknown')
     if platform == 'instagram' and item['last_result'] in ('http_429', 'upstream_restriction'):
         result = instagram_limit_message(item['last_result'], 'en')
-    if item.get('browser_profile') and item['last_result'] == 'auth_required':
+    browser = item.get('pending_profile') or item.get('browser_profile')
+    if browser and item['last_result'] == 'auth_required':
         result = 'Sign in again in this account’s browser'
-    if item.get('pending_profile'):
-        source = 'Awaiting browser verification'
-    elif item.get('browser_profile'):
+    if browser:
         source = 'Dedicated browser'
+        slot = item.get('owned_profile', '') or item.get('browser_profile', '')
+        if browser_profiles.valid_slot(platform, slot):
+            source += f' · {accounts.LABELS[platform]} {slot.partition("-")[2] or "1"}'
     else:
         source = 'Imported cookies'
     status = account_maintenance.STATUS_TEXT[maintenance['status']] if maintenance else ''
+    if item.get('pending_profile') and item['last_result'] == 'unknown':
+        return source, account_maintenance.STATUS_TEXT['pending_profile']
     return source, ' · '.join(dict.fromkeys(filter(None, (status, result))))
 
 
@@ -360,14 +390,17 @@ def _account_record(platform, prefix, item, primary, maintenance=None, *, checks
     entry = prefix + hidden_field('id', item['id']) + hidden_field('revision', item['revision'])
     label = escape(item['label'])
     key = escape(item['id'], quote=True)
+    state = _credential_state(item['enabled'], primary)
+    if item.get('pending_profile') and not item.get('stored_cookie_set') and not item['enabled']:
+        state = '<span class="state">Awaiting verification</span>'
     body = (f'<article class="account-card" id="account-{key}" aria-labelledby="name-{key}">'
             f'<header class="account-card-head"><h3 class="account-identity" id="name-{key}">{label}</h3>'
-            + _credential_state(item['enabled'], primary) + '</header>')
+            + state + '</header>')
     source, detail = _account_summary(platform, item, maintenance)
     has_browser = platform in ('instagram', 'youtube')
     facts = [f'<div><dt>Download sign-in method</dt><dd>{source}</dd></div>']
     slot = item.get('owned_profile', '')
-    if has_browser and browser_profiles.valid_slot(platform, slot):
+    if has_browser and not (item.get('pending_profile') or item.get('browser_profile')) and browser_profiles.valid_slot(platform, slot):
         ordinal = slot.partition('-')[2] or '1'
         facts.append(f'<div><dt>Dedicated browser</dt><dd>{accounts.LABELS[platform]} {ordinal}</dd></div>')
     facts.append(f'<div><dt>Latest status</dt><dd>{escape(detail)}</dd></div>')
@@ -379,6 +412,10 @@ def _account_record(platform, prefix, item, primary, maintenance=None, *, checks
         body += ('<div class="account-browser-tools">'
                  + _browser_controls(platform, item, entry, gateway, check, platform_cooldown) + '</div>')
         switching = item.get('browser_profile') or item.get('pending_profile')
+        if item.get('pending_profile'):
+            body += '<p>Downloads for this account are paused until its browser is verified.</p>'
+        if switching and item.get('stored_cookie_set'):
+            body += form('account', entry, button('Use saved cookies', 'restore-cookies', kind='secondary'))
         title = 'Switch to imported cookies' if switching else 'Update imported cookies'
         body += (f'<details class="cookie-method"><summary>{title}</summary>'
                  + _account_edit(platform, entry, item) + '</details></div>')
@@ -464,8 +501,8 @@ def _instagram_status(items, hidden, cooldown, health, checks):
             source, detail = _account_summary('instagram', item, health.get(key))
             check = checks.get(key, {})
             if (check.get('candidate_profile') and check['candidate_profile'] == item.get('owned_profile')
-                    and check.get('revision') == item['revision'] and check.get('state') in ('queued', 'running')):
-                detail += ' · Browser verification ' + check['state']
+                    and check.get('revision') == item['revision'] and check.get('state') in _SWITCH_RESULT):
+                detail += ' · Browser verification ' + check['state'].replace('_', ' ')
             url = escape(c.BASE + accounts_path('instagram', account_id=item['id']), quote=True)
             section += (f'<li><a href="{url}">{escape(item["label"])}</a> · '
                         f'{escape(source)} · {escape(detail)}</li>')

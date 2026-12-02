@@ -24,12 +24,12 @@ class WebStop(RuntimeError):
         super().__init__(message + (' [' + suffix + ']' if suffix else ''))
 
 
-def redirect_kind(location):
+def redirect_kind(location, *, base='https://www.instagram.com/'):
     """Classify a Location without returning any part of its untrusted value."""
     if not isinstance(location, str) or not location or any(ord(c) < 32 for c in location):
         return 'invalid'
     try:
-        target = urlsplit(urljoin('https://www.instagram.com/', location))
+        target = urlsplit(urljoin(base, location))
         if (target.scheme != 'https' or target.hostname != 'www.instagram.com'
                 or target.port not in (None, 443) or target.username or target.password):
             return 'external'

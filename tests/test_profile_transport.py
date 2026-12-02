@@ -100,6 +100,15 @@ class ProfileTransportTests(unittest.TestCase):
         self.assertEqual(result['code'], 0)
         self.assertEqual(Path(result['files'][0]['path']).read_bytes(), b'test')
 
+    def test_media_budget_waits_across_a_window_without_restarting_album(self):
+        until = 1234
+        with (patch.object(client.time, 'time', return_value=until - 10),
+              patch.object(client.time, 'sleep') as sleep,
+              patch.object(client.core, 'reserve_media', side_effect=[client.core.RateLimited(until), True]) as reserve):
+            client._reserve('instagram', self.root, {'budget':'media', 'position':3})
+        self.assertEqual(reserve.call_count, 2)
+        sleep.assert_called_once_with(10)
+
     def test_identity_switch_discards_media(self):
         result = self.run_capture('a' * 64)
         self.assertTrue(result['auth_required'])

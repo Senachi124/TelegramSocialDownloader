@@ -196,6 +196,7 @@ async def serve(slot):
                     peer.setblocking(False)
                     with suppress(OSError, TimeoutError):
                         await asyncio.wait_for(loop.sock_sendall(peer, wire.packet({'state':'unknown', 'failure':'unknown', 'files':[]})), 1)
+                return
 
 
 if __name__ == '__main__':

@@ -27,7 +27,18 @@ def cooldown(platform, retry_at=0):
 def _reserve(platform, root, msg):
     pos = msg.get('position')
     if msg.get('budget') == 'media' and root and type(pos) is int and 1 <= pos <= wire.MAX_FILES:
-        core.reserve_media(platform, str(root / ('profile-media-' + str(pos))))
+        key = str(root / ('profile-media-' + str(pos)))
+        # Keep the isolated carousel and its completed items alive across a quota
+        # window; restarting each time would repeatedly download its first items.
+        while True:
+            try:
+                core.reserve_media(platform, key)
+                return
+            except core.RateLimited as error:
+                delay = error.until - time.time()
+                if delay > 61:
+                    raise
+                time.sleep(max(.05, delay))
     elif msg.get('budget') == 'instagram_request' and platform == 'instagram' and pos == 0:
         from .instagram.policy import RequestWindow
         RequestWindow(core.DATA / 'instagram-api-rate.sqlite3',

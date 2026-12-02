@@ -90,7 +90,7 @@ Open the configured HTTPS URL to sign in. Sessions expire after three days. Conf
 
 The official Telegram API is the default. A self-hosted Local Bot API increases the direct-delivery limit to 500 MB. Larger downloads up to 2,000 MB can be delivered through a two-hour link. Set `MEDIA_BOT_API_BASE` to an explicit loopback HTTP endpoint and enable `MEDIA_BOT_LOCAL_FILE_UPLOADS` only if the API daemon can read the worker’s media directory. See [Local Bot API setup](docs/local-api.md).
 
-Put media and temporary files on the same filesystem under `MEDIA_BOT_DATA`. The worker checks available space before downloading. Set `MEDIA_BOT_STORAGE_UUID` to require a specific filesystem. Run `telegram-social-downloader --env-file .env refresh-cookies` periodically to check enabled Instagram and YouTube sessions.
+Put media and temporary files on the same filesystem under `MEDIA_BOT_DATA`. The worker checks available space before downloading. Set `MEDIA_BOT_STORAGE_UUID` to require a specific filesystem. The scheduled `refresh-cookies` command checks YouTube sessions and queues verification for linked Instagram browser profiles. Instagram uses imported cookies when downloading media.
 
 For YouTube accounts using imported cookies, successful downloads and scheduled checks can save verified cookie updates. If the login expires, open the account in **Accounts** and upload a fresh Netscape `cookies.txt`. For a browser-backed account, sign in again through its noVNC link and verify the browser on the same account card.
 

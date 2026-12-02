@@ -70,9 +70,10 @@ def _can_connect():
 
 def account_checks(row, session_fields, requests, owner):
     fields = views.hidden_field('platform', row['platform']) + views.hidden_field('id', row['id'])
+    can_check = row['platform'] != 'instagram' or bool(row.get('browser_profile'))
     check = requests.get((row['platform'], row['id']))
     body = ''
-    if check:
+    if check and (can_check or check.get('candidate_profile')):
         status = escape(check['state'].replace('_', ' ').capitalize())
         if check.get('candidate_profile'):
             body += f'<p>Browser sign-in verification: {status} · {_when(check["requested_at"])}'
@@ -96,11 +97,13 @@ def account_checks(row, session_fields, requests, owner):
         body += '</p>'
     if owner and row['status'] == 'login_required' and row.get('browser_profile'):
         body += '<p>Sign in again in the bound browser profile and check this downloader account.</p>'
+    elif owner and row['status'] == 'login_required' and not can_check:
+        body += '<p>Import fresh Instagram cookies for the next download.</p>'
     elif owner and row['status'] == 'login_required':
         body += '<p>Import fresh cookies for this downloader account, then check again.</p>'
     available = not check or (check['state'] not in ('queued', 'running') and
                               (check.get('retry_at') or 0) <= time.time())
-    if row['enabled'] and available:
+    if can_check and row['enabled'] and available:
         body += views.form(START + 'check', session_fields + fields, views.button('Check downloader sign-in', kind='secondary'))
     if row['status'] == 'verified':
         body += views.form(START + 'retry', session_fields + fields, views.button('Retry eligible jobs', kind='secondary'))

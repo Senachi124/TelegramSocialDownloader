@@ -350,7 +350,8 @@ def _account_record(platform, prefix, item, primary, maintenance=None, *, checks
                  + _account_edit(platform, entry, item) + '</details></div>')
     body += '<div class="account-details">'
     if maintenance:
-        body += ('<details><summary>Sign-in checks and dates</summary><div class="account-checks">'
+        heading = 'Credential dates' if platform == 'instagram' and not item.get('browser_profile') else 'Sign-in checks and dates'
+        body += (f'<details><summary>{heading}</summary><div class="account-checks">'
                  + maintenance_console.account_checks(maintenance, session_fields, checks or {}, True)
                  + '</div>' + account_maintenance.dates(maintenance) + '</details>')
     body += '<details class="account-settings"><summary>Manage account</summary>'

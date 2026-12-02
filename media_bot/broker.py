@@ -204,7 +204,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         try:
             if self.path not in ('/settings','/accounts','/select','/report','/recover-login','/translation/keys','/local-api','/profile-lifecycle',
-                                 '/instagram-refresh/snapshot','/instagram-refresh/result',
                                  '/youtube-refresh/snapshot','/youtube-refresh/result'):raise ValueError('Invalid endpoint')
             n=int(self.headers.get('Content-Length','0'))
             if not 0<n<=300000:raise ValueError('資料太大')
@@ -234,14 +233,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if result['status'] == 'updated':
                     save(old)
                 return self.reply(result)
-            if self.path.startswith('/instagram-refresh/'):
-                from .instagram import maintenance
-                if self.path.endswith('/snapshot'):
-                    return self.reply(maintenance.snapshot(old, p['id']))
-                status = maintenance.apply_result(old, p)
-                if status == 'updated':
-                    save(old)
-                return self.reply({'status': status})
             if self.path=='/translation/keys':
                 result=api_keys.edit(old,p);save(old);return self.reply(result)
             if self.path == '/accounts' and p.get('action') == 'bind-profile':

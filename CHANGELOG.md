@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Remove standalone sign-in checks for imported Instagram cookies. Use cookies for media downloads and keep sign-in verification available for linked browser profiles.
+
 - Let operators enable public HTTPS domains for Instagram’s interactive sign-in browser while keeping account checks and downloads on the platform allowlist.
 
 - Fetch the latest account verification or download-check status on every refresh and show the recorded Instagram cooldown reason when browser switching is paused.

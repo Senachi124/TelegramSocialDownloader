@@ -86,6 +86,8 @@ def request_check(platform, account_id, *, candidate_profile="", expected_revisi
         pending = old and old['state'] in ('queued', 'running')
         if pending and old['revision'] == account['revision'] and old['candidate_profile'] and not candidate_profile:
             return _public_request(old)
+        if platform == 'instagram' and not (candidate_profile or account.get('browser_profile')):
+            raise ValueError('Instagram sign-in checks require a browser profile.')
         if old and old['revision'] == account['revision'] and old['candidate_profile'] == candidate_profile and (pending or old['retry_at'] > now):
             return _public_request(old)
         count = db.execute("SELECT count(*) FROM account_check_requests WHERE state IN ('queued','running')").fetchone()[0]
@@ -145,20 +147,21 @@ def _probe(row):
     from .pool_checks import frozen
 
     platform = row['platform']
-    until, _ = core.platform_cooldown(platform)
-    if until > time.time() or frozen() or not core.get_setting('enabled', False) or not features.download_enabled(platform):
-        return 'deferred', until
-    from . import profile_jobs
     account = next((a for a in core.rpc(core.SECRET_SOCKET, '/accounts')[platform]['items']
                     if a['id'] == row['account_id']), None)
     if not account:
         return 'cancelled', 0
-    if row['candidate_profile'] or account.get('browser_profile'):
+    profile = row['candidate_profile'] or account.get('browser_profile')
+    if platform == 'instagram' and not profile:
+        # Requests persisted by older releases can still be in the queue.
+        return 'cancelled', 0
+    until, _ = core.platform_cooldown(platform)
+    if until > time.time() or frozen() or not core.get_setting('enabled', False) or not features.download_enabled(platform):
+        return 'deferred', until
+    if profile:
+        from . import profile_jobs
         return profile_jobs.probe(row, account)
-    if platform == 'instagram':
-        from .instagram.maintenance import run
-    else:
-        from .youtube_maintenance import run
+    from .youtube_maintenance import run
     counts = run(row['account_id'], row['revision'])
     if counts.get('updated') or counts.get('unchanged'):
         return 'verified', 0

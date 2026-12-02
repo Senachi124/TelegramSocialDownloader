@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 with tempfile.TemporaryDirectory() as bootstrap, patch.dict(os.environ, {'MEDIA_BOT_DATA': bootstrap}):
     from media_bot import core, login_health as checks, youtube_maintenance
-    from media_bot.instagram import cookie_refresh, maintenance as instagram_maintenance
+    from media_bot.instagram import maintenance as instagram_maintenance
 
 
 class CheckQueueTests(unittest.TestCase):
@@ -23,7 +23,7 @@ class CheckQueueTests(unittest.TestCase):
         def rpc(sock, path, payload=None):
             if path == '/accounts':
                 return self.pools
-            self.assertIn(path, ('/instagram-refresh/snapshot', '/youtube-refresh/snapshot', '/youtube-refresh/result'))
+            self.assertIn(path, ('/youtube-refresh/snapshot', '/youtube-refresh/result'))
             platform = path.split('-')[0].strip('/')
             row = next(item for item in self.pools[platform]['items'] if item['id'] == payload['id'])
             if path.endswith('/result'):
@@ -60,7 +60,7 @@ class CheckQueueTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 checks.request_check(*invalid)
         for n in range(checks.MAX_PENDING - 1):
-            self.add('instagram', str(n))
+            self.add('instagram', str(n)).update(browser_profile='instagram-' + str(n + 2), cookie_set=False)
             checks.request_check('instagram', str(n))
         with self.assertRaisesRegex(ValueError, 'queue is full'):
             checks.request_check('youtube', 'other')
@@ -84,18 +84,23 @@ class CheckQueueTests(unittest.TestCase):
         self.assertEqual(checks.check_requests()[key]['state'], 'cancelled')
         self.assertFalse(self.snapshots)
 
-    def test_explicit_instagram_login_result_and_platform_cooldown(self):
-        self.add('instagram', 'other')
+    def test_instagram_imported_cookies_reject_new_checks_and_cancel_legacy_queue(self):
         key = ('instagram', 'selected')
         self.add(*key)
-        checks.request_check(*key)
-        with (patch.object(instagram_maintenance, 'RequestWindow') as limiter,
-              patch.object(cookie_refresh, 'expected_identity', return_value='synthetic'),
-              patch.object(cookie_refresh, 'check', return_value=('login_required', None))):
-            checks.run_next()
-            limiter.return_value.reserve.assert_called_once()
-        self.assertEqual(checks.check_requests()[key]['state'], 'login_required')
-        self.assertEqual(self.snapshots, [key])
+        with self.assertRaisesRegex(ValueError, 'browser profile'):
+            checks.request_check(*key)
+        self.assertFalse(checks.check_requests())
+        with core.db() as db:
+            db.execute("""INSERT INTO account_check_requests
+                (platform,account_id,revision,state,requested_at,started_at,finished_at,retry_at)
+                VALUES (?, ?, 1, 'queued', ?, 0, 0, 0)""", (*key, self.clock.return_value))
+        core.setting('instagram_cooldown', self.clock.return_value + 900)
+        checks.run_next()
+        self.assertEqual(checks.check_requests()[key]['state'], 'cancelled')
+        self.assertFalse(self.snapshots)
+        self.assertFalse(checks.observations())
+
+    def test_youtube_platform_cooldown_skips_cookie_check(self):
         self.add('youtube', 'limited')
         deadline = self.clock.return_value + 300
         core.setting('youtube_cooldown', deadline)
@@ -103,7 +108,7 @@ class CheckQueueTests(unittest.TestCase):
         checks.run_next()
         limited = checks.check_requests()[('youtube', 'limited')]
         self.assertEqual((limited['state'], limited['retry_at']), ('deferred', deadline))
-        self.assertEqual(self.snapshots, [key])
+        self.assertFalse(self.snapshots)
 
     def test_stale_queue_and_changed_request_during_a_probe(self):
         key = ('youtube', 'test')
@@ -123,18 +128,24 @@ class CheckQueueTests(unittest.TestCase):
         self.assertEqual((after['state'], after['revision']), ('queued', 2))
 
     def test_scheduled_maintenance_queues_only_enabled_bound_profiles(self):
-        selected = self.add('youtube', 'selected')
-        selected.update(browser_profile='youtube-2', cookie_set=False)
-        disabled = self.add('youtube', 'disabled')
-        disabled.update(browser_profile='youtube', enabled=False, cookie_set=False)
-        self.assertEqual(youtube_maintenance.run(), {'profile_checks_queued': 1})
-        self.assertEqual(set(checks.check_requests()), {('youtube', 'selected')})
+        self.add('instagram', 'cookie-account')
+        expected = set()
+        for platform, run in [('instagram', instagram_maintenance.run), ('youtube', youtube_maintenance.run)]:
+            selected = self.add(platform, 'selected')
+            selected.update(browser_profile=f'{platform}-2', cookie_set=False)
+            disabled = self.add(platform, 'disabled')
+            disabled.update(browser_profile=platform, enabled=False, cookie_set=False)
+            self.assertEqual(run(), {'profile_checks_queued': 1})
+            expected.add((platform, 'selected'))
+            self.assertEqual(set(checks.check_requests()), expected)
         self.assertFalse(self.snapshots)
 
     def test_spacing_is_shared_across_accounts_on_each_platform(self):
         keys = [('youtube', 'a'), ('youtube', 'b'), ('instagram', 'c')]
         for key in keys:
-            self.add(*key)
+            item = self.add(*key)
+            if key[0] == 'instagram':
+                item.update(browser_profile='instagram', cookie_set=False)
             checks.request_check(*key)
         with patch.object(checks, '_probe', return_value=('verified', 0)) as probe:
             for _ in keys:

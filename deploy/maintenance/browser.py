@@ -9,6 +9,7 @@ import socket
 import sys
 
 from egress import bridge
+from lifecycle import CONTROL, viewer_lease
 from platforms import START
 from profiles import MAX_VIEWERS, platform_for
 
@@ -63,6 +64,25 @@ def sufficient_resources():
 
 
 async def viewer(platform, reader, writer):
+    lease = contextlib.nullcontext(True)
+    if os.environ.get('TSM_MANAGED') == '1':
+        try:
+            line = await asyncio.wait_for(reader.readexactly(33), 3)
+            generation = line[:-1].decode('ascii') if line.endswith(b'\n') else ''
+        except (UnicodeError, asyncio.IncompleteReadError, TimeoutError):
+            writer.close()
+            return
+        lease = viewer_lease(CONTROL, generation)
+    with lease as current:
+        if not current:
+            writer.write(b'STALE\n')
+            await writer.drain()
+            writer.close()
+            return
+        await open_view(platform, reader, writer)
+
+
+async def open_view(platform, reader, writer):
     with reserve(Path('/control'), Path('/profile')) as admitted:
         if not admitted or not sufficient_resources():
             writer.write(b'BUSY\n')

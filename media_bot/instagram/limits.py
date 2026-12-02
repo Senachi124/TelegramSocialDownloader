@@ -50,6 +50,14 @@ def active_cooldown():
         return _read(db)
 
 
+def pause_after_browser_limit():
+    """Honor a rate limit observed by the owner in the remote Instagram browser."""
+    from .policy import RequestWindow
+
+    window = RequestWindow(core.DATA / 'instagram-api-rate.sqlite3')
+    return extend_cooldown(*window.block(900, 'http_429'))
+
+
 def extend_cooldown(until, reason):
     """Keep deadline and provenance together, preserving a concurrent longer block."""
     reason = reason if _upstream(reason) else 'unknown'

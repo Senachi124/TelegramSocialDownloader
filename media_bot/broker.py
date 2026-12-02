@@ -11,7 +11,7 @@ import time
 import tempfile
 from . import api_keys, config, local_socket
 from .core import SECRET_SOCKET
-from . import accounts
+from . import accounts, browser_profiles, profile_ownership
 from .translations import image_cache as translation_cache
 
 def secret_dir():
@@ -119,7 +119,14 @@ def load():
     data = json.loads(path.read_text()) if path.exists() else {}
     if not data.get('token'):
         data['token'] = os.environ.get('TELEGRAM_BOT_TOKEN', '')
-    return accounts.normalize(data)
+    accounts.normalize(data)
+    try:
+        inventory = browser_profiles.configured()
+    except (OSError, ValueError):
+        inventory = {}
+    if profile_ownership.reconcile(data, inventory):
+        save(data)
+    return data
 
 
 def bootstrap():
@@ -133,7 +140,7 @@ def bootstrap():
         if not accounts.pool(data, platform)['items'] and os.environ.get(platform.upper()+'_COOKIES_FILE'):
             credentials = config.cookies(platform)
             if credentials:
-                accounts.update_primary(data, platform, credentials)
+                accounts.update_primary(data, platform, credentials, bootstrap=True)
     data['external_files_imported'] = True
     save(data)
 
@@ -196,16 +203,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except OSError:pass  # Client disconnected. Do not log cache paths.
             return
         try:
-            if self.path not in ('/settings','/accounts','/select','/report','/recover-login','/translation/keys','/local-api',
+            if self.path not in ('/settings','/accounts','/select','/report','/recover-login','/translation/keys','/local-api','/profile-lifecycle',
                                  '/instagram-refresh/snapshot','/instagram-refresh/result',
                                  '/youtube-refresh/snapshot','/youtube-refresh/result'):raise ValueError('Invalid endpoint')
             n=int(self.headers.get('Content-Length','0'))
             if not 0<n<=300000:raise ValueError('資料太大')
             p=json.loads(self.rfile.read(n))
+            if self.path == '/profile-lifecycle' and not self.profile_worker():
+                return self.reply({'error': 'Worker required'}, 403)
             if self.path == '/accounts' and p.get('action') == 'bind-profile' and not self.profile_worker():
                 return self.reply({'error': 'Worker required'}, 403)
             if self.path=='/local-api':return self.reply(save_local_api(p))
             old=load()
+            if self.path == '/profile-lifecycle':
+                result, changed = profile_ownership.lifecycle_request(old, p, time.time())
+                if changed:
+                    save(old)
+                return self.reply(result)
             if self.path == '/recover-login':
                 item = accounts.failed_login(old, p['platform'], p)
                 if item:
@@ -249,6 +263,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             for platform,key in accounts.LEGACY.items():
                 if p.get(key,'').strip():accounts.update_primary(old,platform,parse_cookies(p[key],platform+'.com'))
             save(old);self.reply({'ok':True})
+        except profile_ownership.CapacityError:
+            self.reply({'error':'No clean browser is currently available for this platform'}, 409)
         except (ValueError,KeyError,TypeError,AttributeError):self.reply({'error':'Invalid account settings or credential format'},400)
 
 def main():

@@ -250,6 +250,7 @@ def _run(check):
         if selected.get('browser_profile'):
             job['browser_profile'] = selected['browser_profile']
             job['browser_subject'] = selected['browser_subject']
+            job['profile_generation'] = selected['profile_generation']
         if platform == 'youtube' and not public:
             job.update(account_id=selected['id'], account_revision=revision)
         deadline = time.monotonic() + CAPTURE_TIMEOUT

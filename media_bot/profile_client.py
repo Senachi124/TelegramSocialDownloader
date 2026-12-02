@@ -1,6 +1,7 @@
 """Worker peer for account-scoped operations. Only status and media cross this socket."""
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -16,7 +17,7 @@ SOCKET_DIR = Path('/run/tsm-profile-ops')
 
 
 def cooldown(platform, retry_at=0):
-    delay = max(900, min(86400, int(retry_at - time.time())))
+    delay = max(900, min(86400, math.ceil(retry_at - time.time())))
     if platform == 'youtube':
         from .youtube_maintenance import extend_cooldown
         return extend_cooldown(str(delay))
@@ -136,9 +137,9 @@ def operate(platform, slot, operation, *, root=None, subject=None):
                         **wire.capture_diagnostic(result.get('profile_diagnostic')))
 
 
-def check(platform, slot):
+def check(platform, slot, generation=''):
     try:
-        return operate(platform, slot, {'op': 'check'})
+        return operate(platform, slot, {'op': 'check', 'generation': generation} if generation else {'op': 'check'})
     except (OSError, ValueError, KeyError):
         return {'state': 'unknown', 'subject': ''}
 
@@ -147,9 +148,10 @@ def main():
     data = json.load(sys.stdin)
     root = Path(data['root'])
     try:
-        result = operate(data['platform'], data['browser_profile'],
-                         dict(op='capture', url=data['url'], mode=data['mode'], preferences=data['preferences']),
-                         root=root, subject=data['browser_subject'])
+        op = dict(op='capture', url=data['url'], mode=data['mode'], preferences=data['preferences'])
+        if data.get('profile_generation'):
+            op['generation'] = data['profile_generation']
+        result = operate(data['platform'], data['browser_profile'], op, root=root, subject=data['browser_subject'])
     except (OSError, ValueError, TypeError, KeyError):
         result = dict(code=1, retry_at=0, auth_required=False, failure='network_error', files=[])
     (root / 'result.json').write_text(json.dumps(result), encoding='utf-8')

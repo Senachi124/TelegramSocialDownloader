@@ -31,5 +31,12 @@ def configured():
         if (not valid_slot(platform, slot) or slot in result or not isinstance(label, str)
                 or not 0 < len(label.strip()) <= 60 or not label.isprintable()):
             raise ValueError('Invalid browser profile registry')
-        result[slot] = {'id': slot, 'platform': platform, 'label': label.strip()}
+        allocatable = row.get('account_allocatable', False)
+        generation = row.get('account_generation', '')
+        if (type(allocatable) is not bool or not isinstance(generation, str)
+                or (generation and not re.fullmatch('[0-9a-f]{32}', generation))
+                or (allocatable and not generation)):
+            raise ValueError('Invalid browser lifecycle inventory')
+        result[slot] = {'id': slot, 'platform': platform, 'label': label.strip(),
+                        'account_allocatable': allocatable, 'account_generation': generation}
     return result

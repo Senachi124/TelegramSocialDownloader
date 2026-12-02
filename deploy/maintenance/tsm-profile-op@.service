@@ -18,6 +18,7 @@ BindReadOnlyPaths=/etc/ssl/certs/ca-certificates.crt -/etc/ld.so.cache -/etc/alt
 BindReadOnlyPaths=/var/lib/telegram-maintenance/%i:/profile /run/tsm-egress-@PLATFORM@:/egress
 BindReadOnlyPaths=/var/lib/telegram-maintenance/control/operation.lock:/operation.lock
 BindReadOnlyPaths=/etc/telegram-maintenance/identity-keys/%i:/profile-identity.key
+BindReadOnlyPaths=/var/lib/telegram-maintenance/lifecycle/%i:/slot-lifecycle
 TemporaryFileSystem=/tmp:rw,nosuid,nodev,noexec,mode=1777,size=512M
 Environment=HOME=/tmp MEDIA_BOT_DATA=/tmp XDG_CACHE_HOME=/tmp/cache PATH=@VENV@/bin:/usr/local/bin:/usr/bin
 Environment=SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt

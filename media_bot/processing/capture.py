@@ -84,6 +84,7 @@ def run(job, cookies, *, root, should_cancel, stop, timeout):
             payload.pop('cookies')
             payload['browser_profile'] = slot
             payload['browser_subject'] = job['browser_subject']
+            payload['profile_generation'] = job.get('profile_generation', '')
         if job['platform'] == 'youtube' and cookies and job.get('account_revision') is not None:
             payload['youtube_account'] = {'id': job['account_id'], 'revision': job['account_revision']}
         process.stdin.write(json.dumps(payload))

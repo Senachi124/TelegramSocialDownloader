@@ -1,9 +1,11 @@
 """Check one existing Instagram login and return verified server cookie changes."""
 import copy
+from email.utils import parsedate_to_datetime
 import http.client
 import json
 import logging
 import re
+import time
 from http.cookiejar import CookieJar
 from urllib.parse import unquote
 from urllib.request import Request
@@ -58,7 +60,7 @@ def _failure(reason, status=0):
 
 
 def check(cookies, expected_user_id, *, detailed_limit=False):
-    """One fixed-origin GET. Never follow redirects, log credentials, or modify the input."""
+    """Check the fixed origin. A detailed HTTP 429 may include the server's wait in seconds."""
     if not expected_user_id or expected_identity(cookies) != expected_user_id:
         return _failure("input_identity")
     jar = CookieJar()
@@ -79,7 +81,17 @@ def check(cookies, expected_user_id, *, detailed_limit=False):
         connection.request("GET", PATH, headers=dict(request.header_items()))
         with connection.getresponse() as response:
             if response.status == 429:
-                return ("http_429" if detailed_limit else "rate_limited"), None
+                if not detailed_limit:
+                    return "rate_limited", None
+                value = response.getheader("Retry-After")
+                delay = None
+                if isinstance(value, str) and len(value) <= 64:
+                    try:
+                        delay = (int(value) if re.fullmatch(r"[0-9]{1,9}", value)
+                                 else parsedate_to_datetime(value).timestamp() - time.time())
+                    except (TypeError, ValueError, OverflowError, OSError):
+                        pass
+                return "http_429", delay
             if 300 <= response.status < 400:
                 location = response.getheader("Location", "")
                 if re.match(r"^(?:https://www\.instagram\.com)?/(?:accounts/login|challenge|checkpoint)(?:/|\?|$)", location):

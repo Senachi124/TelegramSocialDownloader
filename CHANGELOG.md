@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Manage each Instagram and YouTube account's login source, dedicated browser and sign-in checks on the Accounts page. Removing an account retires its browser and clears its private profile before reuse.
+- Share Instagram's scheduled sign-in cooldown with the downloader and honor the upstream retry time across accounts.
+
 - Report which step stopped a profile-backed download so the owner can distinguish a verified browser sign-in from an unavailable video.
 - Report the stage and a bounded cause when a browser-linked YouTube capture stops. The worker distinguishes human verification, inaccessible formats, transport, storage and output validation.
 

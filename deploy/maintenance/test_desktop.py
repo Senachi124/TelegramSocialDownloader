@@ -1,6 +1,7 @@
 """Linux-only offline smoke tests for the opt-in desktop components."""
 
 import asyncio
+import json
 import os
 import shutil
 from pathlib import Path
@@ -15,6 +16,7 @@ from aiohttp.test_utils import TestServer
 import egress
 import gateway
 import browser
+import lifecycle
 from browser import reserve
 from install import HERE, config, identity_key, nginx_location, render_unit
 from profiles import inventory, parse_inventory, viewer_socket
@@ -28,6 +30,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.valid = True
         self.account = 'instagram'
         self.auth_slots = []
+        self.generation = None
         self.calls = 0
         self.slow_checks = 0
         self.peak_slow_checks = 0
@@ -37,6 +40,8 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         async def auth(request):
             self.calls += 1
             self.auth_slots.append(request.match_info['platform'])
+            if self.generation and request.headers.get('X-Maintenance-Generation') != self.generation:
+                return web.Response(status=403)
             cookie = request.headers.get('Cookie')
             if cookie == 'mb=burst':
                 self.slow_checks += 1
@@ -64,6 +69,10 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         directory.mkdir()
 
         async def rfb(reader, writer):
+            if self.generation:
+                if await reader.readline() != (self.generation + '\n').encode():
+                    writer.close()
+                    return
             writer.write(b'READY\nsynthetic display')
             await writer.drain()
             try:
@@ -86,6 +95,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         cfg = dict(origin='https://example.test', base='/test/', assets=str(root / 'assets'),
                    web_socket=str(root / 'web.sock'), run_dir=str(root), profiles_file='synthetic')
         self.gateway = TestServer(gateway.app_for(cfg))
+        self.cfg = cfg
         await self.gateway.start_server()
         self.addAsyncCleanup(self.gateway.close)
         self.session = ClientSession()
@@ -106,6 +116,21 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                                           headers=self.headers)
         self.assertEqual(response.status, 403)
         await response.read()
+
+    async def test_managed_generation_in_link_web_auth_and_live_stream(self):
+        self.cfg['account_lifecycle'] = True
+        self.generation = 'a' * 32
+        for suffix in ('', 'x/', 'b' * 32 + '/'):
+            async with self.session.get(self.gateway.make_url(self.path + suffix), headers=self.headers) as response:
+                self.assertEqual(response.status, 403)
+        path = self.path + self.generation + '/'
+        async with self.session.get(self.gateway.make_url(path), headers=self.headers) as response:
+            self.assertEqual(response.status, 200)
+        async with self.session.ws_connect(self.gateway.make_url(path + 'ws'), headers=self.headers,
+                                           origin='https://example.test') as ws:
+            self.assertEqual(await ws.receive_bytes(), b'synthetic display')
+            self.generation = 'b' * 32
+            self.assertIn((await asyncio.wait_for(ws.receive(), 5)).type, (WSMsgType.CLOSE, WSMsgType.CLOSED))
 
     async def test_websocket_full_duplex_and_live_revocation(self):
         url = self.gateway.make_url(self.path + 'ws')
@@ -271,6 +296,59 @@ class ProxyTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ProfileTests(unittest.TestCase):
+    def test_lease_rejects_retired_and_incomplete_generations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / 'lease').touch()
+            seed, target = '1' * 32, '2' * 32
+            data = dict(generation=seed, initial=seed, pending=None, allocatable=False)
+            (d / 'status.json').write_text(json.dumps(data))
+            request = dict(op='reset', expected_generation=seed, generation=target)
+            with lifecycle.viewer_lease(d, seed) as ok:
+                self.assertTrue(ok)
+                self.assertEqual(lifecycle.reset(d,d,d,request), {'state':'busy'})
+            with lifecycle.viewer_lease(d, target) as ok:
+                self.assertFalse(ok)
+            (d / 'status.json').write_text(json.dumps(data | {'pending': target}))
+            for value in (seed, target, ''):
+                with lifecycle.viewer_lease(d, value) as ok:
+                    self.assertFalse(ok)
+
+    @unittest.skipUnless(os.geteuid() == 0, 'fixture uses root-owned slot controls')
+    def test_reset_recovery_isolation_and_idempotent_ack(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = root / 'profile'
+            profile.mkdir()
+            (profile / 'chromium').mkdir()
+            (profile / 'chromium/sample').write_text('synthetic')
+            other = root / 'sibling'
+            other.write_text('untouched')
+            (profile / 'external-link').symlink_to(other)
+            control = root / 'slot'
+            initial = lifecycle.provision(control, False, 65534)
+            self.assertFalse(initial['account_allocatable'])
+            self.assertEqual(lifecycle.provision(control, True, 65534), initial)
+            self.assertTrue(lifecycle.provision(root / 'fresh', True, 65534)['account_allocatable'])
+            identity_key(root/'keys','youtube',65534)
+            key = root / 'keys/youtube'
+            previous_key = key.read_bytes()
+            seed, target = initial['account_generation'], 'a' * 32
+            request = dict(op='reset', expected_generation=seed, generation=target)
+            with patch.object(lifecycle, 'erase_profile', side_effect=OSError):
+                with self.assertRaises(OSError): lifecycle.reset(control, profile, key, request)
+            self.assertEqual(lifecycle.read_state(control)['pending'], target)
+            self.assertEqual(lifecycle.reset(control, profile, key, request | {'generation':'b'*32}), {'state':'stale'})
+            expected = {'state':'reset','generation':target}
+            self.assertEqual(lifecycle.reset(control, profile, key, request), expected)
+            self.assertFalse(list(profile.iterdir()))
+            self.assertEqual(other.read_text(),'untouched')
+            self.assertNotEqual(key.read_bytes(),previous_key)
+            (profile / 'next-owner').touch()
+            with lifecycle.viewer_lease(control, target) as admitted:
+                self.assertTrue(admitted)
+                self.assertEqual(lifecycle.reset(control,profile,key,request),expected)
+            self.assertTrue((profile / 'next-owner').is_file())
     def test_inventory_and_legacy_mapping(self):
         rows = inventory(4)
         slots = parse_inventory(rows)

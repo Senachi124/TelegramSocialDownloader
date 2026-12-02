@@ -9,7 +9,7 @@ from . import core, limits
 STATES = {'verified', 'identity_unavailable', 'forbidden', 'login_required', 'challenge', 'rate_limited', 'unknown'}
 FAILURES = {'', 'identity_unavailable', 'challenge', 'bot_verification', 'login_required', 'rate_limited', 'region_restricted',
             'network_error', 'unavailable', 'unknown', 'storage_error', 'extractor_error', 'unsupported_media',
-            'too_large', 'account_mismatch', 'forbidden', 'live_unsupported', 'story_unavailable', 'quota', 'busy'}
+            'too_large', 'account_mismatch', 'stale_profile', 'forbidden', 'live_unsupported', 'story_unavailable', 'quota', 'busy'}
 EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.gif', '.mp4', '.webm', '.mkv', '.mov', '.m4v'}
 MAX_FILES = 100
 MAX_TOTAL = 3 * 1024**3
@@ -41,8 +41,15 @@ def slot_platform(slot):
 
 
 def request(platform, value):
+    fenced = {}
+    if isinstance(value, dict) and 'generation' in value:
+        value = dict(value)
+        generation = value.pop('generation')
+        if not isinstance(generation, str) or not re.fullmatch('[0-9a-f]{32}', generation):
+            raise ValueError('Invalid profile generation')
+        fenced['generation'] = generation
     if value == {'op': 'check'}:
-        return value
+        return dict(value, **fenced)
     if not isinstance(value, dict) or set(value) != {'op', 'url', 'mode', 'preferences', 'subject'} or value['op'] != 'capture':
         raise ValueError('Invalid browser operation')
     url = core.validate_url(value['url'])
@@ -65,7 +72,7 @@ def request(platform, value):
         raise ValueError('Missing account identity')
     from .preferences import normalize
     prefs = normalize({platform: value['preferences']})[platform]
-    return dict(op='capture', mode=mode, url=url, preferences=prefs, subject=value['subject'])
+    return dict(op='capture', mode=mode, url=url, preferences=prefs, subject=value['subject'], **fenced)
 
 
 def packet(value):

@@ -1,0 +1,14 @@
+[Unit]
+Description=Private browser profile lifecycle socket for %i
+
+[Socket]
+ListenStream=/run/tsm-profile-lifecycle/%i.sock
+SocketUser=root
+SocketGroup=@WORKER_GROUP@
+SocketMode=0660
+DirectoryMode=0755
+Backlog=2
+RemoveOnStop=true
+
+[Install]
+WantedBy=sockets.target

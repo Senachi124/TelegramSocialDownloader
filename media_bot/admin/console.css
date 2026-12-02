@@ -57,6 +57,16 @@ button.secondary { background: white; border-color: #879da5; color: #224953 }
 button.danger { background: white; border-color: #b77b78; color: #922d2a }
 button + button { margin-inline-start: .25rem }
 .actions button { margin: 0 }
+.account-tabs { display: flex; flex-wrap: wrap; gap: .35rem; margin: 0 0 1.25rem }
+.account-tabs a { padding: .5rem .85rem; border-radius: .4rem; color: var(--muted); text-decoration: none }
+.account-tabs a[aria-current], .account-tabs a:hover { background: var(--tint); color: var(--teal) }
+.account-tabs a[aria-current] { font-weight: 700 }
+.account-card { border-block-start: 1px solid var(--line); padding: 1rem 0 }
+.account-card h3 { margin: 0 }
+.account-card p, .account-card > form { margin: .5rem 0 }
+.account-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .8rem; margin-top: .65rem }
+.account-actions p { flex-basis: 100% }
+.browser-link { display: inline-flex; align-items: center; font-weight: 600; min-height: 2.75rem }
 .field-grid label { min-width: 0 }
 .notice, [role=alert], .callout { padding: .75rem 1rem; border-inline-start: 3px solid; border-radius: .25rem; margin: .75rem 0 }
 .notice { position: sticky; top: .4rem; z-index: 1; background: #e1f2e9; color: #174d38; box-shadow: 0 1px 4px #29463420 }

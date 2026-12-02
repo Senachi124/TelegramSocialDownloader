@@ -77,9 +77,8 @@ def request_check(platform, account_id, *, candidate_profile="", expected_revisi
                          or (candidate_profile and row.get('pending_profile')))), None)
     if not account or (candidate_profile and expected_revision != account["revision"]):
         raise ValueError('Unknown or disabled downloader account.')
-    if candidate_profile and any(other['id'] != account_id and other.get('browser_profile') == candidate_profile
-                                 for other in pool['items']):
-        raise ValueError('That profile is bound to another account.')
+    if candidate_profile and (account.get('owned_profile') != candidate_profile or account.get('browser_state') != 'ready'):
+        raise ValueError('Verify only this account’s own browser.')
     key = (platform, account_id)
     now = time.time()
     def queue(db):
@@ -199,7 +198,12 @@ def run_next():
 
 
 def run_requests(stop):
+    from . import profile_ownership
     while not stop.is_set():
+        try:
+            profile_ownership.reset_next()
+        except (ValueError, OSError, KeyError):
+            logging.getLogger(__name__).warning('Browser cleanup queue delayed')
         try:
             run_next()
         except Exception as error:

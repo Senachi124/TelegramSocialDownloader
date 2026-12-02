@@ -25,10 +25,12 @@ def probe(row, account):
     recovered_commit = (candidate and current and account['enabled'] and revision == row['revision'] + 1)
     if revision != row['revision'] and not recovered_commit:
         return 'cancelled', 0
-    if (not account['enabled'] and not (candidate and account.get('pending_profile'))) or not slot:
+    if ((not account['enabled'] and not (candidate and account.get('pending_profile')))
+            or not slot or slot != account.get('owned_profile')):
         return 'cancelled', 0
     observed = time.time()
-    outcome = profile_client.check(platform, slot)
+    generation = account.get('profile_generation', '')
+    outcome = profile_client.check(platform, slot, generation)
     state = outcome['state']
     if state == 'busy':
         return 'deferred', outcome['retry_at']
@@ -49,12 +51,15 @@ def probe(row, account):
         expected = dict(platform=platform, id=account['id'], revision=revision, expected_result_at=account['last_result_at'])
         if state == 'verified':
             reply = core.rpc(core.SECRET_SOCKET, '/accounts', dict(expected, action='bind-profile',
-                             browser_profile=slot, browser_subject=outcome['subject'], compare_only=bool(current)))
+                             browser_profile=slot, browser_subject=outcome['subject'], compare_only=bool(current),
+                             profile_generation=generation))
             if reply.get('ok'):
                 revision = reply['revision']
                 if current and not login_health.recover_verified(platform, account, revision):
                     return 'cancelled', 0
             elif reply.get('reason') == 'identity_mismatch':
+                if not current and account.get('cookie_set'):
+                    return 'identity_mismatch', 0
                 state = 'identity_mismatch'
             else:
                 return 'cancelled', 0

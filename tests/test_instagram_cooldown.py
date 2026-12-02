@@ -73,6 +73,13 @@ class InstagramCooldownTests(unittest.TestCase):
         self.assertEqual(self.limits.result_reason(result), reason)
         self.assertEqual(self.limits.active_cooldown(), (until, reason))
 
+    def test_owner_report_blocks_workers_and_preserves_a_longer_existing_cooldown(self):
+        until, reason = RequestWindow(self.root / 'instagram-api-rate.sqlite3').block(3600, 'http_429')
+        self.assertEqual(self.limits.pause_after_browser_limit(), (until, reason))
+        self.assertEqual(self.limits.active_cooldown(), (until, reason))
+        with self.assertRaises(WindowBlocked):
+            RequestWindow(self.root / 'instagram-api-rate.sqlite3').reserve()
+
     def test_gallery_http_429_reaches_result_and_persistent_gate(self):
         import requests
         from gallery_dl import job
@@ -153,3 +160,6 @@ class InstagramCooldownTests(unittest.TestCase):
                 response.read.return_value = b'{"message":"feedback_required"}'
                 self.assertEqual(cookie_refresh.check(cookies, '123', detailed_limit=True), (reason, None))
                 self.assertEqual(cookie_refresh.check(cookies, '123'), ('rate_limited', None))
+                if status == 429:
+                    response.getheader.return_value = '3600'
+                    self.assertEqual(cookie_refresh.check(cookies, '123', detailed_limit=True), ('http_429', 3600))

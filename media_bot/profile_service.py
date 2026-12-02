@@ -1,7 +1,7 @@
 """Socket-activated operation for exactly one service-managed login profile."""
 import asyncio
 import fcntl
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 import json
 import os
 from pathlib import Path
@@ -16,6 +16,38 @@ import tempfile
 import time
 
 from . import profile_protocol as wire
+
+
+LIFECYCLE = Path('/slot-lifecycle')
+
+
+@contextmanager
+def ownership_lease(generation):
+    # Before the optional host upgrade, only a migrated legacy binding can send
+    # a generation-less operation. Once provisioned, unversioned requests stop.
+    if not LIFECYCLE.exists():
+        yield 'stale_profile' if generation else ''
+        return
+    try:
+        stream = (LIFECYCLE / 'lease').open('rb')
+    except OSError:
+        yield 'stale_profile'
+        return
+    with stream:
+        try:
+            fcntl.flock(stream.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield 'busy'
+            return
+        try:
+            with (LIFECYCLE / 'status.json').open('rb') as source:
+                raw = source.read(2049)
+            state = json.loads(raw) if len(raw) <= 2048 else {}
+            matches = (isinstance(state, dict) and generation and state.get('generation') == generation
+                       and 'pending' in state and not state['pending'])
+        except (OSError, ValueError):
+            matches = False
+        yield '' if matches else 'stale_profile'
 
 
 async def bridge(client, downstream):
@@ -73,16 +105,18 @@ def output(root, result, capture):
     if state == 'verified' and not subject:
         state = 'unknown'
     header = {'state': state, 'subject': subject}
+    if state == 'rate_limited':
+        until = result.get('retry_at')
+        if type(until) in (int, float) and 0 < until < float('inf'):
+            header['retry_at'] = min(until, time.time() + 86400)
     if not capture:
         return header, []
     failure = result.get('failure') or ''
     if failure not in wire.FAILURES or result.get('code', 1) and not failure:
         failure = 'unknown'
-    header.update(failure=failure, files=[], retry_at=0)
+    header.update(failure=failure, files=[])
+    header.setdefault('retry_at', 0)
     header.update(wire.capture_diagnostic(result.get('profile_diagnostic')))
-    until = result.get('retry_at', 0)
-    if type(until) in (int, float) and 0 < until <= time.time() + 86400:
-        header['retry_at'] = until
     opened = []
     try:
         if state == 'verified' and not failure:
@@ -123,7 +157,11 @@ async def operation(peer, slot, proxy):
         except BlockingIOError:
             await loop.sock_sendall(peer, wire.packet({'state': 'unknown', 'failure': 'busy', 'files': []}))
             return
-        await execute(peer, platform, op, proxy)
+        with ownership_lease(op.get('generation', '')) as stopped:
+            if stopped:
+                await loop.sock_sendall(peer, wire.packet({'state': 'unknown', 'failure': stopped, 'files': []}))
+                return
+            await execute(peer, platform, op, proxy)
 
 
 async def execute(peer, platform, op, proxy):

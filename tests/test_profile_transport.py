@@ -32,6 +32,11 @@ class ProfileTransportTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 wire.request('youtube', bad)
 
+    def test_sign_in_check_transmits_rate_limit_deadline(self):
+        limited = {'state': 'rate_limited', 'subject': '', 'retry_at': 3700}
+        with patch.object(service.time, 'time', return_value=100):
+            self.assertEqual(service.output(self.root, limited, False), (limited, []))
+
     def test_manifest_only_releases_named_regular_media(self):
         media = self.root / 'test.jpg'
         media.write_bytes(b'mock')

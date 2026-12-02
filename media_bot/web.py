@@ -96,7 +96,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             cookies = self.cookies()
             signed_in = session(cookies.get('mb_session'))
             if not signed_in:
-                return self.redirect(c.BASE+'login')
+                return self.redirect(c.BASE + ('login?maintenance=1' if route == 'accounts' else 'login'))
             hidden = layout.hidden_field('csrf',signed_in['csrf'])
             if route=='users':
                 offset = parse_qs(path.query).get('offset',['0'])[0]
@@ -155,7 +155,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         with c.db() as db:
             db.execute('INSERT INTO sessions VALUES (?,?,?)',(c.digest(token),now+TTL,secrets.token_urlsafe(32)))
             db.execute('DELETE FROM attempts WHERE address=?',(address,))
-        destination = c.BASE + ('maintenance/' if form.get('maintenance') == '1' else '')
+        destination = c.BASE + ('accounts' if form.get('maintenance') == '1' else '')
         return self.redirect(destination,[self.cookie('mb_session',token),self.cookie('mb_login_csrf','',0)])
 
     def do_POST(self):
@@ -181,18 +181,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if length > 4096 or content_type.split(';')[0].lower() != 'application/x-www-form-urlencoded':
                     return self.respond(400, 'Invalid maintenance form')
                 try:
-                    data = parse_form(content_type, self.rfile.read(length), unique_fields=True)
+                    form = parse_form(content_type, self.rfile.read(length), unique_fields=True)
                 except FormError:
                     return self.respond(400, 'Invalid maintenance form')
-                return maintenance_console.post(self, route, data, cookies, signed_in, csrf_matches)
+                return maintenance_console.post(self, route, form, cookies, signed_in, csrf_matches)
             if not signed_in:
                 return self.respond(401, layout.page('Session expired',
                     f'<p>Sign in to continue editing settings.</p><a href="{c.BASE}login">Sign in again</a>'))
-            if route == 'account' and content_type.lower().startswith('multipart/form-data'):
-                # Only the YouTube editor accepts files. Keep its return link if decoding fails.
-                form = {'platform': 'youtube'}
-            form = parse_form(content_type, self.rfile.read(length), allow_upload=route=='account',
-                              unique_fields=route=='subscriptions')
+            try:
+                form = parse_form(content_type, self.rfile.read(length), allow_upload=route=='account',
+                                  unique_fields=route in ('subscriptions', 'account'))
+            except FormError as error:
+                if route == 'account' and getattr(error, 'platform', '') in ('instagram', 'youtube'):
+                    form = {'platform': error.platform}
+                raise
             if not csrf_matches(form.get('csrf'),signed_in['csrf']):
                 return self.respond(403,'Expired form')
             if route=='fanclub-test':

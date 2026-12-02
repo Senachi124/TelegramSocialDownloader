@@ -129,9 +129,11 @@ def _bind_profile(data, pool, account, request):
             or not isinstance(subject, str) or not re.fullmatch('[0-9a-f]{64}', subject)):
         raise ValueError('Invalid profile verification')
     current = account and account['revision'] == revision
-    if compare and (not current or account.get('browser_profile') != slot):
+    if not current or (compare and account.get('browser_profile') != slot):
         return {'ok': False, 'reason': 'superseded'}
-    if not current or slot not in browser_profiles.configured():
+    if compare and 'expected_result_at' in request and account['last_result_at'] != request['expected_result_at']:
+        return {'ok': False, 'reason': 'superseded'}
+    if slot not in browser_profiles.configured():
         raise ValueError('Profile or account is unavailable')
     if account.get('browser_profile') == slot:
         if not hmac.compare_digest(account.get('browser_subject', ''), subject):
@@ -191,6 +193,9 @@ def report(data,request):
     if request.get('platform') == 'instagram':
         allowed += ('http_429', 'upstream_restriction')
     if outcome not in allowed:raise ValueError('Invalid status')
+    if 'expected_result_at' in request and (not a or a['revision'] != request.get('revision')
+            or a['last_result_at'] != request['expected_result_at']):
+        return {'ok': False, 'reason': 'superseded'}
     # A result from an in-flight old Cookie must not poison a newly updated Cookie.
     if a and a['revision']==request.get('revision'):
         a.update(last_result=outcome,last_result_at=time.time())

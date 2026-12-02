@@ -21,7 +21,7 @@ def configured():
         raise ValueError('Invalid browser profile registry')
     data = json.loads(raw)
     rows = data.get('profiles') if isinstance(data, dict) else None
-    if not isinstance(rows, list) or len(rows) > 64:
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 64:
         raise ValueError('Invalid browser profile registry')
     result = {}
     for row in rows:

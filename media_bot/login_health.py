@@ -77,11 +77,16 @@ def request_check(platform, account_id, *, candidate_profile="", expected_revisi
                          or (candidate_profile and row.get('pending_profile')))), None)
     if not account or (candidate_profile and expected_revision != account["revision"]):
         raise ValueError('Unknown or disabled downloader account.')
+    if candidate_profile and any(other['id'] != account_id and other.get('browser_profile') == candidate_profile
+                                 for other in pool['items']):
+        raise ValueError('That profile is bound to another account.')
     key = (platform, account_id)
     now = time.time()
     def queue(db):
         old = db.execute('SELECT * FROM account_check_requests WHERE platform=? AND account_id=?', key).fetchone()
         pending = old and old['state'] in ('queued', 'running')
+        if pending and old['revision'] == account['revision'] and old['candidate_profile'] and not candidate_profile:
+            return _public_request(old)
         if old and old['revision'] == account['revision'] and old['candidate_profile'] == candidate_profile and (pending or old['retry_at'] > now):
             return _public_request(old)
         count = db.execute("SELECT count(*) FROM account_check_requests WHERE state IN ('queued','running')").fetchone()[0]

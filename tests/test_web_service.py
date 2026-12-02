@@ -246,7 +246,13 @@ class WebServiceTests(unittest.TestCase):
             self.assertEqual(self.c.rpc(self.c.SECRET_SOCKET, '/accounts', dict(bind, revision=2, browser_subject='f' * 64))['reason'], 'identity_mismatch')
             write.assert_not_called()
         self.assertEqual(self.c.rpc(self.c.SECRET_SOCKET, '/youtube-refresh/snapshot', {'id': key}), {})
-        self.assertIn('Downloads use browser profile <strong>youtube-2</strong>', self.request('maintenance/', cookie=owner)[1])
+        page = self.request('maintenance/', cookie=owner)[1]
+        self.assertIn('Downloads use browser profile <strong>youtube-2</strong>', page)
+        self.assertIn('Add browser account', page)
+        self.assertEqual(self.request(route, cookie=owner, form={'csrf': csrf, 'platform': 'youtube', 'label': 'Pending'})[0], 303)
+        self.assertIn('Add browser account', self.request('maintenance/', cookie=owner)[1])
+        items = self.c.rpc(self.c.SECRET_SOCKET, '/accounts')['youtube']['items']
+        self.assertEqual([(a['enabled'], a['pending_profile']) for a in items], [(True, False), (False, True)])
 
     def test_maintenance_retry_only_resumes_bound_verified_login_failures(self):
         from media_bot.admin import account_maintenance

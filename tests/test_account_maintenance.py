@@ -64,8 +64,8 @@ class AccountMaintenanceTests(unittest.TestCase):
                                  lambda raw, domain: {'fixture': raw})
         key = self.item['id']
         edit('save', id=key, label='Renamed')
-        with self.assertRaises(ValueError):
-            edit('bind-profile', id=key, browser_profile='instagram', revision=1)
+        self.assertEqual(edit('bind-profile', id=key, browser_profile='instagram', revision=1),
+                         {'ok': False, 'reason': 'superseded'})
         self.assertEqual(accounts.select(self.private, {'platform': 'instagram', 'id': key})['cookies'],
                          {'example': 'synthetic-secret'})
         reply = edit('bind-profile', id=key, browser_profile='instagram', revision=2)

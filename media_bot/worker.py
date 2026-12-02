@@ -330,21 +330,25 @@ def _pause_for_browser(job, account_id):
     transition(job, accounts.BROWSER_WAIT, state='paused', account_id=account_id)
 
 
-def _accept_capture(job, credential):
+def _accept_capture(job, credential, result):
     platform = job['platform']
     if platform not in ('instagram', 'youtube') or not credential or not credential.get('id'):
         return True
     pool = c.rpc(c.SECRET_SOCKET, '/accounts')[platform]
     item = next((a for a in pool['items'] if a['id'] == credential['id']), None)
+    if item and (item.get('pending_profile') or (item.get('browser_profile') and not credential.get('browser_profile'))):
+        _pause_for_browser(job, credential['id'])
+        return False
     if item and item['enabled']:
-        if item.get('pending_profile') or (item.get('browser_profile') and not credential.get('browser_profile')):
-            _pause_for_browser(job, credential['id'])
-            return False
         if credential.get('browser_profile'):
             if item.get('browser_profile') == credential['browser_profile'] and item['revision'] == credential['revision']:
                 return True
         elif item['cookie_set']:
-            return True
+            revision = credential['revision']
+            if platform == 'youtube' and result.get('youtube_updated_revision') == revision + 1:
+                revision += 1
+            if item['revision'] == revision:
+                return True
     transition(job, 'Download sign-in method or account changed. Retry the job.', state='paused')
     return False
 
@@ -464,7 +468,7 @@ def download(job):
     disk_ok();status(job,label+' 下載中（使用已保存 Cookie）' if platform=='tiktok' else label+' 下載中')
     result=capture(job,cookies)
     if result is None or cancelled(job):return False
-    if not _accept_capture(job, credential):
+    if not _accept_capture(job, credential, result):
         return False
     from . import preferences
     preferences.record_notice(job['id'],result.get('preference_notice'))
@@ -597,7 +601,7 @@ def process_batch(job):
                 transition(job,str(error),state='paused');return
             raise
         if result is None or cancelled(job):return
-        if not _accept_capture(job, credential):
+        if not _accept_capture(job, credential, result):
             return
         from . import preferences
         preferences.record_notice(job['id'],result.get('preference_notice'))

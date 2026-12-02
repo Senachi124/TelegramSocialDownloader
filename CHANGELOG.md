@@ -3,6 +3,7 @@
 ## 1.2.3.dev18 — 2026-12-02
 
 - Save the selected noVNC browser immediately on each account. Downloads for that account resume after browser verification or an explicit return to its saved cookies. The account card shows the previous verification and identifies provider redirects when that information is available.
+- Discard captures from an older sign-in revision when the owner changes credentials during a download.
 
 ## 1.2.3.dev17 — 2026-12-02
 

@@ -92,6 +92,7 @@ class ProfileBindingTests(unittest.TestCase):
                 self.assertFalse(profile_jobs.latest(platform, key))
                 self.adapter.assert_not_called()
                 self.edit('disable', platform=platform, id=key, revision=2)
+                self.assertEqual(core.rpc(core.SECRET_SOCKET, '/select', selection), {'cookies': {}, 'waiting_account': key})
                 with self.assertRaises(ValueError):
                     profile_jobs.request_update(platform, key, slot, 3)
                 with self.assertRaises(ValueError):
@@ -193,6 +194,10 @@ class ProfileBindingTests(unittest.TestCase):
         with core.db() as db:
             self.assertFalse(db.execute("SELECT 1 FROM files WHERE job='inflight'").fetchone())
         self.assertEqual(core.job_by_id('inflight')['message'], accounts.BROWSER_WAIT)
+        old = {'id': key, 'revision': 1, 'cookies': {'sessionid': 'fixture'}}
+        self.edit('restore-cookies', id=key, revision=2)
+        with patch.object(worker, 'status'):
+            self.assertFalse(worker._accept_capture(core.job_by_id('inflight'), old, {}))
 
     def test_failed_switch_diagnostic_is_bound_to_its_request(self):
         key = self.edit('save', label='Test', cookie='sessionid=example; csrftoken=sample')['id']

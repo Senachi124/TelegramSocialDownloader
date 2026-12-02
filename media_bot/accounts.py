@@ -232,9 +232,13 @@ def select(data,request):
     # account that becomes unavailable must never silently downgrade to public.
     if request.get('platform') in ('threads','youtube') and not key and not p['items']:
         return {'cookies':{},'public':True}
-    scoped=[a for a in p['items'] if a['enabled']]
-    if key:scoped=[a for a in scoped if a['id']==key]
+    scoped=p['items']
+    if key:
+        scoped=[a for a in scoped if a['id']==key]
+        if scoped and scoped[0].get('pending_profile'):
+            return {'cookies': {}, 'waiting_account': key}
     elif p['policy']=='primary':scoped=[a for a in scoped if a['id']==p['primary']]
+    scoped=[a for a in scoped if a['enabled']]
     candidates=[a for a in scoped if not a.get('pending_profile') and
                 (a['cookies'] or a.get('browser_profile')) and a['last_result']!='auth_required']
     if not candidates:

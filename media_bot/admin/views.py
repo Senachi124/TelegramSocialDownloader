@@ -291,10 +291,9 @@ def _account_record(platform, prefix, item, primary, maintenance=None, *, checks
     else:
         source = 'Imported cookies'
     body += f'<p><strong>Download sign-in method</strong> · {source}</p>'
-    if maintenance:
-        body += f'<p>{account_maintenance.STATUS_TEXT[maintenance["status"]]} · {escape(result)}</p>'
-    else:
-        body += f'<p>{escape(result)}</p>'
+    status = account_maintenance.STATUS_TEXT[maintenance['status']] if maintenance else ''
+    detail = ' · '.join(dict.fromkeys(filter(None, (status, result))))
+    body += f'<p>{escape(detail)}</p>'
     if platform in ('instagram', 'youtube'):
         body += '<div class="account-actions">' + _browser_controls(platform, item, entry, gateway) + '</div>'
     if maintenance:

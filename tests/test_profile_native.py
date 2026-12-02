@@ -133,6 +133,8 @@ class NativeProfile(unittest.TestCase):
     def test_known_upstream_limit_honors_retry_after(self):
         self.ig_transport(data={'message': 'rate limit'}, code=429, retry_after='3600')
         with patch.object(native.time, 'time', return_value=100):
+            check = native.check('instagram')
+            self.assertEqual(check, {'state': 'rate_limited', 'subject': '', 'retry_at': 3700})
             result = native.capture('instagram', IG_URL, 'post', {'_profile_subject': self.subject}, self.root)
         self.assertEqual((result['failure'], result['retry_at'], result['media_attempts']), ('rate_limited', 3700, 0))
 

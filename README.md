@@ -22,7 +22,7 @@ Download media in Telegram and receive subscriptions from connected services. Th
 | Users and groups | Review requests, approve or revoke users, set the access policy and manage registered groups. The configured owner has additional Telegram controls. |
 | Takaneko subscriptions | Save a Fanclub refresh token, test the connection and manage subscribed recipients. |
 | Error log | Read the latest 100 entries for failed, partial or paused downloads, Telegram push errors and provider health reports. Each entry shows its source, message and time when known. |
-| Account pools | Import or update platform cookies, enable or disable an account, select a primary account or rotation policy, and test an account against a supplied post. |
+| Accounts | Choose imported cookies or a dedicated noVNC browser for each Instagram and YouTube account. Manage sign-in, switch the primary account or rotation policy, and test downloads. |
 | API credentials | Set up the Telegram Local Bot API and add, rotate or disable translation API keys. |
 | Bot connection | Add or replace the bot token, check the connection, enable polling, set media limits and manage owner failure alerts. Each form saves its own settings. |
 
@@ -59,7 +59,7 @@ flowchart TD
 
 Install on your own server, then use **Deploy to production** in your fork to select a release for that installation. Publishing and service activation have separate controls. See the [deployment guide](docs/deployment.md).
 
-The optional [noVNC server browser](docs/maintenance-desktop.md) has its own host installation and update procedure. See [Instagram and YouTube maintenance](docs/maintenance.md) to pair a Grok Bot, sign in on the host, check review dates and retry a verified account.
+The owner manages browser sign-in, cookies and review dates from **Accounts**. The optional noVNC server has a separate host installation and update procedure. [Account maintenance](docs/maintenance.md) · [noVNC host installation](docs/maintenance-desktop.md)
 
 ## Install
 
@@ -92,7 +92,7 @@ The official Telegram API is the default. A self-hosted Local Bot API increases 
 
 Put media and temporary files on the same filesystem under `MEDIA_BOT_DATA`. The worker checks available space before downloading. Set `MEDIA_BOT_STORAGE_UUID` to require a specific filesystem. Run `telegram-social-downloader --env-file .env refresh-cookies` periodically to check enabled Instagram and YouTube sessions.
 
-For YouTube, successful downloads and scheduled checks can save new cookies from YouTube after it confirms the session is signed in. Replacing cookies or disabling the account takes precedence over an in-flight update. If the login expires or is revoked, upload a fresh `cookies.txt` under **Account pools → YouTube → Edit account**.
+For YouTube accounts using imported cookies, successful downloads and scheduled checks can save verified cookie updates. If the login expires, open the account in **Accounts** and upload a fresh Netscape `cookies.txt`. For a browser-backed account, sign in again through its noVNC link and verify the browser on the same account card.
 
 ### Takaneko Fanclub
 

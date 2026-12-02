@@ -1,5 +1,6 @@
 """Scoped web routes for the paired maintenance computer."""
 import os
+import re
 import secrets
 import time
 from datetime import datetime, timezone
@@ -51,14 +52,15 @@ def _entry(handler, cookies):
     return _page(handler, 'Maintenance sign-in', body, headers)
 
 
-def _owner_controls(csrf):
+def _owner_controls(session_fields):
     fields = views.field('code', 'Pairing code from the NotSena computer',
                          attrs='required minlength="12" maxlength="13" autocomplete="off"')
     body = '<section><h2>NotSena devices</h2><p>Approve only the code shown on the intended computer.</p>'
-    body += _form('approve', csrf, 'Approve device', fields)
+    body += views.form(START + 'approve', session_fields, fields + views.button('Approve device'))
     for device in access.authorized_devices():
         detail = f'Paired {_when(device["approved"])} · expires {_when(device["expires"])}'
-        body += _form('revoke', csrf, 'Revoke device', f'<p>{detail}</p>' + views.hidden_field('device', device['id']))
+        body += views.form(START + 'revoke', session_fields + views.hidden_field('device', device['id']),
+                           f'<p>{detail}</p>' + views.button('Revoke device'))
     return body + '</section>'
 
 
@@ -66,16 +68,14 @@ def _can_connect():
     return Path(os.environ.get('MEDIA_BOT_MAINTENANCE_GATEWAY', '/run/tsm-gateway/web.sock')).is_socket()
 
 
-def _account_controls(row, csrf, requests, owner):
+def account_checks(row, session_fields, requests, owner):
     fields = views.hidden_field('platform', row['platform']) + views.hidden_field('id', row['id'])
     check = requests.get((row['platform'], row['id']))
     body = ''
-    if row.get('browser_profile'):
-        body += f'<p>Downloads use browser profile <strong>{escape(row["browser_profile"])}</strong>.</p>'
     if check:
         status = escape(check['state'].replace('_', ' ').capitalize())
         if check.get('candidate_profile'):
-            body += f'<p>Browser profile verification ({escape(check["candidate_profile"])}): {status} · {_when(check["requested_at"])}'
+            body += f'<p>Browser sign-in verification: {status} · {_when(check["requested_at"])}'
         else:
             body += f'<p>Downloader sign-in check: {status} · {_when(check["requested_at"])}'
         if check.get('candidate_profile'):
@@ -83,6 +83,7 @@ def _account_controls(row, csrf, requests, owner):
                 'identity_unavailable': 'The browser is signed in, but the provider did not identify its account. Check which account or channel is active in this profile.',
                 'identity_mismatch': 'Another account is signed in. Switch back to the account originally linked to this profile.',
                 'challenge': 'The provider requested additional verification. Open this profile in noVNC to review it.',
+                'http_429': 'Instagram limited requests. Wait before retrying and keep this account’s current sign-in method.',
                 'forbidden': 'The provider refused the sign-in check from this server.',
                 'unverified': 'The downloader could not confirm the account in this browser profile.',
             }.get(check['state'])
@@ -96,80 +97,20 @@ def _account_controls(row, csrf, requests, owner):
     if owner and row['status'] == 'login_required' and row.get('browser_profile'):
         body += '<p>Sign in again in the bound browser profile and check this downloader account.</p>'
     elif owner and row['status'] == 'login_required':
-        body += f'<p>Update this downloader account in <a href="{c.BASE}accounts">Account pools</a>, then check again.</p>'
+        body += '<p>Import fresh cookies for this downloader account, then check again.</p>'
     available = not check or (check['state'] not in ('queued', 'running') and
                               (check.get('retry_at') or 0) <= time.time())
     if row['enabled'] and available:
-        body += _form('check', csrf, 'Check downloader sign-in', fields)
+        body += views.form(START + 'check', session_fields + fields, views.button('Check downloader sign-in', kind='secondary'))
     if row['status'] == 'verified':
-        body += _form('retry', csrf, 'Retry eligible jobs', fields)
+        body += views.form(START + 'retry', session_fields + fields, views.button('Retry eligible jobs', kind='secondary'))
     return body
 
 
-def _dashboard(csrf, owner, paired_access):
-    from . import account_maintenance
+def incident_history(paired_access):
     from .. import maintenance_incidents
 
-    try:
-        rows = account_maintenance.list_accounts()
-    except (OSError, ValueError, KeyError):
-        rows = None
-    try:
-        profiles = browser_profiles.configured()
-        registry_error = False
-    except (OSError, ValueError):
-        profiles = {}
-        registry_error = True
-    body = '<section><h2>Server browser sign-in</h2>'
-    if registry_error:
-        body += '<p role="alert">Browser profile settings are unavailable.</p>'
-    if _can_connect():
-        if paired_access and not owner:
-            instructions = ('<li>Open the assigned platform below from your paired computer.</li>'
-                            '<li>When the platform asks you to sign in, the owner takes control and completes '
-                            'the password and verification steps in the remote browser.</li>')
-        else:
-            instructions = ('<li>Open Instagram or YouTube below.</li><li>Sign in to that platform in the remote '
-                            'browser and complete any verification it requests.</li>')
-        body += ('<ol>' + instructions + '<li>Close the remote tab when finished. Reopen the same platform '
-                 'to check the saved sign-in.</li></ol>')
-        desktops = {p: accounts.LABELS[p] for p in ('instagram', 'youtube')
-                    if p not in profiles and not registry_error}
-        if owner:
-            desktops.update((slot, profile['label']) for slot, profile in profiles.items())
-        for slot, label in desktops.items():
-            body += f'<p><a href="{c.BASE}{START}desktop/{slot}/">Open {escape(label)} in noVNC</a></p>'
-    else:
-        body += '<p>The server browser gateway is offline or has not been installed.</p>'
-    body += '</section>'
-    body += '<section><h2>Downloader accounts</h2>'
-    if profiles:
-        body += ('<p>Sign in to the intended account in its browser profile and close the remote tab. '
-                 'Choose that profile below to verify its sign-in and use it for eligible downloads. '
-                 'Cookie-based accounts keep using their imported credentials until verification succeeds.</p>')
-    else:
-        body += ('<p>Each check verifies the credentials saved for that downloader account. '
-                 'The remote browser maintains its own sign-in.</p>')
-    if rows is None:
-        body += '<p role="alert">The account service is unavailable. Try again after it recovers.</p>'
-    else:
-        requests = login_health.check_requests()
-        taken = {row['browser_profile'] for row in rows if row.get('browser_profile')}
-        def controls(row):
-            body = _account_controls(row, csrf, requests, owner)
-            if owner and profiles:
-                body += views.profile_binding(row, views.hidden_field('csrf', csrf), profiles, taken)
-            return body
-        body += account_maintenance.render_accounts(rows, controls)
-        if owner and profiles:
-            available = {p['platform'] for p in profiles.values()}
-            choices = ''.join(f'<option value="{p}">{accounts.LABELS[p]}</option>' for p in sorted(available))
-            enroll = ('<label>Platform<select name="platform">' + choices + '</select></label>'
-                      + views.field('label', 'Downloader account name', attrs='required maxlength="60"'))
-            body += _form('add-profile-account', csrf, 'Add browser account', enroll)
-    if owner:
-        body += f'<p><a href="{c.BASE}accounts">Import or update downloader cookies over HTTPS</a></p>'
-    body += '</section><section><h2>Login incident history</h2>'
+    body = '<details><summary>Login incident history</summary>'
     incidents = maintenance_incidents.recent()
     if not incidents:
         body += '<p>No login incidents have been recorded.</p>'
@@ -178,12 +119,61 @@ def _dashboard(csrf, owner, paired_access):
         delivery = f' · webhook {escape(event["notification"])}' if paired_access else ''
         body += (f'<p>{escape(event["platform"].title())} · {state} · opened {_when(event["opened"])} · '
                  f'{escape(event["id"])}{delivery}</p>')
-    body += '</section>'
-    if owner:
-        if paired_access:
-            body += _owner_controls(csrf)
-        return body + f'<p><a href="{c.BASE}">Return to the service homepage</a></p>'
-    return body
+    return body + '</details>'
+
+
+def owner_extras(session_fields):
+    paired_access = access.paired_access_enabled()
+    return incident_history(paired_access) + (_owner_controls(session_fields) if paired_access else '')
+
+
+def _operator_dashboard(csrf):
+    from . import account_maintenance
+
+    body = '<section><h2>Downloader accounts</h2>'
+    try:
+        pools = c.rpc(c.SECRET_SOCKET, '/accounts')
+        rows = account_maintenance.list_accounts(pools)
+        requests = login_health.check_requests()
+        session_fields = views.hidden_field('csrf', csrf)
+        body += account_maintenance.render_accounts(rows, lambda row: account_checks(row, session_fields, requests, False))
+        if _can_connect():
+            profiles = browser_profiles.configured()
+            for platform in access.PLATFORMS:
+                if (platform not in profiles and not pools[platform].get('managed_browsers')
+                        and not any(row.get('browser_profile') == platform for row in rows)):
+                    body += f'<p><a href="{c.BASE}{START}desktop/{platform}/">Open {accounts.LABELS[platform]} in noVNC</a></p>'
+    except (OSError, ValueError, KeyError):
+        body += '<p role="alert">Account information is temporarily unavailable.</p>'
+    return body + '</section>' + incident_history(True)
+
+
+def _desktop_authorization(handler, slot, owner, operator):
+    platform = slot.partition('-')[0]
+    if not browser_profiles.valid_slot(platform, slot):
+        return handler.respond(404)
+    if not (owner or operator):
+        return handler.respond(403)
+    try:
+        profiles = browser_profiles.configured()
+        pool = c.rpc(c.SECRET_SOCKET, '/accounts')[platform]
+    except (OSError, ValueError, KeyError):
+        return handler.respond(403)
+    profile = profiles.get(slot)
+    generation = handler.headers.get('X-Maintenance-Generation', '')
+    assigned = [item for item in pool['items'] if slot in (item.get('owned_profile'), item.get('browser_profile'))]
+    if generation:
+        permitted = (owner and profile and re.fullmatch('[0-9a-f]{32}', generation)
+                     and len(assigned) == 1 and assigned[0].get('owned_profile') == slot
+                     and assigned[0].get('browser_state') == 'ready'
+                     and assigned[0].get('profile_generation') == generation)
+        return handler.respond(204 if permitted else 403)
+    if profile or assigned or pool.get('managed_browsers'):
+        return handler.respond(403)
+    # Pre-registry pilot deployments had only the two platform-named desktops.
+    if slot != platform:
+        return handler.respond(404)
+    return handler.respond(204)
 
 
 def get(handler, route, cookies, owner):
@@ -193,30 +183,18 @@ def get(handler, route, cookies, owner):
     operator = access.session(cookies) if paired_access else None
     if route.startswith(START + 'desktop-auth/'):
         slot = route.removeprefix(START + 'desktop-auth/')
-        profiles = browser_profiles.configured()
-        if slot in profiles:
-            return handler.respond(204 if owner else 403)
-        if slot not in access.PLATFORMS:
-            return handler.respond(404)
-        if operator and not owner:
-            # Removing a slot from the registry must not turn a bound owner
-            # profile back into a legacy paired-operator desktop.
-            try:
-                pool = c.rpc(c.SECRET_SOCKET, '/accounts')[slot]
-            except (OSError, ValueError, KeyError):
-                return handler.respond(403)
-            if any(row.get('browser_profile') == slot for row in pool['items']):
-                return handler.respond(403)
-        return handler.respond(204 if owner or operator else 403)
+        return _desktop_authorization(handler, slot, owner, operator)
     if route != START:
         return handler.respond(404)
     if not (owner or operator):
         if not paired_access:
             return handler.redirect(c.BASE + 'login?maintenance=1')
         return _entry(handler, cookies)
-    csrf = (owner or operator)['csrf']
-    return handler.respond(200, views.page('Account maintenance', _dashboard(csrf, bool(owner), paired_access),
-                           signed_in=True, maintenance_only=not owner, route=START,
+    if owner:
+        return handler.redirect(c.BASE + 'accounts')
+    csrf = operator['csrf']
+    return handler.respond(200, views.page('Account maintenance', _operator_dashboard(csrf),
+                           signed_in=True, maintenance_only=True, route=START,
                            session_fields=views.hidden_field('csrf', csrf)))
 
 
@@ -255,18 +233,25 @@ def post(handler, route, form, cookies, owner, csrf_matches):
         if not owner:
             return handler.respond(403)
         platform = form.get('platform')
-        profiles = browser_profiles.configured()
-        if platform not in access.PLATFORMS or not any(p['platform'] == platform for p in profiles.values()):
+        if platform not in access.PLATFORMS:
             return handler.respond(400, 'Unknown browser platform.')
         if action == 'add-profile-account':
-            c.rpc(c.SECRET_SOCKET, '/accounts', {'action': 'add-pending-profile', 'platform': platform, 'label': form.get('label', '')})
+            from .actions import edit_account
+            edit_account({'action': 'add-pending-profile', 'platform': platform, 'label': form.get('label', '')})
         else:
             from .. import profile_jobs
-            slot, key = form.get('slot', ''), form.get('id', '')
-            if not key or slot not in profiles or profiles[slot]['platform'] != platform:
-                return handler.respond(400, 'Unknown browser profile.')
+            key = form.get('id', '')
+            row = next((item for item in c.rpc(c.SECRET_SOCKET, '/accounts')[platform]['items']
+                        if item['id'] == key), None)
+            if not row or not row.get('owned_profile') or row.get('browser_state') != 'ready':
+                return handler.respond(409, 'The browser for this account is unavailable.')
+            slot = row['owned_profile']
+            if 'slot' in form and form['slot'] != slot:
+                return handler.respond(400, 'This browser does not belong to the account.')
             try:
                 revision = int(form.get('revision', ''))
+                if revision != row['revision']:
+                    raise ValueError
                 profile_jobs.request_update(platform, key, slot, revision)
             except ValueError:
                 return handler.respond(409, 'This profile cannot be verified now. Reload the account and check its status.')
@@ -299,4 +284,8 @@ def post(handler, route, form, cookies, owner, csrf_matches):
         resume_accounts(platform, key, only_assigned=True)
     else:
         return handler.respond(404)
+    if owner:
+        platform = form.get('platform')
+        target = f'accounts?platform={platform}#{platform}' if platform in access.PLATFORMS else 'accounts'
+        return handler.redirect(c.BASE + target)
     return handler.redirect(c.BASE + START)

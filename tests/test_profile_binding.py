@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 with tempfile.TemporaryDirectory() as bootstrap, patch.dict(os.environ, {'MEDIA_BOT_DATA': bootstrap}):
-    from media_bot import broker, browser_profiles, core, login_health, profile_client, profile_jobs
+    from media_bot import broker, browser_profiles, core, login_health, profile_client, profile_jobs, profile_ownership
 
 
 class ProfileBindingTests(unittest.TestCase):
@@ -16,7 +16,8 @@ class ProfileBindingTests(unittest.TestCase):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         registry = root / 'profiles.json'
         registry.write_text(json.dumps({'profiles': [
-            dict(platform='instagram', id=slot, label=slot) for slot in ('instagram', 'instagram-2', 'instagram-3')]}))
+            dict(platform='instagram', id=slot, label=slot, account_allocatable=True, account_generation=f'{index:032x}')
+            for index, slot in enumerate(('instagram', 'instagram-2', 'instagram-3'), 1)]}))
         self.enterContext(patch.dict(os.environ, {'MEDIA_BOT_SECRET_DIR': str(root / 'vault'),
                                                  'MEDIA_BOT_MAINTENANCE_PROFILES': str(registry)}, clear=True))
         self.enterContext(patch.object(core, 'DATA', root))
@@ -33,7 +34,13 @@ class ProfileBindingTests(unittest.TestCase):
         self.adapter = self.enterContext(patch.object(profile_client, 'check', return_value={'state':'verified', 'subject':'a' * 64}))
 
     def edit(self, action, **fields):
-        return core.rpc(core.SECRET_SOCKET, '/accounts', dict(platform='instagram', action=action, **fields))
+        if action == 'bind-profile':
+            fields.setdefault('profile_generation', self.account(fields['id'])['profile_generation'])
+        answer = core.rpc(core.SECRET_SOCKET, '/accounts', dict(platform='instagram', action=action, **fields))
+        if action in ('save', 'add-pending-profile') and not fields.get('id'):
+            with patch.object(profile_ownership, '_reset', return_value='reset'):
+                profile_ownership.reset_next()
+        return answer
 
     def selected(self, key):
         return core.rpc(core.SECRET_SOCKET, '/select', {'platform': 'instagram', 'id': key})
@@ -69,22 +76,18 @@ class ProfileBindingTests(unittest.TestCase):
         self.assertFalse(self.account(pending)['enabled'])
         self.assertNotIn('id', self.selected(pending))
 
-    def test_owner_request_survives_ordinary_check_and_inflight_candidate_replacement(self):
+    def test_inflight_request_cannot_be_replaced_with_another_slot(self):
         key = self.edit('save', label='Old', cookie='sessionid=example; csrftoken=sample')['id']
         self.update(key, 'instagram', 1)
         self.assertEqual(login_health.request_check('instagram', key)['candidate_profile'], 'instagram')
         def choose_second(*args):
             self.clock.return_value += 1
-            self.update(key, 'instagram-2', 1)
+            with self.assertRaises(ValueError):
+                self.update(key, 'instagram-2', 1)
             return {'state':'verified', 'subject':'b' * 64}
         self.adapter.side_effect = choose_second
-        self.assertEqual(self.run_check(key), 'queued')
-        self.assertFalse(self.account(key)['browser_profile'])
-        self.assertEqual(profile_jobs.latest('instagram', key)['candidate_profile'], 'instagram-2')
-        self.adapter.side_effect = None
-        self.later()
         self.assertEqual(self.run_check(key), 'verified')
-        self.assertEqual(self.selected(key)['browser_profile'], 'instagram-2')
+        self.assertEqual(self.selected(key)['browser_profile'], 'instagram')
         with self.assertRaises(ValueError):
             self.update(key, 'instagram-3', 1)
 
@@ -133,7 +136,7 @@ class ProfileBindingTests(unittest.TestCase):
         self.assertEqual(self.run_check(key), 'cancelled')
         self.assertEqual(self.account(key)['last_result'], 'auth_required')
         self.later()
-        self.update(key, 'instagram-2', 2)
+        self.update(key, 'instagram', 2)
         def later_edit(*args):
             self.edit('save', id=key, revision=2, label='Owner update', use_cookies='1',
                       cookie='sessionid=new; csrftoken=new')

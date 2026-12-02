@@ -1,0 +1,38 @@
+[Unit]
+Description=Reset one retired maintenance browser profile for %i
+
+[Service]
+User=root
+Group=root
+RootDirectory=@ROOTFS@
+MountAPIVFS=yes
+BindReadOnlyPaths=/opt/telegram-maintenance:/opt/desktop
+BindPaths=/var/lib/telegram-maintenance/%i:/profile
+BindPaths=/var/lib/telegram-maintenance/lifecycle/%i:/slot-lifecycle
+BindPaths=/etc/telegram-maintenance/identity-keys/%i:/profile-identity.key
+Environment=PROFILE_WORKER_GID=@WORKER_GID@
+ExecStart=/usr/bin/python3 -EsB /opt/desktop/lifecycle.py %i
+PrivateNetwork=yes
+PrivatePIDs=yes
+PrivateIPC=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallFilter=~@mount @reboot @swap @raw-io @debug
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_FOWNER CAP_CHOWN
+UMask=0077
+LimitCORE=0
+TimeoutStopSec=5s
+RuntimeMaxSec=2min
+MemoryMax=96M
+TasksMax=4
+StandardOutput=null
+StandardError=null

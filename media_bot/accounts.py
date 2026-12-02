@@ -6,7 +6,7 @@ import hmac
 import re
 import secrets
 import time
-from . import browser_profiles
+from . import browser_profiles, profile_ownership
 
 PLATFORMS=('instagram','tiktok','twitter','threads','youtube')
 DOWNLOAD_PLATFORMS=PLATFORMS
@@ -51,11 +51,14 @@ def public_summary(data):
         if platform in ('instagram', 'youtube'):
             public['browser_profile'] = account.get('browser_profile', '')
             public['pending_profile'] = bool(account.get('pending_profile'))
+            public.update(profile_ownership.summary(data, account))
         if platform == 'youtube':
             public['auth_cookie_expires_at'] = youtube_cookies.auth_cookie_deadline(account['cookies'])
         return public
 
     return {platform:{'primary':p['primary'],'policy':p['policy'],
+            **({'managed_browsers': any(browser_profiles.valid_slot(platform, slot) for slot in data.get('profile_slots', {}))}
+               if platform in profile_ownership.PLATFORMS else {}),
             'items':[summarize(platform, a) for a in p['items']]}
             for platform in PLATFORMS for p in [pool(data,platform)]}
 
@@ -81,6 +84,10 @@ def edit(data,request,parse):
             if len(p['items'])>=32:raise ValueError('Each platform supports up to 32 accounts')
             a=dict(id=secrets.token_hex(12),label=label,enabled=not pending,cookies=cookies or {},
                    revision=1,updated=0 if pending else now,last_used=0,last_result='unknown',last_result_at=0)
+            if request['platform'] in profile_ownership.PLATFORMS:
+                inventory = browser_profiles.configured()
+                if inventory and not profile_ownership.reserve(data, inventory, request['platform'], a):
+                    raise profile_ownership.CapacityError('No clean browser is currently available for this platform')
             if pending:
                 a['pending_profile'] = True
             p['items'].append(a)
@@ -90,8 +97,10 @@ def edit(data,request,parse):
                 if request.get('use_cookies') != '1' or 'revision' not in request:
                     raise ValueError('Confirm the switch to saved cookies')
                 a.pop('browser_profile', None)
-                a.pop('browser_subject', None)
-                a.pop('pending_profile', None)
+                if a.pop('pending_profile', None):
+                    a['enabled'] = True
+                    if not p['primary']:
+                        p['primary'] = a['id']
             if not cookies and a['label'] != label and request['platform'] in ('instagram', 'youtube'):
                 a['revision'] += 1
             a['label']=label
@@ -104,6 +113,9 @@ def edit(data,request,parse):
             p['primary']=key
         elif action=='delete':
             if a['enabled'] or p['primary']==key:raise ValueError('Disable the account first')
+            if a.get('owned_profile') and 'revision' not in request:
+                raise ValueError('Reload this account before removing its browser')
+            profile_ownership.retire(data, a)
             p['items'].remove(a)
         else:
             enabled = action == 'enable'
@@ -129,14 +141,20 @@ def _bind_profile(data, pool, account, request):
             or not isinstance(subject, str) or not re.fullmatch('[0-9a-f]{64}', subject)):
         raise ValueError('Invalid profile verification')
     current = account and account['revision'] == revision
-    if not current or (compare and account.get('browser_profile') != slot):
+    if not current or account.get('owned_profile') != slot or (compare and account.get('browser_profile') != slot):
+        return {'ok': False, 'reason': 'superseded'}
+    generation = profile_ownership.summary(data, account)['profile_generation']
+    if (data['profile_slots'][slot]['state'] != 'assigned'
+            or request.get('profile_generation', '') != generation):
         return {'ok': False, 'reason': 'superseded'}
     if compare and 'expected_result_at' in request and account['last_result_at'] != request['expected_result_at']:
         return {'ok': False, 'reason': 'superseded'}
     if slot not in browser_profiles.configured():
         raise ValueError('Profile or account is unavailable')
+    if account.get('browser_subject') and not hmac.compare_digest(account['browser_subject'], subject):
+        return {'ok': False, 'reason': 'identity_mismatch'}
     if account.get('browser_profile') == slot:
-        if not hmac.compare_digest(account.get('browser_subject', ''), subject):
+        if not account.get('browser_subject'):
             return {'ok': False, 'reason': 'identity_mismatch'}
         return {'ok': True, 'id': account['id'], 'revision': revision, 'browser_profile': slot, 'changed': False}
     if (not (account['enabled'] or account.get('pending_profile'))
@@ -152,7 +170,7 @@ def _bind_profile(data, pool, account, request):
     return {'ok': True, 'id': account['id'], 'revision': revision + 1, 'browser_profile': slot, 'changed': True}
 
 
-def update_primary(data,platform,cookies):
+def update_primary(data,platform,cookies,*,bootstrap=False):
     p=pool(data,platform)
     a=next((a for a in p['items'] if a['id']==p['primary']),None)
     if a:
@@ -163,6 +181,10 @@ def update_primary(data,platform,cookies):
         if len(p['items'])>=32:raise ValueError('Select a primary account')
         a=dict(id=secrets.token_hex(12),label='Primary account',enabled=True,cookies=cookies,
                revision=1,updated=time.time(),last_used=0,last_result='unknown',last_result_at=0)
+        if platform in profile_ownership.PLATFORMS:
+            inventory = browser_profiles.configured()
+            if inventory and not profile_ownership.reserve(data, inventory, platform, a) and not bootstrap:
+                raise profile_ownership.CapacityError('No clean browser is currently available for this platform')
         p['items'].append(a);p['primary']=a['id']
     sync_legacy(data)
 
@@ -181,7 +203,8 @@ def select(data,request):
     a['last_used']=time.time()
     selected = {k:a[k] for k in ('id','revision','cookies')}
     if a.get('browser_profile'):
-        selected.update(browser_profile=a['browser_profile'], browser_subject=a['browser_subject'], cookies={})
+        selected.update(browser_profile=a['browser_profile'], browser_subject=a['browser_subject'], cookies={},
+                        profile_generation=profile_ownership.summary(data, a)['profile_generation'])
     return selected
 
 

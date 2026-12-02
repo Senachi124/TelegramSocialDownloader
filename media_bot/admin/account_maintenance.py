@@ -54,7 +54,7 @@ def list_accounts(pools=None):
     return records
 
 
-def _date(stamp):
+def date(stamp):
     if not stamp:
         return 'Unknown'
     try:
@@ -66,10 +66,10 @@ def _date(stamp):
 
 
 def dates(row):
-    return ('<dl><dt>Last credential update</dt><dd>' + _date(row['updated_at'])
-            + '</dd><dt>Last verified sign-in for these credentials</dt><dd>' + _date(row['verified_at'])
-            + '</dd><dt>Last stored sign-in cookie expires</dt><dd>' + ('Managed by the browser' if row.get('browser_profile') else _date(row['expires_at']))
-            + '</dd><dt>Next review</dt><dd>' + (_date(row['review_at']) if row['enabled'] else 'Disabled')
+    return ('<dl><dt>Last credential update</dt><dd>' + date(row['updated_at'])
+            + '</dd><dt>Last verified sign-in for these credentials</dt><dd>' + date(row['verified_at'])
+            + '</dd><dt>Last stored sign-in cookie expires</dt><dd>' + ('Managed by the browser' if row.get('browser_profile') else date(row['expires_at']))
+            + '</dd><dt>Next review</dt><dd>' + (date(row['review_at']) if row['enabled'] else 'Disabled')
             + '</dd></dl>')
 
 

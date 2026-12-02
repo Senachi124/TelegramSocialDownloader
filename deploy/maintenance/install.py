@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 
 from platforms import DOMAINS
+from lifecycle import provision
 from profiles import MAX_VIEWERS, REGISTRY, inventory, platform_for, read_inventory
 
 HERE = Path(__file__).resolve().parent
@@ -233,8 +234,8 @@ def install(args):
         raise ValueError('Refusing to remove previously provisioned accounts')
     cfg = {'origin': args.origin, 'base': args.base, 'web_socket': args.web_socket,
            'gateway_socket': '/run/tsm-gateway/web.sock', 'assets': str(root / 'opt/novnc'),
-           'run_dir': '/run', 'profiles_file': str(REGISTRY)}
-    sources = ('gateway.py', 'platforms.py', 'profiles.py', 'browser.py', 'egress.py', 'viewer.js', 'viewer.html')
+           'run_dir': '/run', 'profiles_file': str(REGISTRY), 'account_lifecycle': bool(ops)}
+    sources = ('gateway.py', 'platforms.py', 'profiles.py', 'lifecycle.py', 'browser.py', 'egress.py', 'viewer.js', 'viewer.html')
     if args.expand_only:
         if (not previous or json.loads((ETC / 'gateway.json').read_text()) != cfg or
                 any((APP / name).read_bytes() != (HERE / name).read_bytes() for name in sources)):
@@ -253,7 +254,8 @@ def install(args):
         if any(subprocess.run(['systemctl', 'is-active', '--quiet', u]).returncode == 0
                for u in ('tsm-gateway.service', *(f'tsm-browser@{s}.service' for s in slots),
                          *(f'tsm-browser@{s}.socket' for s in slots if s not in PLATFORMS),
-                         *(f'tsm-profile-op@{s}.{ext}' for s in slots for ext in ('service', 'socket') if ops))):
+                         *(f'{svc}@{s}.{ext}' for svc in ('tsm-profile-op', 'tsm-profile-lifecycle')
+                           for s in slots for ext in ('service', 'socket') if ops))):
             raise ValueError('Close the viewers, then stop the maintenance gateway, browser sockets and services before updating')
     for directory in (APP, STATE, ETC, STATE / 'control'):
         directory.mkdir(parents=True, exist_ok=True, mode=0o755)
@@ -286,13 +288,15 @@ def install(args):
         publish(ETC / 'gateway.json', json.dumps(cfg, indent=2) + '\n')
         publish(ETC / 'nginx-location.conf', nginx_location(args.base, args.origin))
     substitutions = {'ROOTFS': str(root), 'PROXY_GROUP': args.proxy_group, 'WEB_GROUP': args.web_group,
-                     'APPARMOR': apparmor, 'PLATFORM': '%i'}
+                     'APPARMOR': apparmor, 'PLATFORM': '%i',
+                     'LIFECYCLE_BIND': ('Environment=TSM_MANAGED=1\nBindReadOnlyPaths=/var/lib/telegram-maintenance/lifecycle/%i:/slot-lifecycle' if ops else '')}
     templates = ['tsm-gateway.service', 'tsm-egress@.service', 'tsm-browser@.service',
                  'tsm-browser@.socket', 'tsm-browsers.slice']
     if ops:
         operation_root()
         substitutions.update(ops)
-        templates.extend(('tsm-profile-op@.socket', 'tsm-profile-op@.service'))
+        templates.extend(('tsm-profile-op@.socket', 'tsm-profile-op@.service',
+                          'tsm-profile-lifecycle@.socket', 'tsm-profile-lifecycle@.service'))
     for name in templates:
         text = render_unit((HERE / name).read_text(), substitutions)
         if args.expand_only:
@@ -301,11 +305,16 @@ def install(args):
         else:
             publish(UNITS / name, text)
     activated = []
-    for slot, platform in slots.items():
+    existing = {row['id']: row for row in json.loads(REGISTRY.read_text())['profiles']} if previous else {}
+    for row in registry['profiles']:
+        slot, platform = row['id'], row['platform']
         if args.expand_only and slot in previous:
+            if ops:
+                row.update({k: existing[slot][k] for k in ('account_allocatable','account_generation')})
             continue
         identity = account('tsm-' + slot)
         state = STATE / slot
+        fresh = False
         try:
             state.mkdir(mode=0o700)
         except FileExistsError:
@@ -315,6 +324,7 @@ def install(args):
                 raise ValueError(f'Unexpected owner or permissions for {state}')
         else:
             os.chown(state, identity.pw_uid, identity.pw_gid)
+            fresh = True
         if slot != platform:
             for service in ('tsm-browser', 'tsm-profile-op') if ops else ('tsm-browser',):
                 unit = render_unit((HERE / f'{service}@.service').read_text(), substitutions | {'PLATFORM': platform})
@@ -322,7 +332,8 @@ def install(args):
             activated.append(f'tsm-browser@{slot}.socket')
         if ops:
             identity_key(ETC / 'identity-keys', slot, identity.pw_gid)
-            activated.append(f'tsm-profile-op@{slot}.socket')
+            row.update(provision(STATE / 'lifecycle' / slot, fresh, identity.pw_gid))
+            activated.extend((f'tsm-profile-op@{slot}.socket', f'tsm-profile-lifecycle@{slot}.socket'))
     run('systemctl', 'daemon-reload')
     if activated:
         run('systemctl', 'enable', '--now', *activated)

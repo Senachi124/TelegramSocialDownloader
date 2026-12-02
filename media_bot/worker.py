@@ -312,9 +312,11 @@ def _select_account(job, platform):
     cookies = credential.get('cookies', {})
     job.pop('browser_profile', None)
     job.pop('browser_subject', None)
+    job.pop('profile_generation', None)
     if credential.get('browser_profile'):
         job['browser_profile'] = credential['browser_profile']
         job['browser_subject'] = credential['browser_subject']
+        job['profile_generation'] = credential['profile_generation']
     if cookies or job.get('browser_profile'):
         c.update(job['id'], account_id=credential['id'])
         job['account_id'] = credential['id']

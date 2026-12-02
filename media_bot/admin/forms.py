@@ -28,6 +28,7 @@ def parse_form(content_type, raw, *, allow_upload=False, unique_fields=False):
 
     fields = {}
     upload = None
+    upload_field = None
     allowed_fields = {'csrf', 'platform', 'action', 'id', 'label', 'cookie', 'policy', 'revision', 'use_cookies'}
     try:
         headers = f'Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n'.encode('ascii')
@@ -45,14 +46,15 @@ def parse_form(content_type, raw, *, allow_upload=False, unique_fields=False):
                 raise ValueError()
             value = data.decode('utf-8-sig')
             if part.get_filename() is not None:
-                if name != 'youtube_cookie_file' or upload is not None:
+                if name not in ('youtube_cookie_file', 'instagram_cookie_file') or upload_field is not None:
                     raise ValueError()
-                upload = value
+                upload_field, upload = name, value
             elif name in allowed_fields:
                 fields[name] = value
             else:
                 raise ValueError()
-        if fields.get('platform') != 'youtube':
+        platform = fields.get('platform')
+        if platform not in ('youtube', 'instagram') or (upload_field and upload_field != platform + '_cookie_file'):
             raise ValueError()
     except (UnicodeError, TypeError):
         raise FormError('Supply a UTF-8 cookies.txt file.') from None
@@ -61,6 +63,8 @@ def parse_form(content_type, raw, *, allow_upload=False, unique_fields=False):
 
     if upload and upload.strip():
         if fields.get('cookie', '').strip():
-            raise FormError('Choose either an upload or pasted cookies.')
+            error = FormError('Choose either an upload or pasted cookies.')
+            error.platform = platform
+            raise error
         fields['cookie'] = upload
     return fields

@@ -17,6 +17,7 @@ BindReadOnlyPaths=/opt/telegram-maintenance:/opt/desktop
 BindReadOnlyPaths=/etc/telegram-maintenance/@PLATFORM@.json:/etc/chromium/policies/managed/maintenance.json
 BindReadOnlyPaths=/run/tsm-egress-@PLATFORM@:/egress
 BindReadOnlyPaths=/var/lib/telegram-maintenance/control:/control
+@LIFECYCLE_BIND@
 BindPaths=/run/tsm-%i:/bridge /var/lib/telegram-maintenance/%i:/profile
 ReadWritePaths=+/profile +/bridge
 ExecStart=/usr/bin/python3 -B /opt/desktop/browser.py %i

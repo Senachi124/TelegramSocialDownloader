@@ -722,7 +722,10 @@ def _run(platform, target=None, mode=None, preferences=None, root=None):
 
 def check(platform):
     result = _run(platform)
-    return {'state': result['state'], 'subject': result['subject']}
+    check_result = {'state': result['state'], 'subject': result['subject']}
+    if result['state'] == 'rate_limited':
+        check_result['retry_at'] = result['retry_at']
+    return check_result
 
 
 def capture(platform, canonical_url, mode, preferences, root):

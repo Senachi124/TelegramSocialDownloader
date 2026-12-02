@@ -7,6 +7,7 @@ import time
 from requests.cookies import RequestsCookieJar
 
 from .. import accounts, core, login_health
+from .limits import extend_cooldown
 from .policy import RequestWindow, WindowBlocked
 
 
@@ -91,9 +92,7 @@ def run(account_id=None, revision=None):
         try:
             limiter.reserve()
         except WindowBlocked as blocked:
-            if account_id is not None:
-                from .limits import extend_cooldown
-                extend_cooldown(blocked.until, blocked.reason)
+            extend_cooldown(blocked.until, blocked.reason)
             counts['deferred'] += 1
             break
         except ValueError:
@@ -112,10 +111,9 @@ def run(account_id=None, revision=None):
         started = time.time()
         status, fresh = check(jar, identity, detailed_limit=True)
         if status in ('http_429', 'upstream_restriction', 'rate_limited'):
-            blocked = limiter.block(reason='unknown' if status == 'rate_limited' else status)
-            if account_id is not None:
-                from .limits import extend_cooldown
-                extend_cooldown(*blocked)
+            delay = fresh if status == 'http_429' and fresh is not None else 900
+            blocked = limiter.block(delay, reason='unknown' if status == 'rate_limited' else status)
+            extend_cooldown(*blocked)
             counts['rate_limited'] += 1
             break
         if status == 'updated':

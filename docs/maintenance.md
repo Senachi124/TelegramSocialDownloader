@@ -1,56 +1,29 @@
 # Instagram and YouTube maintenance
 
-### 本人手動管理
+## 本人手動管理
 
-將網站服務的環境變數 `MEDIA_BOT_MAINTENANCE_PAIRED_ACCESS` 設為 `0`，再於下次啟動該網站服務時載入。開啟 `/media-bot/maintenance/` 後以原有管理員帳戶登入。每個已安裝的瀏覽器設定檔可供一個下載帳戶使用。
+在 HTTPS 管理介面開啟 **Accounts** (`/media-bot/accounts`)，選擇 Instagram 或 YouTube。每張帳戶卡顯示該帳戶正在使用的登入來源、上次驗證及下次覆核日期。已儲存的登入資料仍然有效時，可繼續使用原來源。
 
-1. 開啟指定設定檔的 noVNC 連結，在 Instagram 或 YouTube 確認帳戶身分，然後關閉遠端分頁。
-2. 在現有下載帳戶選擇該設定檔，按 **Use and verify this profile**。如要新增帳戶，先填寫名稱並按 **Add browser account**。新帳戶會等待驗證。
-3. 驗證成功後，該帳戶會顯示已綁定的設定檔，下載器會在支援的工作中使用這個登入。切換前的 Cookie 匯入資料會從帳戶池清除。驗證失敗時會保留原設定。之後可用 **Check downloader sign-in** 複查。
+1. **使用瀏覽器**。在目標帳戶開啟其專屬 noVNC，在平台網站登入。完成後關閉遠端分頁，再回到該帳戶驗證瀏覽器。成功後，下載器會使用該設定檔，並清除先前匯入的 cookies。如果瀏覽器登入失敗，已有的 cookies 仍可繼續使用。
+2. **使用 cookies**。在同一帳戶選擇匯入。Instagram 接受 Cookie header 或 Netscape 格式；YouTube 支援貼上或上載 Netscape `cookies.txt`。從瀏覽器切回 cookies 時，需要提供新的匯入資料。帳戶仍保有原來的專屬瀏覽器。
+3. **新增與刪除**。在平台分頁新增帳戶，可使用自己的 cookies 或登入獨立瀏覽器。主機配置可用容量，已用盡時介面會提示。刪除前核對帳戶名稱並確認。服務會封鎖原有瀏覽器連結，等待作用中的瀏覽器或下載結束，再清除該帳戶在 VM 上的瀏覽資料。只有清理成功的瀏覽器才可重新分配。刪除操作只影響本服務內的帳戶。
+4. **更新登入**。使用瀏覽器的帳戶請重新開啟同一個 noVNC、登入原有平台身分，然後按驗證。每個瀏覽器只屬於一個帳戶。工作程序在下載前再次核對平台身分。
 
-如果在同一設定檔切換了平台帳戶，身分核對會失敗。請在該設定檔登入原帳戶，或為新身分選擇另一個設定檔並重新驗證。需要改回 Cookie 匯入時，在 **Account pools** 編輯該帳戶，勾選 **Switch this account to imported cookies** 並提供新的 Cookie。
+## Instagram 回應 HTTP 429
 
-Owner-only mode disables device enrollment and approvals and denies existing operator sessions access to the dashboard, desktop and account actions. The default value is `1` for installations using paired devices. Existing device registrations keep their original expiration dates. Outgoing routine notifications use their separate worker configuration.
+如果遠端桌面已顯示 Chromium，而頁面顯示 **HTTP ERROR 429**，Instagram 正在限制來自伺服器的請求。關閉 noVNC 分頁，在 Instagram 帳戶頁回報 429 並暫停請求。服務會保留目前登入來源，在冷卻期間延後新工作和登入檢查。已記錄的下次重試時間以香港時間顯示。排程登入檢查收到 429 後也會通知其他下載工作，並遵守平台提供的較長等候時間。冷卻結束後可用同一帳戶再開啟一次，平台決定實際恢復時間。
 
-### 已啟用裝置配對時登入
+## Sign-in checks and download checks
 
-1. 在 Grok 的 NotSena 電腦開啟服務的 `/media-bot/maintenance/`。選 **Request device pairing**，在你自己已登入的管理員瀏覽器核對畫面上的配對碼，然後選 **Approve device**。
-2. 返回 Grok 電腦，按 **Sign in after approval**，再按 **Open Instagram in noVNC** 或 **Open YouTube in noVNC**。如要求密碼、雙重驗證或手機批准，由你接手該畫面並完成。每次可開一個遠端畫面。
-3. 完成後關閉遠端頁籤。下次開啟同一平台會使用 VM1 原有的瀏覽器設定檔。**Account pools** 保留 HTTPS Cookie 匯入；維護頁另外列出下載器使用的憑證更新、核實及覆核日期。回到服務首頁可查看錯誤歷史。
+Open **Accounts** in the owner's HTTPS console. A registered host supplies one persistent browser per Instagram or YouTube account. The saved source changes after a successful browser check or a fresh cookie import. A verified browser binding stores its slot and an identity fingerprint. Subsequent captures compare the signed-in identity. To validate a specific media item, use the platform's **Test download** control with a link the account is allowed to access. A successful sign-in can coexist with a restricted media item.
 
-Open **Account pools → Account maintenance** in the HTTPS console. For a service mounted at `/media-bot/`, its maintenance entry is `/media-bot/maintenance/`. The existing owner-only cookie importer remains in **Account pools**. The service homepage shows recent download and platform errors. **Error log** contains the longer history.
+The console shows the most recent credential update and successful sign-in verification for the current revision in Hong Kong time. Review is due seven days after the applicable check or update, or earlier if the last stored sign-in cookie expires. The provider can request sign-in earlier. Previously unrecorded dates appear as unknown. Enable or disable accounts and select the pool's primary or rotation policy on the same page.
 
-## Pair NotSena
+Owners can request a sign-in check and retry eligible jobs after verification. The existing platform cooldown and thirty-minute job recovery policy apply. Jobs with uncertain delivery receipts are protected against duplicate sends. The homepage shows recent errors, and **Error log** contains the longer history.
 
-1. From the intended NotSena cloud computer, visit the fixed maintenance URL and choose **Request device pairing**. A short code appears for ten minutes.
-2. From a separate browser already signed into the service owner account, open **Account maintenance**. Enter the code displayed on the intended computer and choose **Approve device**.
-3. On NotSena's computer, choose **Sign in after approval**. The cookie is Secure, HttpOnly and scoped to the maintenance path. The device must explicitly sign in again after three days. Device registration expires after ninety days.
-4. To withdraw access, use **Revoke device** in the owner view. Revocation invalidates all its maintenance sessions and closes an active remote display on the gateway's next authorization check.
+## Optional paired operator
 
-The operator may see Instagram and YouTube account health and login incident history, open the two server-browser desktops, and retry recent eligible sign-in failures bound to a verified account. Service settings, credential import, other accounts and device approvals require owner sign-in. Grok Bots belonging to the same user can share cloud-browser sessions. Pair a computer whose other users and Bots you trust.
-
-## Sign in on VM1
-
-Install the [separate desktop package](maintenance-desktop.md), sign in to **Account maintenance**, and choose **Open Instagram in noVNC** or **Open YouTube in noVNC**. Each link opens a dedicated browser profile on the host for one assigned platform account. When the platform requests a password or identity check, the owner takes over the screen, completes the platform's normal sign-in, and returns control. The owner can also open the same maintenance URL from a trusted browser after the existing viewer disconnects. Store the credentials only in the platform's sign-in form. The service does not need them in a chat, issue, alert, URL or log.
-
-The browser profile keeps its own sign-in. An owner can bind an installed profile to a downloader account after verification. The broker records the slot, revision and a private digest used to check the provider account identity. Owner-registered profiles are accessible only through owner sign-in. Installations with the original two unregistered desktops can still use paired access. For a full download check, use an authorized item that requires the intended account.
-
-### Assign the browser to a downloader account
-
-1. In **Account maintenance**, open a numbered noVNC browser for the platform. Sign in to the intended provider account, then close the remote tab so Chromium finishes saving the profile.
-2. Under **Downloader accounts**, find the account by name. To add another one, choose the platform, enter a name and click **Add browser account**. The new account waits for verification before accepting jobs.
-3. In that account's **Downloader browser profile** menu, choose the browser you just used and click **Use and verify this profile**. Refresh the maintenance page to see the result. A successful check displays the assigned profile and the last verified time. A failed first-time check leaves the existing download credential active.
-4. For an additional account, repeat with a separate browser on the same platform. To renew a login, reopen the assigned profile, sign in as the same provider account, and verify it again. **Check downloader sign-in** also checks the current binding.
-
-The existing scheduled maintenance run also queues sign-in checks for enabled, linked accounts. The provider browser keeps its own login across restarts.
-
-The installed downloader uses its built-in Chromium profile authentication inside the service account that owns that profile. The broker stores the binding and an identity fingerprint. On a successful switch from imported cookies, it clears the previous imported credentials. The HTTPS cookie editor remains available to the owner. A **Test download** checks a specific authorized link separately from the sign-in check.
-
-## Review dates and job recovery
-
-The console displays the last credential update and the last successful sign-in check for that credential revision in Hong Kong time. An unknown historical date stays unknown. The seven-day review reminder is calculated from the applicable check or update; a platform can end access earlier. Review the platform's reported result before replacing credentials. Limits, transient network errors and login failures have different recovery paths.
-
-After a repair, select **Check downloader sign-in** for the affected account. Refresh the maintenance page to see the request time and outcome. Platform cooldowns apply to manual checks as well as scheduled checks. After verification, **Retry eligible jobs** considers assigned sign-in failures under the existing thirty-minute recovery policy. Jobs with uncertain delivery receipts are protected against duplicate sending. An owner may review longer operation history in the full Error log.
+Set `MEDIA_BOT_MAINTENANCE_PAIRED_ACCESS=0` on the web service for human-only maintenance. A host that explicitly enables paired operators can use the separate `/media-bot/maintenance/` operator interface. From the intended computer, select **Request device pairing**. An authenticated owner can approve the displayed code in account maintenance. Return to the operator computer and select **Sign in after approval**. The operator session lasts up to three days. Device approval expires after ninety days and can be revoked by the owner. Only the owner can manage account-bound browsers and import credentials.
 
 ## Grok instructions and notifications
 

@@ -1,4 +1,6 @@
 """Server-rendered Telegram service management pages."""
+import re
+import time
 from datetime import datetime
 from html import escape
 from importlib.resources import files
@@ -11,7 +13,7 @@ from . import account_maintenance
 
 STYLE = files(__package__).joinpath('console.css').read_text(encoding='utf-8')
 PAGES = {'': 'Bot connection', 'features': 'Features', 'users': 'Users & groups',
-         'subscriptions': 'Takaneko subscriptions', 'accounts': 'Account pools', 'keys': 'API credentials',
+         'subscriptions': 'Takaneko subscriptions', 'accounts': 'Accounts', 'keys': 'API credentials',
          'errors': 'Error log'}
 
 
@@ -183,8 +185,8 @@ def users(hidden, offset):
 
 def _credential_actions(item, primary, noun):
     label = item['label']
-    if item.get('pending_profile'):
-        return button('Delete', 'delete', kind='danger', aria_label=f'Delete {noun} {label}')
+    if noun == 'account' and item.get('pending_profile'):
+        return ''
     if item['enabled']:
         controls = ''
         if not primary:
@@ -193,7 +195,8 @@ def _credential_actions(item, primary, noun):
         controls += button('Disable', 'disable', kind='secondary', aria_label=f'Disable {noun} {label}')
     else:
         controls = button('Enable', 'enable', aria_label=f'Enable {noun} {label}')
-        controls += button('Delete', 'delete', kind='danger', aria_label=f'Delete {noun} {label}')
+        if noun != 'account':
+            controls += button('Delete', 'delete', kind='danger', aria_label=f'Delete {noun} {label}')
     return f'<div class="actions">{controls}</div>'
 
 
@@ -206,30 +209,35 @@ def _credential_state(enabled, primary):
 
 def _account_edit(platform, entry, item=None):
     label = accounts.LABELS[platform]
-    controls = field('label', 'Account name', value=item['label'] if item else '',
-                     attrs='maxlength="60" required')
+    importing = item is not None and platform in ('instagram', 'youtube')
+    controls = (hidden_field('label', item['label']) if importing else
+                field('label', 'Account name', value=item['label'] if item else '', attrs='maxlength="60" required'))
     if platform == 'youtube':
         hint = ('Paste a Netscape cookies.txt export or select the file below. '
                 'Active sessions save verified cookie updates automatically. If sign-in expires, upload a new export.')
+    elif platform == 'instagram':
+        hint = 'Paste a Cookie header or select a Netscape cookies.txt file.'
     elif platform == 'twitter':
         hint = 'Paste a Cookie header, browser cookie JSON or Netscape cookies.txt export.'
     else:
         hint = 'Paste a Cookie header or Netscape cookies.txt export.'
-    if item and (item.get('browser_profile') or item.get('pending_profile')):
-        hint += ' To use a cookie import for downloads, confirm the change below.'
-        controls += '<label><input type="checkbox" name="use_cookies" value="1"> Switch this account to imported cookies</label>'
+    if importing:
+        hint += ' Saving these cookies makes them the download sign-in method for this account.'
     elif item:
         hint += ' Leave blank to keep the saved cookies.'
-    required = ' required' if item is None and platform != 'youtube' else ''
+    required = ' required' if item is None and platform not in ('instagram', 'youtube') else ''
     hint_id = f'cookie-format-{platform}-{item["id"] if item else "new"}'
     controls += (f'<label>Cookies<textarea name="cookie" rows="3" autocomplete="off" spellcheck="false" '
                  f'aria-describedby="{escape(hint_id,quote=True)}"{required}></textarea></label>'
                  f'<p class="muted" id="{escape(hint_id,quote=True)}">{hint}</p>')
-    if platform == 'youtube':
-        controls += field('youtube_cookie_file', 'Upload cookies.txt', 'file', attrs='accept=".txt,text/plain"')
-    action_label = f'Save changes to {item["label"]}' if item else f'Add account for {label}'
-    controls += button('Save changes' if item else 'Add account', 'save', aria_label=action_label)
-    return form('account', entry, controls, multipart=(platform == 'youtube'))
+    if platform in ('instagram', 'youtube'):
+        controls += field(f'{platform}_cookie_file', 'Upload cookies.txt', 'file', attrs='accept=".txt,text/plain"')
+    if importing:
+        controls += button('Save and use imported cookies', 'import-cookies')
+    else:
+        action_label = f'Save changes to {item["label"]}' if item else f'Add account for {label}'
+        controls += button('Save changes' if item else 'Add account', 'save', aria_label=action_label)
+    return form('account', entry, controls, multipart=(platform in ('instagram', 'youtube')))
 
 
 _ACCOUNT_RESULTS = {
@@ -239,42 +247,80 @@ _ACCOUNT_RESULTS = {
 }
 
 
-def profile_binding(row, session_fields, profiles, taken):
-    if not row or not (row['enabled'] or row['status'] == 'pending_profile'):
-        return ''
-    bound = row.get('browser_profile')
-    options = []
-    for slot, profile in profiles.items():
-        if profile['platform'] == row['platform'] and (slot not in taken or slot == bound):
-            selected = ' selected' if slot == bound else ''
-            options.append(f'<option value="{slot}"{selected}>{escape(profile["label"])} ({slot})</option>')
-    if not options:
-        return ''
-    hidden = (session_fields + hidden_field('id', row['id']) + hidden_field('platform', row['platform'])
-              + hidden_field('revision', row['revision']))
-    controls = '<label>Downloader browser profile<select name="slot">' + ''.join(options) + '</select></label>'
-    return form('maintenance/use-profile', hidden, controls + button('Use and verify this profile'))
+def _browser_controls(platform, item, entry, gateway):
+    slot = item.get('owned_profile', '')
+    generation = item.get('profile_generation', '')
+    if not browser_profiles.valid_slot(platform, slot):
+        return '<p class="muted">A dedicated browser is currently unavailable for this account.</p>'
+    ordinal = slot.partition('-')[2] or '1'
+    body = f'<p><strong>Dedicated browser</strong> · {accounts.LABELS[platform]} {ordinal}</p>'
+    if item.get('browser_state') == 'waiting':
+        return body + (f'<p class="muted">Preparing this account’s browser. '
+                       f'<a href="{c.BASE}accounts?platform={platform}#{platform}">Refresh status</a></p>')
+    if (item.get('browser_state') != 'ready' or not isinstance(generation, str)
+            or not re.fullmatch('[0-9a-f]{32}', generation)):
+        return body + '<p class="muted">This browser is currently unavailable.</p>'
+    if gateway:
+        url = f'{c.BASE}maintenance/desktop/{slot}/{generation}/'
+        body += f'<a class="browser-link" href="{url}" target="_blank" rel="noopener">Open account browser ↗</a>'
+    else:
+        body += '<p class="muted">The browser gateway is offline.</p>'
+    if not item.get('browser_profile') and (item['enabled'] or item.get('pending_profile')):
+        body += form('maintenance/use-profile', entry, button('Verify and use dedicated browser'))
+        if item.get('cookie_set'):
+            body += '<p class="muted">Downloads continue using saved cookies until browser verification succeeds.</p>'
+    return body
 
 
-def _account_record(platform, prefix, item, primary, maintenance=None, binding=''):
+def _account_record(platform, prefix, item, primary, maintenance=None, *, checks=None, gateway=False, session_fields=''):
+    from . import maintenance_console
+
     entry = prefix + hidden_field('id', item['id']) + hidden_field('revision', item['revision'])
     label = escape(item['label'])
     result = _ACCOUNT_RESULTS.get(item['last_result'], 'Unknown')
     if platform == 'instagram' and item['last_result'] in ('http_429', 'upstream_restriction'):
         result = instagram_limit_message(item['last_result'], 'en')
-    result_text = f'{result} · Cookie revision {item["revision"]}'
-    if item.get('browser_profile'):
-        result = 'Sign in again in the bound browser profile' if item['last_result'] == 'auth_required' else result
-        result_text = f'{result} · Browser profile {item["browser_profile"]} · Revision {item["revision"]}'
-    elif item.get('pending_profile'):
-        result_text = 'Awaiting browser profile verification'
-    return ('<div class="record"><div class="record-info">'
-            + f'<strong>{label}</strong> ' + _credential_state(item['enabled'], primary)
-            + f'<p class="muted">{escape(result_text)}</p>'
-            + (account_maintenance.dates(maintenance) if maintenance else '') + '</div>'
-            + form('account', entry, _credential_actions(item, primary, 'account')) + '</div>' + binding
-            + f'<details><summary aria-label="Edit account {label}">Edit account</summary>'
-            + _account_edit(platform, entry, item) + '</details>')
+    if item.get('browser_profile') and item['last_result'] == 'auth_required':
+        result = 'Sign in again in this account’s browser'
+    body = (f'<article class="account-card"><div class="section-head"><h3>{label}</h3>'
+            + _credential_state(item['enabled'], primary) + '</div>')
+    if item.get('pending_profile'):
+        source = 'Awaiting browser verification'
+    elif item.get('browser_profile'):
+        source = 'Dedicated browser'
+    else:
+        source = 'Imported cookies'
+    body += f'<p><strong>Download sign-in method</strong> · {source}</p>'
+    if maintenance:
+        body += f'<p>{account_maintenance.STATUS_TEXT[maintenance["status"]]} · {escape(result)}</p>'
+    else:
+        body += f'<p>{escape(result)}</p>'
+    if platform in ('instagram', 'youtube'):
+        body += '<div class="account-actions">' + _browser_controls(platform, item, entry, gateway) + '</div>'
+    if maintenance:
+        body += maintenance_console.account_checks(maintenance, session_fields, checks or {}, True)
+        body += '<details><summary>Sign-in dates</summary>' + account_maintenance.dates(maintenance) + '</details>'
+    if platform in ('instagram', 'youtube'):
+        title = 'Use imported cookies' if item.get('browser_profile') or item.get('pending_profile') else 'Update imported cookies'
+        body += f'<details><summary>{title}</summary>' + _account_edit(platform, entry, item) + '</details>'
+        rename = field('label', 'Account name', value=item['label'], attrs='maxlength="60" required')
+        body += '<details><summary>Rename account</summary>' + form('account', entry, rename + button('Save name', 'save')) + '</details>'
+    else:
+        body += (f'<details><summary aria-label="Edit account {label}">Edit name or import cookies</summary>'
+                 + _account_edit(platform, entry, item) + '</details>')
+    controls = _credential_actions(item, primary, 'account')
+    if controls:
+        body += form('account', entry, controls)
+    if not item['enabled'] and not primary:
+        confirm = field('confirm_label', f'Type the account name “{label}” to confirm',
+                        attrs='required maxlength="60" autocomplete="off"')
+        warning = (' Its dedicated browser is retired immediately. Its data is erased after any active '
+                   'session finishes. Reassignment is possible only after cleanup succeeds.'
+                   if item.get('owned_profile') else '')
+        body += ('<details><summary>Delete account…</summary><p>This permanently removes this account.'
+                 + warning + '</p>' + form('account', entry, confirm + button('Delete account permanently', 'delete', kind='danger'))
+                 + '</details>')
+    return body + '</article>'
 
 
 def _pool_check(platform, hidden, polling, downloads):
@@ -299,55 +345,66 @@ def _pool_check(platform, hidden, polling, downloads):
 
 
 def pools(hidden, selected_platform=None):
-    from .. import features
+    from .. import features, login_health
+    from . import maintenance_console
 
     data = c.rpc(c.SECRET_SOCKET, '/accounts')
     flags = features.snapshot()
     polling = c.get_setting('enabled', False)
     health = {(row['platform'], row['id']): row for row in account_maintenance.list_accounts(data)}
-    sections = [f'<p><a href="{c.BASE}maintenance/">Sign-in status and review dates</a></p>']
-    try:
-        profiles = browser_profiles.configured()
-    except (OSError, ValueError):
-        profiles = {}
-        sections.append('<p role="alert">Browser profile settings are unavailable.</p>')
-    taken = {row['browser_profile'] for row in health.values() if row.get('browser_profile')}
-    for platform in accounts.PLATFORMS:
-        pool = data[platform]
-        items = pool['items']
-        enabled = sum(item['enabled'] for item in items)
-        count = f'{enabled} of {len(items)} enabled' if items else 'No accounts'
-        if items and pool['policy'] == 'primary':
-            primary = next((item['label'] for item in items if item['id'] == pool['primary']), None)
-            count += f' · Primary: {primary}' if primary else ' · No primary selected'
-        elif items:
-            count += ' · Rotation'
-        label = accounts.LABELS[platform]
-        prefix = hidden + hidden_field('platform', platform)
-        records = []
-        for item in items:
-            row = health.get((platform, item['id']))
-            records.append(_account_record(platform, prefix, item, pool['primary'] == item['id'],
-                                           row, profile_binding(row, hidden, profiles, taken)))
-        open_pool = ' open' if selected_platform == platform else ''
-        section = (f'<details class="pool" id="{platform}"{open_pool}>'
-                   f'<summary><strong>{label}</strong> <span class="muted">{escape(count)}</span></summary>')
-        if items:
-            section += ''.join(records)
-        elif platform in ('threads', 'youtube'):
-            section += '<p>Downloads can use public access while this pool is empty.</p>'
-        editor_open = '' if items else ' open'
-        section += (f'<details{editor_open}><summary>Add account</summary>'
-                    + _account_edit(platform, prefix + hidden_field('id', '')) + '</details>')
-        choices = [('primary', 'Use primary account'), ('round_robin', 'Rotate enabled accounts')]
-        options = ''.join(f'<option value="{value}"{" selected" if pool["policy"] == value else ""}>{title}</option>'
-                          for value, title in choices)
-        controls = f'<label>Account selection<select name="policy">{options}</select></label>'
-        if items and pool['policy'] == 'primary' and not pool['primary']:
-            controls += '<p>Choose an enabled account as primary or switch to rotation.</p>'
-        section += form('account', prefix, controls + button('Save selection', 'policy', kind='secondary'))
-        section += _pool_check(platform, hidden, polling, flags['download_' + platform])
-        sections.append(section + '</details>')
+    platform = selected_platform if selected_platform in accounts.PLATFORMS else 'instagram'
+    tabs = ''.join(f'<a href="{c.BASE}accounts?platform={key}#{key}"'
+                   + (' aria-current="page"' if key == platform else '') + f'>{accounts.LABELS[key]}</a>'
+                   for key in accounts.PLATFORMS)
+    sections = ['<nav class="account-tabs" aria-label="Account platforms">' + tabs + '</nav>']
+    checks = login_health.check_requests()
+    gateway = maintenance_console._can_connect()
+    pool = data[platform]
+    items = pool['items']
+    enabled = sum(item['enabled'] for item in items)
+    count = f'{enabled} of {len(items)} enabled' if items else 'No accounts'
+    if items and pool['policy'] == 'primary':
+        primary = next((item['label'] for item in items if item['id'] == pool['primary']), None)
+        count += f' · Primary: {primary}' if primary else ' · No primary selected'
+    elif items:
+        count += ' · Rotation'
+    prefix = hidden + hidden_field('platform', platform)
+    label = accounts.LABELS[platform]
+    section = f'<section class="pool" id="{platform}"><h2>{label}</h2><p>{escape(count)}</p>'
+    if platform == 'instagram':
+        until, _ = c.platform_cooldown(platform)
+        if until > time.time():
+            section += ('<p class="callout">Instagram requests are paused until at least '
+                        + account_maintenance.date(until) + '. Refresh for the latest status.</p>')
+        section += ('<details><summary>Instagram browser shows HTTP 429?</summary>'
+                    '<p>Instagram is limiting requests. Keep the current browser and sign-in method. '
+                    'Wait before retrying. If you see HTTP 429 in the browser, you can pause automated '
+                    'Instagram requests for at least 15 minutes.</p>'
+                    + form('instagram-pause', hidden, button('Report HTTP 429 and pause Instagram', kind='secondary'))
+                    + '</details>')
+    for item in items:
+        row = health.get((platform, item['id']))
+        section += _account_record(platform, prefix, item, pool['primary'] == item['id'], row,
+                                   checks=checks, gateway=gateway, session_fields=hidden)
+    if not items and platform in ('threads', 'youtube'):
+        section += '<p>Downloads can use public access while this pool is empty.</p>'
+    if platform in ('instagram', 'youtube'):
+        section += ('<details><summary>Add account with a browser</summary>'
+                    + form('maintenance/add-profile-account', prefix,
+                           field('label', 'Account name', attrs='required maxlength="60"')
+                           + button('Create browser account')) + '</details>')
+    section += ('<details><summary>Add account with cookies</summary>'
+                + _account_edit(platform, prefix + hidden_field('id', '')) + '</details>')
+    choices = [('primary', 'Use primary account'), ('round_robin', 'Rotate enabled accounts')]
+    options = ''.join(f'<option value="{value}"{" selected" if pool["policy"] == value else ""}>{title}</option>'
+                      for value, title in choices)
+    controls = f'<label>Account selection<select name="policy">{options}</select></label>'
+    if items and pool['policy'] == 'primary' and not pool['primary']:
+        controls += '<p>Choose an enabled account as primary or switch to rotation.</p>'
+    section += ('<details><summary>Download settings and test</summary>'
+                + form('account', prefix, controls + button('Save selection', 'policy', kind='secondary'))
+                + _pool_check(platform, hidden, polling, flags['download_' + platform]) + '</details>')
+    sections.extend([section + '</section>', maintenance_console.owner_extras(hidden)])
     return ''.join(sections)
 
 

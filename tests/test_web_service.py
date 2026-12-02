@@ -50,9 +50,10 @@ class WebServiceTests(unittest.TestCase):
         self.addCleanup(close)
         thread.start()
 
-    def request(self,route,*,form=None,cookie='',origin='https://service.example'):
+    def request(self,route,*,form=None,cookie='',origin='https://service.example',extra_headers=None):
         conn = http.client.HTTPConnection('127.0.0.1',self.port,timeout=3)
         headers = {'Cookie':cookie,'Origin':origin,'Content-Type':'application/x-www-form-urlencoded'}
+        headers.update(extra_headers or {})
         conn.request('POST' if form is not None else 'GET','/bot/'+route,urlencode(form) if form is not None else None,headers)
         response = conn.getresponse()
         data = (response.status,response.read().decode(),response.headers)
@@ -157,23 +158,16 @@ class WebServiceTests(unittest.TestCase):
         login_csrf = re.search('name="csrf" value="([^"]+)"', page)[1]
         status, _, auth = self.request('login', cookie=headers['Set-Cookie'].split(';', 1)[0], form={
             'csrf': login_csrf, 'maintenance': '1', 'username': 'sena', 'password': 'correct test password'})
-        self.assertEqual((status, auth['Location']), (303, '/bot/maintenance/'))
+        self.assertEqual((status, auth['Location']), (303, '/bot/accounts'))
         owner = auth['Set-Cookie'].split(';', 1)[0]
-        row = dict(platform='youtube', id='fixture', label='Fixture', enabled=True, status='login_required',
-                   updated_at=None, verified_at=None, expires_at=None, review_at=None)
-        check = {('youtube', 'fixture'): {'state': 'login_required', 'requested_at': time.time()}}
-        with patch.object(maintenance_console, '_can_connect', return_value=True), \
-             patch('media_bot.admin.account_maintenance.list_accounts', return_value=[row]), \
-             patch.object(login_health, 'check_requests', return_value=check):
-            status, page, _ = self.request('maintenance/', cookie=owner)
+        self.assertEqual(self.request('maintenance/', cookie=owner)[2]['Location'], '/bot/accounts')
+        status, page, _ = self.request('accounts?platform=youtube', cookie=owner)
         self.assertEqual(status, 200)
         self.assertNotIn('NotSena', page)
         self.assertNotIn('paired computer', page)
-        self.assertIn('Open YouTube in noVNC', page)
-        self.assertIn('remote browser maintains its own sign-in', page)
-        self.assertIn('Downloader sign-in check: Login required', page)
-        self.assertIn('Update this downloader account in <a href="/bot/accounts">Account pools</a>', page)
-        self.assertIn('Import or update downloader cookies', page)
+        self.assertNotIn('desktop/youtube/', page)
+        self.assertIn('Add account with a browser', page)
+        self.assertIn('Add account with cookies', page)
         owner_csrf = re.search('name="csrf" value="([^"]+)"', page)[1]
         for action in ('pair', 'sign-in', 'approve', 'revoke', 'logout'):
             status, _, headers = self.request('maintenance/' + action, cookie=owner, form={'csrf': owner_csrf})
@@ -187,89 +181,143 @@ class WebServiceTests(unittest.TestCase):
             check.assert_called_once_with('instagram', 'fixture')
         self.assertEqual(self.request('accounts', cookie=owner)[0], 200)
 
-    def test_owner_enrolls_and_queues_browser_binding_without_exposing_a_commit_route(self):
+    def test_accounts_open_and_verify_only_the_owned_browser_and_retire_it_after_confirmation(self):
+        from media_bot import profile_ownership
         from media_bot.admin import maintenance_access as access, maintenance_console
+
         registry = self.root / 'profiles.json'
+        seed = '1' * 32
         registry.write_text(json.dumps({'profiles': [
-            {'id': 'youtube-2', 'platform': 'youtube', 'label': 'Studio <second>'},
-            {'id': 'youtube', 'platform': 'youtube', 'label': 'Studio'}]}))
+            {'id': 'youtube', 'platform': 'youtube', 'label': 'Studio', 'account_allocatable': True,
+             'account_generation': seed}]}))
         self.enterContext(patch.dict(os.environ, {'MEDIA_BOT_MAINTENANCE_PROFILES': str(registry)}))
         self.enterContext(patch.object(maintenance_console, '_can_connect', return_value=True))
         token = access.request_device('test')
         access.approve(access.pair_code(token))
-        cookies = {access.DEVICE_COOKIE: token, access.SESSION_COOKIE: access.sign_in(token)}
-        operator = '; '.join(f'{name}={value}' for name, value in cookies.items())
-        operator_csrf = access.session(cookies)['csrf']
+        creds = {access.DEVICE_COOKIE: token, access.SESSION_COOKIE: access.sign_in(token)}
+        paired = '; '.join(f'{k}={v}' for k, v in creds.items())
         owner, csrf = self.login()
-        for slot in ('youtube', 'youtube-2'):
-            self.assertEqual(self.request('maintenance/desktop-auth/' + slot, cookie=operator)[0], 403)
-            self.assertEqual(self.request('maintenance/desktop-auth/' + slot, cookie=owner)[0], 204)
-        self.assertEqual(self.request('maintenance/desktop-auth/youtube-3', cookie=owner)[0], 404)
-        self.assertEqual(self.request('maintenance/desktop-auth/instagram', cookie=operator)[0], 204)
-        form = {'platform': 'youtube', 'label': 'VM studio', 'csrf': csrf}
-        route = 'maintenance/add-profile-account'
-        self.assertEqual(self.request(route, cookie=operator, form=dict(form, csrf=operator_csrf))[0], 403)
-        self.assertEqual(self.request(route, cookie=owner, form=dict(form, csrf=''))[0], 403)
-        self.assertEqual(self.request(route, cookie=owner, form=form)[0], 303)
-        row, = self.c.rpc(self.c.SECRET_SOCKET, '/accounts')['youtube']['items']
-        key = row['id']
-        self.assertFalse(row['enabled'] or row['browser_profile'] or row['cookie_set'])
-        self.assertFalse(self.c.rpc(self.c.SECRET_SOCKET, '/select', {'platform': 'youtube'}).get('public'))
-        _, page, _ = self.request('maintenance/', cookie=owner)
-        self.assertIn('Studio &lt;second&gt;', page)
-        self.assertIn('desktop/youtube-2/', page)
-        self.assertIn('Use and verify this profile', page)
-        _, paired_page, _ = self.request('maintenance/', cookie=operator)
-        self.assertNotIn('desktop/youtube-2/', paired_page)
-        self.assertNotIn('Use and verify this profile', paired_page)
-        form.update(id=key, slot='youtube-2', revision='1')
-        with patch('media_bot.profile_jobs', create=True) as jobs:
-            self.assertEqual(self.request('maintenance/use-profile', cookie=operator, form=dict(form, csrf=operator_csrf))[0], 403)
-            self.assertEqual(self.request('maintenance/use-profile', cookie=owner, form=dict(form, slot='instagram'))[0], 400)
-            jobs.request_update.assert_not_called()
-            self.assertEqual(self.request('maintenance/use-profile', cookie=owner, form=form)[0], 303)
-            jobs.request_update.assert_called_once_with('youtube', key, 'youtube-2', 1)
-        self.assertEqual(self.request('account', cookie=owner, form=dict(form, action='bind-profile', browser_profile='youtube-2'))[0], 400)
-        bind = dict(platform='youtube', id=key, browser_profile='youtube-2', browser_subject='d' * 64, revision=1, action='bind-profile')
+        form = {'platform': 'youtube', 'label': 'Studio <one>', 'csrf': csrf}
+        enroll = 'maintenance/add-profile-account'
+        auth = 'maintenance/desktop-auth/youtube'
+        url = '/bot/maintenance/desktop/youtube/'
+        def access_status(cookie, generation):
+            return self.request(auth, cookie=cookie, extra_headers={'X-Maintenance-Generation': generation})[0]
+        def pool():
+            return self.c.rpc(self.c.SECRET_SOCKET, '/accounts')['youtube']
+        def displayed():
+            status, html, _ = self.request('accounts?platform=youtube', cookie=owner)
+            self.assertEqual(status, 200)
+            return html
+        self.assertEqual(access_status(owner, seed), 403)
+        self.assertEqual(self.request(enroll, cookie=owner, form=dict(form, csrf=''))[0], 403)
+        self.assertEqual(self.request(enroll, cookie=paired, form=dict(form, csrf=access.session(creds)['csrf']))[0], 403)
+        self.assertEqual(self.request(enroll, cookie=owner, form=form)[2]['Location'], '/bot/accounts?platform=youtube#youtube')
+        row, = pool()['items']
+        self.assertEqual(row['browser_state'], 'waiting')
+        self.assertNotIn(url, displayed())
+        with patch.object(profile_ownership, '_reset', return_value='reset'):
+            profile_ownership.reset_next()
+        row, = pool()['items']
+        current_epoch = row['profile_generation']
+        self.assertNotEqual(current_epoch, seed)
+        self.assertEqual(row['owned_profile'], 'youtube')
+        self.assertFalse(row['enabled'] or row['cookie_set'] or row['browser_profile'])
+        fields = {'csrf': csrf, 'platform': 'youtube', 'id': row['id'], 'revision': row['revision']}
+        html = displayed()
+        self.assertIn('Studio &lt;one&gt;', html)
+        self.assertIn('Dedicated browser</strong> · YouTube 1', html)
+        self.assertIn(url + current_epoch + '/', html)
+        self.assertIn('Verify and use dedicated browser', html)
+        self.assertNotIn('name="slot"', html)
+        self.assertNotIn(url, self.request('maintenance/', cookie=paired)[1])
+        self.assertEqual(access_status(paired, current_epoch), 403)
+        self.assertEqual(access_status(owner, ''), 403)
+        self.assertEqual(access_status(owner, '2' * 32), 403)
+        self.assertEqual(access_status(owner, seed), 403)
+        self.assertEqual(access_status(owner, current_epoch), 204)
+        with patch('media_bot.profile_jobs.request_update', return_value=True) as check:
+            route = 'maintenance/use-profile'
+            self.assertEqual(self.request(route, cookie=owner, form=dict(fields, slot='youtube-2'))[0], 400)
+            self.assertEqual(self.request(route, cookie=owner, form=dict(fields, revision=0))[0], 409)
+            self.assertEqual(self.request(route, cookie=owner, form=fields)[0], 303)
+            check.assert_called_once_with('youtube', row['id'], 'youtube', row['revision'])
+        bind = dict(fields, action='bind-profile', browser_profile='youtube', browser_subject='d' * 64, profile_generation=current_epoch)
+        self.assertEqual(self.request('account', cookie=owner, form=bind)[0], 400)
         with patch.object(self.broker.Handler, 'profile_worker', return_value=False):
             with self.assertRaises(ValueError):
                 self.c.rpc(self.c.SECRET_SOCKET, '/accounts', bind)
-        self.assertFalse(self.c.rpc(self.c.SECRET_SOCKET, '/accounts')['youtube']['items'][0]['enabled'])
-        self.c.rpc(self.c.SECRET_SOCKET, '/accounts', bind)
-        self.assertEqual(self.c.rpc(self.c.SECRET_SOCKET, '/select', {'platform': 'youtube'}),
-                         {'cookies': {}, 'browser_profile': 'youtube-2', 'browser_subject': 'd' * 64, 'revision': 2, 'id': key})
+        self.assertTrue(self.c.rpc(self.c.SECRET_SOCKET, '/accounts', bind)['ok'])
         with patch.object(self.broker.Handler, 'profile_worker', return_value=False):
             with self.assertRaises(ValueError):
                 self.c.rpc(self.c.SECRET_SOCKET, '/select', {'platform': 'youtube'})
-        with patch.object(self.broker, 'save', wraps=self.broker.save) as write:
-            self.assertFalse(self.c.rpc(self.c.SECRET_SOCKET, '/accounts', dict(bind, revision=2, compare_only=True))['changed'])
-            self.assertEqual(self.c.rpc(self.c.SECRET_SOCKET, '/accounts', dict(bind, revision=2, browser_subject='f' * 64))['reason'], 'identity_mismatch')
-            write.assert_not_called()
-        self.assertEqual(self.c.rpc(self.c.SECRET_SOCKET, '/youtube-refresh/snapshot', {'id': key}), {})
-        page = self.request('maintenance/', cookie=owner)[1]
-        self.assertIn('Downloads use browser profile <strong>youtube-2</strong>', page)
-        self.assertIn('Add browser account', page)
-        self.assertEqual(self.request(route, cookie=owner, form={'csrf': csrf, 'platform': 'youtube', 'label': 'Pending'})[0], 303)
-        self.assertIn('Add browser account', self.request('maintenance/', cookie=owner)[1])
-        items = self.c.rpc(self.c.SECRET_SOCKET, '/accounts')['youtube']['items']
-        self.assertEqual([(a['enabled'], a['pending_profile']) for a in items], [(True, False), (False, True)])
-        pools = self.request('accounts?platform=youtube', cookie=owner)[1]
-        maintenance = self.request('maintenance/', cookie=owner)[1]
-        pattern = r'<form method="post" action="/bot/maintenance/use-profile">(.*?)</form>'
-        bindings = re.findall(pattern, pools)
-        self.assertEqual(bindings, re.findall(pattern, maintenance))
-        self.assertEqual(len(bindings), 2)
-        self.assertIn('<option value="youtube-2" selected>', bindings[0])
-        self.assertNotIn('value="youtube-2"', bindings[1])
-        fields = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">', bindings[1]))
-        self.assertEqual(fields, dict(csrf=csrf, platform='youtube', id=items[1]['id'], revision='1'))
-        self.assertEqual(self.request('maintenance/use-profile', cookie=owner, form=dict(fields, slot='youtube'))[2]['Location'],
-                         '/bot/maintenance/')
+        html = displayed()
+        self.assertIn('Download sign-in method</strong> · Dedicated browser', html)
+        self.assertIn('Use imported cookies', html)
+        self.assertNotIn('d' * 64, html)
+        self.assertNotIn('Delete account permanently', html)
+        row, = pool()['items']
+        fields['revision'] = row['revision']
+        self.assertEqual(self.request('account', cookie=owner, form=dict(fields, action='import-cookies', label=row['label']))[0], 400)
+        cookie_line = '.youtube.com\tTRUE\t/\tTRUE\t4102444800\tSAPISID\tfixture-only'
+        import_form = dict(fields, label=row['label'], cookie=cookie_line, action='import-cookies')
+        self.assertEqual(self.request('account', cookie=owner, form=import_form)[0], 303)
+        html = displayed()
+        self.assertIn('Download sign-in method</strong> · Imported cookies', html)
+        self.assertIn(url + current_epoch + '/', html)
+        self.assertNotIn('fixture-only', html)
+        fields['revision'] = pool()['items'][0]['revision']
+        self.assertEqual(self.request('account', cookie=owner, form=dict(fields, action='disable'))[0], 303)
+        fields['revision'] = pool()['items'][0]['revision']
+        self.assertIn('Delete account permanently', displayed())
+        self.assertIn('Reassignment is possible only after cleanup succeeds', displayed())
+        for confirmation in ({}, {'confirm_label': 'wrong'}, {'confirm_label': row['label'], 'revision': 0}):
+            self.assertEqual(self.request('account', cookie=owner, form={**fields, 'action': 'delete', **confirmation})[0], 400)
+        self.assertEqual(self.request('account', cookie=owner, form=dict(fields, action='delete', confirm_label=row['label']))[0], 303)
+        self.assertEqual(access_status(owner, seed), 403)
+        with patch.dict(os.environ, {'MEDIA_BOT_MAINTENANCE_PROFILES': str(self.root / 'missing-registry')}):
+            self.assertEqual(access_status(owner, ''), 403)
+            self.assertEqual(access_status(paired, ''), 403)
+            self.assertNotIn('desktop/youtube/', self.request('maintenance/', cookie=paired)[1])
+        work = self.c.rpc(self.c.SECRET_SOCKET, '/profile-lifecycle', {'op': 'claim'})['work']
+        self.assertEqual(work['expected_generation'], current_epoch)
+        self.c.rpc(self.c.SECRET_SOCKET, '/profile-lifecycle', {'op': 'finish', 'state': 'reset',
+                   'slot': 'youtube', 'generation': work['generation']})
+        self.assertEqual(self.request(enroll, cookie=owner, form=dict(form, label='Next account'))[0], 303)
+        self.assertEqual(pool()['items'][0]['browser_state'], 'waiting')
+        self.assertNotIn(url, displayed())
+        self.assertEqual(access_status(owner, work['generation']), 403)
+        with patch.object(profile_ownership, '_reset', return_value='reset'):
+            profile_ownership.reset_next()
+        next_row, = pool()['items']
+        new_epoch = next_row['profile_generation']
+        self.assertNotIn(new_epoch, (seed, current_epoch, work['generation']))
+        self.assertEqual(access_status(owner, current_epoch), 403)
+        self.assertEqual(access_status(owner, new_epoch), 204)
+        new_html = displayed()
+        self.assertNotIn(url + seed, new_html)
+        self.assertIn(url + new_epoch, new_html)
         depth = 0
-        for tag in re.findall(r'<form\b|</form>', pools):
+        for tag in re.findall(r'<form\b|</form>', new_html):
             depth += 1 if tag == '<form' else -1
             self.assertIn(depth, (0, 1))
         self.assertEqual(depth, 0)
+
+    def test_manual_instagram_limit_is_owner_only_and_shows_the_preserved_deadline(self):
+        from media_bot.instagram import limits
+        owner, csrf = self.login()
+        route = 'instagram-pause'
+        self.assertEqual(self.request(route, form={'csrf': csrf})[0], 401)
+        self.assertEqual(self.request(route, cookie=owner, form={'csrf': ''})[0], 403)
+        self.assertEqual(self.c.platform_cooldown('instagram')[0], 0)
+        longer = time.time() + 3600
+        limits.extend_cooldown(longer, 'http_429')
+        self.assertEqual(self.request(route, cookie=owner, form={'csrf': csrf})[2]['Location'], '/bot/accounts?platform=instagram#instagram')
+        self.assertEqual(self.c.platform_cooldown('instagram'), (longer, 'http_429'))
+        html = self.request('accounts', cookie=owner)[1]
+        self.assertIn('Instagram requests are paused until at least', html)
+        self.assertIn('HKT', html)
+        self.assertNotIn('Report HTTP 429', self.request('accounts?platform=youtube', cookie=owner)[1])
 
     def test_maintenance_retry_only_resumes_bound_verified_login_failures(self):
         from media_bot.admin import account_maintenance
@@ -517,8 +565,8 @@ class WebServiceTests(unittest.TestCase):
         status, body, headers = self.request('accounts?platform=tiktok', cookie=session)
         self.assertEqual(status, 200)
         self.assertIn('role="status">Account pool updated.', body)
-        self.assertIn('id="tiktok" open', body)
-        self.assertNotIn('id="youtube" open', body)
+        self.assertIn('aria-current="page">TikTok</a>', body)
+        self.assertNotIn('class="pool" id="youtube"', body)
         self.assertIn('Max-Age=0', headers['Set-Cookie'])
         self.assertNotIn('sessionid=fixture-only', body)
 
@@ -638,7 +686,7 @@ class WebServiceTests(unittest.TestCase):
         self.assertTrue(access.allowed(405))
         form={'csrf':csrf,'action':'save','platform':'tiktok','label':'Test pool','cookie':'sessionid=test-canary-cookie'}
         self.assertEqual(self.request('account',cookie=cookie,form=form)[0],303)
-        status,body,_=self.request('accounts',cookie=cookie)
+        status,body,_=self.request('accounts?platform=tiktok',cookie=cookie)
         self.assertEqual(status,200)
         self.assertIn('Test pool',body)
         self.assertNotIn('canary-cookie',body)
@@ -766,7 +814,11 @@ class WebServiceTests(unittest.TestCase):
             selected=self.c.rpc(self.c.SECRET_SOCKET,'/select',{'platform':platform})
             self.assertEqual(selected['revision'],2)
             for action in ('disable','enable','primary','disable','delete'):
-                self.assertEqual(form('account',{'platform':platform,'id':key,'action':action}),303)
+                details = {'platform':platform,'id':key,'action':action}
+                if action == 'delete':
+                    current, = self.c.rpc(self.c.SECRET_SOCKET, '/accounts')[platform]['items']
+                    details.update(revision=current['revision'], confirm_label=current['label'])
+                self.assertEqual(form('account',details),303)
             self.assertEqual(self.c.rpc(self.c.SECRET_SOCKET,'/accounts')[platform]['items'],[])
         self.assertEqual(form('api-key',{'action':'save','label':'First','key':'sk-example-first'}),303)
         self.assertEqual(form('api-key',{'action':'save','label':'Second','key':'sk-example-second'}),303)

@@ -47,6 +47,9 @@ def app_for(cfg):
     auth = None
     registry = cfg.get('profiles_file')
 
+    def generation_for(request):
+        return request.match_info['target'].partition('/')[0] if cfg.get('account_lifecycle') else ''
+
     def registered(slot):
         if registry is None:
             return slot in START  # Gateways installed before the per-slot registry.
@@ -72,7 +75,11 @@ def app_for(cfg):
         # Unix transport performs no TLS; Host and the path are fixed locally.
         url = 'http://' + urlsplit(cfg['origin']).netloc + cfg['base'] + 'maintenance/desktop-auth/' + slot
         try:
-            async with auth.get(url, headers={'Cookie': cookie}, allow_redirects=False) as response:
+            headers = {'Cookie': cookie}
+            generation = generation_for(request)
+            if generation:
+                headers['X-Maintenance-Generation'] = generation
+            async with auth.get(url, headers=headers, allow_redirects=False) as response:
                 return response.status == 204
         except (ClientError, OSError, TimeoutError):
             return False
@@ -99,6 +106,10 @@ def app_for(cfg):
         try:
             try:
                 upstream, writer = await asyncio.wait_for(asyncio.open_unix_connection(socket_path), 2)
+                generation = generation_for(request)
+                if generation:
+                    writer.write(generation.encode('ascii') + b'\n')
+                    await writer.drain()
                 # Browser slot may be busy or the sandbox may be unavailable.
                 if await asyncio.wait_for(upstream.readline(), 35) != b'READY\n':
                     raise web.HTTPServiceUnavailable()
@@ -144,9 +155,13 @@ def app_for(cfg):
                 request.headers.get('X-Forwarded-Proto') != 'https' or
                 request.headers.get('Origin', cfg['origin']) != cfg['origin']):
             raise web.HTTPForbidden()
+        target = request.match_info['target']
+        if cfg.get('account_lifecycle'):
+            generation, sep, target = target.partition('/')
+            if not sep or not re.fullmatch('[0-9a-f]{32}', generation):
+                raise web.HTTPForbidden()
         if not await authorized(request, slot):
             raise web.HTTPForbidden()
-        target = request.match_info['target']
         if target == 'ws':
             return await socket_view(request, slot)
         if target in ('', 'viewer.js'):

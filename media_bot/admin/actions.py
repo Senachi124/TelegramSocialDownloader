@@ -50,6 +50,7 @@ ACTIONS = {
     'admission': ('users', 'approval-policy', 'Approval policy saved.'),
     'groups': ('users', 'translation-groups', 'Group settings saved.'),
     'account': ('accounts', '', 'Account pool updated.'),
+    'instagram-pause': ('accounts', 'instagram', 'Instagram pause updated.'),
     'pool-check': ('accounts', '', 'Download check queued.'),
     'api-key': ('keys', 'translation-keys', 'Translation keys updated.'),
     'local-api': ('keys', 'local-api', 'Local API credentials saved.'),
@@ -60,9 +61,11 @@ ACTIONS = {
 def destination(route, form):
     action = (route or '').split('/', 1)[0]
     page, anchor, _ = ACTIONS.get(action, ('', '', ''))
+    if route == 'instagram-pause':
+        return 'accounts?platform=instagram#instagram'
     if route == 'fanclub-test':
         return 'subscriptions#fanclub-connection'
-    if action in ('account', 'pool-check'):
+    if action in ('account', 'pool-check') or route in ('maintenance/add-profile-account', 'maintenance/use-profile'):
         platform = route.removeprefix('pool-check/') if action == 'pool-check' else form.get('platform')
         if platform in accounts.PLATFORMS:
             return f'accounts?platform={platform}#{platform}'
@@ -83,6 +86,15 @@ def _media_limits(form):
     if not limits or not all(1 <= value <= 1000 for value in limits.values()):
         raise FormError('Enter a limit from 1 to 1000 for every platform.')
     return limits
+
+
+def edit_account(payload):
+    try:
+        return c.rpc(c.SECRET_SOCKET, '/accounts', payload)
+    except ValueError as error:
+        if str(error) == 'No clean browser is currently available for this platform':
+            raise FormError('All dedicated browsers for this platform are assigned or being prepared. Try again when a browser is available.') from None
+        raise
 
 
 def manage(route, form):
@@ -114,14 +126,31 @@ def manage(route, form):
         if len(values)>200 or any(not re.fullmatch(r'-[1-9][0-9]{0,15}',v) for v in values):
             raise FormError('Supply negative numeric Telegram group IDs.')
         c.setting('translation_groups',list(dict.fromkeys(map(int,values))))
+    elif route=='instagram-pause':
+        from ..instagram.limits import pause_after_browser_limit
+        pause_after_browser_limit()
     elif route=='account':
-        if form.get('action') not in ('save', 'enable', 'disable', 'delete', 'primary', 'policy'):
+        if form.get('action') not in ('save', 'import-cookies', 'enable', 'disable', 'delete', 'primary', 'policy'):
             raise FormError('Unknown account operation.')
         payload = {k: form.get(k, '') for k in ('platform', 'action', 'id', 'label', 'cookie', 'policy', 'use_cookies')}
         if 'revision' in form:
             payload['revision'] = int(form['revision'])
-        result = c.rpc(c.SECRET_SOCKET, '/accounts', payload)
-        if form.get('action') in ('save','enable','primary'):
+        if payload['action'] == 'import-cookies':
+            if payload['platform'] not in ('instagram', 'youtube') or not payload['id'] or 'revision' not in payload:
+                raise FormError('Reload Accounts before importing cookies.')
+            if not payload['cookie'].strip():
+                raise FormError('Paste cookies or choose a cookies.txt file.')
+            payload.update(action='save', use_cookies='1')
+        if payload['action'] == 'delete':
+            if payload['platform'] not in accounts.PLATFORMS or 'revision' not in payload:
+                raise FormError('Reload Accounts before confirming deletion.')
+            pool = c.rpc(c.SECRET_SOCKET, '/accounts')[payload['platform']]
+            item = next((row for row in pool['items'] if row['id'] == payload['id']), None)
+            if (not item or item['enabled'] or item['id'] == pool['primary'] or item['revision'] != payload['revision']
+                    or form.get('confirm_label') != item['label']):
+                raise FormError('Disable the account, then type its current name to confirm deletion.')
+        result = edit_account(payload)
+        if payload['action'] in ('save','enable','primary'):
             resume_accounts(form['platform'],result.get('id',''))
     elif route.startswith('pool-check/'):
         platform = route[len('pool-check/'):]

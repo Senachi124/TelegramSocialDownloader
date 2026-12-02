@@ -7,6 +7,8 @@
 - Preserve an owner's pending browser binding during routine checks, and discard verification results when a newer account outcome supersedes them.
 
 - Let owners verify and bind an isolated browser profile to an Instagram or YouTube downloader account. Existing cookie-based accounts can switch explicitly after verification.
+- Keep a private, persistent identity-comparison key for each local downloader profile.
+
 - Add isolated server-browser accounts for Instagram and YouTube. The optional host installer preserves existing sign-ins, supports two concurrent viewers on separate profiles, and provisions restricted per-account local worker sockets.
 - Add account-bound Instagram and YouTube checks and bounded media capture using each service browser's dedicated Chromium profile. Capture checks the signed-in identity before requesting media and stops on a provider's login challenge or rate limit.
 - Distinguish provider access refusal and a signed-in account without a verifiable identity from an expired login.

@@ -1,6 +1,7 @@
 """Linux-only offline smoke tests for the opt-in desktop components."""
 
 import asyncio
+import os
 import shutil
 from pathlib import Path
 import socket
@@ -15,7 +16,7 @@ import egress
 import gateway
 import browser
 from browser import reserve
-from install import HERE, config, nginx_location, render_unit
+from install import HERE, config, identity_key, nginx_location, render_unit
 from profiles import inventory, parse_inventory, viewer_socket
 
 
@@ -307,6 +308,7 @@ class ProfileTests(unittest.TestCase):
         for setting in ('User=tsm-youtube-2', '/youtube-2:/profile', '/run/tsm-egress-youtube:/egress',
                         'RootDirectory=/var/lib/telegram-maintenance/ops-root', 'PrivateNetwork=yes',
                         'PrivatePIDs=yes', 'CapabilityBoundingSet=', 'size=512M', 'PROFILE_WORKER_GID=964',
+                        '/identity-keys/youtube-2:/profile-identity.key',
                         'ExecStart=/opt/app/.venv/bin/python -IB -m media_bot.profile_service youtube-2'):
             self.assertIn(setting, unit)
         self.assertNotIn('/youtube:/profile', unit)
@@ -315,6 +317,24 @@ class ProfileTests(unittest.TestCase):
         for setting in ('/run/tsm-profile-ops/youtube-2.sock', 'SocketUser=root',
                         'SocketGroup=mediabot', 'SocketMode=0660'):
             self.assertIn(setting, sock)
+
+    @unittest.skipUnless(os.geteuid() == 0, 'root-owned identity key creation requires root')
+    def test_keys_are_stable_on_repeat_and_reject_invalid_existing_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            keys = Path(tmp) / 'keys'
+            identity_key(keys, 'youtube', 65534)
+            key = keys / 'youtube'
+            before = key.stat()
+            identity_key(keys, 'youtube', 65534)
+            after = key.stat()
+            self.assertEqual((before.st_ino, before.st_mtime_ns), (after.st_ino, after.st_mtime_ns))
+            self.assertEqual((after.st_uid, after.st_gid, after.st_size, after.st_mode & 0o777), (0, 65534, 32, 0o440))
+            identity_key(keys, 'youtube-2', 65534)
+            self.assertNotEqual(key.stat().st_ino, (keys / 'youtube-2').stat().st_ino)
+            key.chmod(0o644)
+            with self.assertRaises(ValueError):
+                identity_key(keys, 'youtube', 65534)
+            self.assertEqual(key.stat().st_ino, before.st_ino)
 
 
 if __name__ == '__main__':

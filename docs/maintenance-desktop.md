@@ -37,6 +37,8 @@ To enable private downloader requests, add `--app-python /opt/private-media-bot/
 
 Each socket `/run/tsm-profile-ops/<slot>.sock` is mode 0660 and owned by root and the configured worker group. The service validates the caller's effective GID, inherits the listening FD, and executes as the selected profile's UID. The sandbox mounts that single profile read-only, the platform egress socket, one shared operation lock and the trusted runtime. It has private network and PID namespaces and a fresh 512 MiB tmpfs for all temporary inputs and outputs combined. One operation can hold the lock at a time. A media conversion can require space for its input streams and its final file. A new service activation discards the old scratch area.
 
+The installer creates one random 32-byte identity-comparison key per operation slot in the root-only directory `/etc/telegram-maintenance/identity-keys`. Each key is mode 0440, owned by root and its slot group, and mounted read-only as `/profile-identity.key` only for that slot's operation. Reinstallation preserves the key and rejects unexpected permissions. Losing the key requires the account owner to verify and relink any identity derived from it. Keep key material out of catalog exports, logs and issue reports.
+
 ## Runtime and verification
 
 - `/run/tsm-gateway/web.sock` is the nginx upstream. The gateway validates the public Host, HTTPS transport declaration and WebSocket Origin. It checks the application session before the RFB connection and again every two seconds during viewing. A two-second timeout or a failed authorization ends the stream. Access logging on this location is off.

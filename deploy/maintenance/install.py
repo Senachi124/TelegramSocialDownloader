@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 
 from platforms import DOMAINS
-from profiles import MAX_VIEWERS, REGISTRY, inventory, read_inventory
+from profiles import MAX_VIEWERS, REGISTRY, inventory, platform_for, read_inventory
 
 HERE = Path(__file__).resolve().parent
 APP = Path('/opt/telegram-maintenance')
@@ -122,6 +122,32 @@ def operation_root():
             link.symlink_to('usr/' + name)
         if os.readlink(link) != 'usr/' + name:
             raise ValueError('Unexpected library path in the operation sandbox')
+
+
+def identity_key(directory, slot, gid):
+    platform_for(slot)
+    directory.mkdir(mode=0o700, exist_ok=True)
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
+        raise ValueError('Expected a private, root-owned identity-key directory')
+    path = directory / slot
+    if not path.exists():
+        # A complete key becomes visible in one link operation. Competing
+        # installers retain the winner, even if the first exits unexpectedly.
+        with tempfile.NamedTemporaryFile(dir=directory) as tmp:
+            tmp.write(os.urandom(32))
+            tmp.flush()
+            os.fchown(tmp.fileno(), 0, gid)
+            os.fchmod(tmp.fileno(), 0o440)
+            os.fsync(tmp.fileno())
+            try:
+                os.link(tmp.name, path)
+            except FileExistsError:
+                pass
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != gid or
+            stat.S_IMODE(info.st_mode) != 0o440 or info.st_size != 32):
+        raise ValueError(f'Unexpected identity-key metadata for {slot}')
 
 
 def render_unit(template, values):
@@ -295,6 +321,7 @@ def install(args):
                 publish(UNITS / f'{service}@{slot}.service', unit)
             activated.append(f'tsm-browser@{slot}.socket')
         if ops:
+            identity_key(ETC / 'identity-keys', slot, identity.pw_gid)
             activated.append(f'tsm-profile-op@{slot}.socket')
     run('systemctl', 'daemon-reload')
     if activated:

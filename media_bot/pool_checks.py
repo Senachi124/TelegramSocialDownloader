@@ -291,6 +291,7 @@ FAILURES = {
     'busy': 'Another browser operation is in progress. Try again shortly.',
     'unknown': 'The selected browser session could not be verified.',
     'unsupported_media': 'This media format is unsupported.',
+    'quoted_post_unavailable': 'Threads did not provide the quoted post. Try its own link if you can open it.',
     'unsupported_video': 'This video format is unsupported.',
     'live_unsupported': 'The video is live, upcoming, or still processing.',
     'storage_error': 'The download filesystem check failed.',

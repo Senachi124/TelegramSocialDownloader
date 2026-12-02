@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Download media included in the directly quoted post when a Threads post has no media of its own. Report when Threads withholds the quote.
+
 - Remove standalone sign-in checks for imported Instagram cookies. Use cookies for media downloads and keep sign-in verification available for linked browser profiles.
 
 - Let operators enable public HTTPS domains for Instagram’s interactive sign-in browser while keeping account checks and downloads on the platform allowlist.

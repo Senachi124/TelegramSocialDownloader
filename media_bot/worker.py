@@ -353,6 +353,8 @@ def _report_account(platform, credential, result):
     if credential is None or (result['retry_at'] and result.get('wait_reason') in ('quota', 'profile_busy')):
         return
     failure = result.get('failure')
+    if platform == 'threads' and failure == 'quoted_post_unavailable':
+        return
     ig_reason = instagram_limits.result_reason(result) if platform == 'instagram' else None
     if ig_reason == 'local_request_budget' or result.get('instagram_cooldown_active'):
         return

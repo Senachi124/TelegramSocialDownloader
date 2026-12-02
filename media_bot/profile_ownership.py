@@ -86,6 +86,9 @@ def summary(data, account):
     slot = account.get('owned_profile', '')
     row = data.get('profile_slots', {}).get(slot, {})
     generation = row.get('generation', '') if row.get('owner') == account['id'] and row['state'] == 'assigned' else ''
+    candidate = account.get('pending_browser')
+    if candidate and candidate != {'slot': slot, 'generation': generation}:
+        generation = ''
     return {'owned_profile': slot, 'profile_generation': generation,
             'credential_mode': 'browser' if account.get('browser_profile') or account.get('pending_profile') else 'cookie',
             'browser_state': 'ready' if generation else 'waiting' if slot else 'unavailable'}

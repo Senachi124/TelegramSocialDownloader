@@ -22,7 +22,7 @@ REASONS = {'unclassified', 'complete', 'unsupported_target', 'profile_unavailabl
            'no_direct_formats', 'no_matching_format', 'local_format_processing', 'local_runtime_unavailable',
            'protected_formats', 'live_unsupported',
            'provider_client_error', 'unexpected_client_result', 'missing_output', 'size_limit',
-           'storage_error', 'os_error', 'quota_refused', 'child_exit', 'invalid_outcome'}
+           'storage_error', 'os_error', 'quota_refused', 'child_exit', 'invalid_outcome', 'identity_redirect'}
 
 
 def capture_diagnostic(data):
@@ -35,6 +35,10 @@ def capture_diagnostic(data):
         status = data.get('http_status')
         if type(status) is int and 100 <= status <= 599:
             diagnostic['http_status'] = status
+            redirect = data.get('redirect')
+            if (stage == 'account_verification' and 300 <= status < 400
+                    and redirect in ('home', 'login', 'verification', 'same_origin', 'external', 'invalid')):
+                diagnostic['redirect'] = redirect
         return {'profile_diagnostic': diagnostic}
     return {}
 

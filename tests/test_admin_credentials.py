@@ -100,7 +100,7 @@ class CredentialViewTests(unittest.TestCase):
         self.assertIn('name="youtube_cookie_file"', youtube)
         self.assertIn('name="instagram_cookie_file"', page)
 
-    def test_browser_switch_uses_current_account_verification_state(self):
+    def test_browser_selection_and_verification_are_independent(self):
         item = dict(id='first', label='Private', enabled=True, revision=4, last_result='unknown', cookie_set=True,
                     owned_profile='instagram-5', profile_generation='c' * 32, browser_state='ready')
         key = ('instagram', item['id'])
@@ -111,28 +111,35 @@ class CredentialViewTests(unittest.TestCase):
                                          platform_cooldown=cooldown)
 
         switch = 'Switch to browser · Instagram 5'
+        self.assertIn(switch, display({key: check}, (4102444800, 'http_429')))
+        self.assertNotIn('Use saved cookies', display({}))
+        item.update(pending_profile=True, stored_cookie_set=True, cookie_set=False)
+        verify = 'Verify browser · Instagram 5'
         for other in ({('instagram', 'other'): check}, {key: dict(check, revision=3)},
                       {key: dict(check, candidate_profile='')}, {key: dict(check, candidate_profile='instagram-6')}):
             html = display(other)
-            self.assertIn(switch, html)
-            self.assertNotIn('Refresh switch status', html)
+            self.assertIn(verify, html)
+            self.assertIn('action="' + views.c.BASE + 'maintenance/verify-profile"', html)
+            self.assertNotIn('Previous browser verification', html)
         with patch.object(views.time, 'time_ns', side_effect=[101, 102]):
             queued = display({key: check})
             running = display({key: dict(check, state='running')})
         def refresh_target(html):
-            return urldefrag(unescape(re.search(r'<a href="([^"]+)">Refresh switch status</a>', html)[1]))
+            return urldefrag(unescape(re.search(r'<a href="([^"]+)">Refresh verification status</a>', html)[1]))
         first, second = refresh_target(queued), refresh_target(running)
         self.assertEqual((first.fragment, second.fragment), ('account-first', 'account-first'))
         self.assertNotEqual(first.url, views.c.BASE + 'accounts?platform=instagram')
         self.assertNotEqual(first.url, second.url)
         self.assertIn('Browser verification is queued', queued)
         self.assertIn('Close noVNC', queued)
-        self.assertIn('Refresh switch status', queued)
-        self.assertIn('<dd>Imported cookies</dd>', queued)
-        disabled = r'<button[^>]*disabled[^>]*aria-describedby="([^"]+)"[^>]*>' + re.escape(switch)
+        self.assertIn('Refresh verification status', queued)
+        self.assertIn('<dd>Dedicated browser · Instagram 5</dd>', queued)
+        self.assertIn('Downloads for this account are paused', queued)
+        self.assertIn('Use saved cookies', queued)
+        disabled = r'<button[^>]*disabled[^>]*aria-describedby="([^"]+)"[^>]*>(?:Verify browser|Retry verification) · Instagram 5'
         feedback = re.search(disabled, queued)[1]
         self.assertIn(f'id="{feedback}"', queued)
-        self.assertNotIn('action="' + views.c.BASE + 'maintenance/use-profile"', queued)
+        self.assertNotIn('action="' + views.c.BASE + 'maintenance/verify-profile"', queued)
         failed = dict(check, state='login_required', retry_at=180)
         with patch.object(views.time, 'time', return_value=120):
             waiting = display({key: failed})
@@ -140,20 +147,20 @@ class CredentialViewTests(unittest.TestCase):
             self.assertIn('Try again after <time', waiting)
             self.assertRegex(waiting, disabled)
         with patch.object(views.time, 'time', return_value=200):
-            self.assertIn(switch, display({key: failed}))
+            self.assertIn('Retry verification · Instagram 5', display({key: failed}))
             deferred = {key: dict(check, state='deferred')}
             paused = display(deferred, (480, 'http_429'))
             self.assertIn('Browser verification is paused. Instagram returned HTTP 429', paused)
             self.assertIn('Try again after <time', paused)
             self.assertNotIn('Close any open noVNC', paused)
             self.assertRegex(paused, disabled)
-            self.assertIn(switch, display(deferred, (180, 'http_429')))
+            self.assertIn('Retry verification · Instagram 5', display(deferred, (180, 'http_429')))
             self.assertNotIn('HTTP 429', display(deferred))
 
     def test_failed_browser_check_exposes_only_finite_current_diagnostics(self):
         from media_bot.admin.maintenance_console import account_checks
 
-        item = dict(id='fixture', label='Private', enabled=True, revision=4, last_result='unknown', cookie_set=True,
+        item = dict(id='fixture', label='Private', enabled=True, revision=4, last_result='unknown', pending_profile=True,
                     owned_profile='instagram-5', profile_generation='a' * 32, browser_state='ready')
         row = dict(platform='instagram', id='fixture', enabled=True, status='unverified', revision=4)
         key = ('instagram', 'fixture')
@@ -170,14 +177,30 @@ class CredentialViewTests(unittest.TestCase):
         for html in pages:
             self.assertIn('Account verification · access refused · HTTP 403', html)
             self.assertNotIn('sensitive-raw-value', html)
-        self.assertIn('<dd>Imported cookies</dd>', pages[0])
-        self.assertIn('action="' + views.c.BASE + 'maintenance/use-profile"', pages[0])
-        self.assertNotIn('HTTP 403', card(dict(check, revision=3)))
+        self.assertIn('<dd>Dedicated browser · Instagram 5</dd>', pages[0])
+        self.assertIn('action="' + views.c.BASE + 'maintenance/verify-profile"', pages[0])
+        self.assertNotIn('Use saved cookies', pages[0])
+        older = dict(check, revision=3)
+        self.assertRegex(card(older), r'Previous browser verification.*Account verification · access refused · HTTP 403')
+        self.assertNotIn('HTTP 403', card(dict(older, candidate_profile='instagram-6')))
+        self.assertNotIn('HTTP 403', account_checks(row, '', {key: older}, True))
         for field in ('stage', 'reason', 'http_status'):
             invalid = dict(check, profile_diagnostic=dict(diagnostic, **{field: 'sensitive-raw-value'}))
             html = card(invalid)
             self.assertNotIn('sensitive-raw-value', html)
             self.assertNotIn('HTTP 403', html)
+
+    def test_identity_redirect_details_only_show_finite_destination_classes(self):
+        diagnostic = dict(stage='account_verification', reason='identity_redirect', http_status=302)
+        for kind, message in [('home', 'provider home page'), ('login', 'provider sign-in'),
+                              ('verification', 'provider verification'), ('same_origin', 'on the same site'),
+                              ('external', 'another site'), ('invalid', 'unrecognized redirect destination')]:
+            text = views._verification_details({'profile_diagnostic': dict(diagnostic, redirect=kind)})
+            self.assertIn(message, text)
+            self.assertIn('HTTP 302', text)
+        for reason in ('unexpected_client_result', 'identity_redirect'):
+            text = views._verification_details({'profile_diagnostic': dict(diagnostic, reason=reason, redirect='private-url')})
+            self.assertEqual(text, 'Account verification · redirect did not identify the account · HTTP 302')
 
     def test_key_actions_match_enabled_and_primary_state(self):
         keys = [{'id': 'one', 'label': 'Primary', 'primary': True, 'enabled': True},

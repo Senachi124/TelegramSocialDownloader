@@ -70,8 +70,10 @@ def _can_connect():
 
 def account_checks(row, session_fields, requests, owner):
     fields = views.hidden_field('platform', row['platform']) + views.hidden_field('id', row['id'])
-    can_check = row['platform'] != 'instagram' or bool(row.get('browser_profile'))
+    can_check = row['status'] != 'pending_profile' and (row['platform'] != 'instagram' or bool(row.get('browser_profile')))
     check = requests.get((row['platform'], row['id']))
+    if check and check.get('revision') != row.get('revision'):
+        check = None
     body = ''
     if check and (can_check or check.get('candidate_profile')):
         status = escape(check['state'].replace('_', ' ').capitalize())
@@ -209,7 +211,7 @@ def post(handler, route, form, cookies, owner, csrf_matches):
         return handler.respond(403)
     action = route.removeprefix(START)
     paired_access = access.paired_access_enabled()
-    if not paired_access and action not in ('check', 'retry', 'add-profile-account', 'use-profile'):
+    if not paired_access and action not in ('check', 'retry', 'add-profile-account', 'use-profile', 'verify-profile'):
         return handler.respond(404)
     operator = access.session(cookies) if paired_access else None
     if action in ('pair', 'sign-in'):
@@ -235,7 +237,7 @@ def post(handler, route, form, cookies, owner, csrf_matches):
         return handler.respond(401)
     if not csrf_matches(form.get('csrf'), principal['csrf']):
         return handler.respond(403, 'Expired form')
-    if action in ('add-profile-account', 'use-profile'):
+    if action in ('add-profile-account', 'use-profile', 'verify-profile'):
         if not owner:
             return handler.respond(403)
         platform = form.get('platform')
@@ -256,11 +258,17 @@ def post(handler, route, form, cookies, owner, csrf_matches):
                 return handler.respond(400, 'This browser does not belong to the account.')
             try:
                 revision = int(form.get('revision', ''))
-                if revision != row['revision']:
+                generation = row.get('profile_generation', '')
+                if revision != row['revision'] or form.get('generation') != generation:
                     raise ValueError
-                profile_jobs.request_update(platform, key, slot, revision)
+                if action == 'use-profile':
+                    profile_jobs.choose_browser(platform, key, slot, revision, generation)
+                else:
+                    if not (row.get('pending_profile') or row.get('browser_profile') == slot):
+                        raise ValueError
+                    profile_jobs.request_update(platform, key, slot, revision)
             except ValueError:
-                return handler.respond(409, 'This profile cannot be verified now. Reload the account and check its status.')
+                return handler.respond(409, 'Reload this account to see its current browser selection and verification status.')
     elif action in ('approve', 'revoke'):
         if not owner:
             return handler.respond(403)

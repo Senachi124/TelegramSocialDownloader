@@ -4,14 +4,14 @@
 
 在 HTTPS 管理介面開啟 **Accounts** (`/media-bot/accounts`)。在 **Account settings** 選擇平台，每張卡都顯示一個帳戶的登入方式及狀態。使用匯入 cookies 的 Instagram 帳戶可在 **Credential dates** 查看更新和覆核日期，下載媒體時才會使用 cookies。使用瀏覽器登入的帳戶可在 **Sign-in checks and dates** 驗證登入。**Manage account** 可更名、啟用或停用該帳戶。
 
-1. **使用瀏覽器**。在目標帳戶的 **Download sign-in method** 區域開啟專屬 noVNC 並登入。回到同一張卡，按 **Switch to browser**，核對按鈕上的瀏覽器編號。完成登入後關閉 noVNC。若瀏覽器仍被佔用，切換請求會在原有的十分鐘期限內等候；按 **Refresh switch status** 可查看進度。驗證成功後才會改用瀏覽器並清除先前匯入的 cookies。
-2. **使用 cookies**。在同一帳戶選擇匯入。Instagram 接受 Cookie header 或 Netscape 格式；YouTube 支援貼上或上載 Netscape `cookies.txt`。從瀏覽器切回 cookies 時，需要提供新的匯入資料。帳戶仍保有原來的專屬瀏覽器。
+1. **使用瀏覽器**。在目標帳戶的 **Download sign-in method** 核對瀏覽器編號，按 **Switch to browser** 立即儲存選擇。卡上會顯示例如 **Dedicated browser · Instagram 5**，並暫停這個帳戶的下載。在同一張卡開啟 noVNC，完成登入後關閉分頁，再按 **Verify browser**。如果之前已登入，可直接關閉檢視器再驗證。驗證成功後，服務會使用已選瀏覽器下載。等待或驗證失敗期間，服務會保留這個選擇。
+2. **使用 cookies**。等候瀏覽器驗證期間，如帳戶曾匯入 cookies，可按 **Use saved cookies** 切回。瀏覽器驗證成功後，先前保留的匯入資料會清除。隨時可在同一張卡匯入新的 cookies，按 **Save and use imported cookies** 使用。Instagram 接受 Cookie header 或 Netscape 格式，YouTube 支援貼上或上載 Netscape `cookies.txt`。切換後，帳戶仍保有原來的專屬瀏覽器。
 3. **新增與刪除**。在平台分頁新增帳戶，可使用自己的 cookies 或登入獨立瀏覽器。主機配置可用容量，已用盡時介面會提示。刪除前核對帳戶名稱並確認。服務會封鎖原有瀏覽器連結，等待作用中的瀏覽器或下載結束，再清除該帳戶在 VM 上的瀏覽資料。只有清理成功的瀏覽器才可重新分配。刪除操作只影響本服務內的帳戶。
 4. **更新登入**。使用瀏覽器的帳戶請重新開啟同一個 noVNC、登入原有平台身分，然後按驗證。每個瀏覽器只屬於一個帳戶。工作程序在下載前再次核對平台身分。
 
 主機啟用公開 HTTPS 網域後，Instagram 的 noVNC 可以跟隨登入頁跳轉到其他網站。若已開啟的桌面仍顯示 **This page is blocked**，可關閉 noVNC 分頁，再從同一張帳戶卡重新開啟，沿用該帳戶已儲存的登入狀態。
 
-切換 Instagram 瀏覽器時，等候中或冷卻中的 **Switch to browser** 按鈕會暫停接受新請求。按同一張卡的 **Refresh switch status** 可查看進度或下次可重試時間。驗證失敗時，畫面會顯示服務記錄的步驟、原因及可用的 HTTP 狀態碼。帳戶卡上的 **Download sign-in method** 會顯示目前實際使用的方式。
+已送出驗證或正值冷卻時，驗證按鈕會顯示為停用。按同一張卡的 **Refresh verification status** 可查看進度及可重試時間，之後可按 **Retry verification** 再試。檢視器仍開啟時，驗證請求最多等候十分鐘。驗證失敗時，畫面會顯示已記錄的步驟、原因及可用的 HTTP 狀態碼。若服務記錄了轉向類型，畫面也會顯示登入頁、驗證頁等類型。**Previous browser verification** 是同一瀏覽器先前的驗證結果。
 
 ## Instagram 冷卻狀態
 
@@ -21,7 +21,7 @@
 
 ## Sign-in checks and download checks
 
-Open **Accounts** in the owner's HTTPS console. A registered host supplies one persistent browser per Instagram or YouTube account. The saved source changes after a successful browser check or a fresh cookie import. A verified browser binding stores its slot and an identity fingerprint. Subsequent captures compare the signed-in identity. To validate a specific media item, use the platform's **Test download** control with a link the account is allowed to access. A successful sign-in can coexist with a restricted media item.
+Open **Accounts** in the owner's HTTPS console. Each Instagram or YouTube account has its own persistent browser. **Switch to browser** saves the selected browser immediately and pauses downloads for that account. After signing in through noVNC, close the viewer and choose **Verify browser**. A successful check binds the browser to the provider identity and permits downloads. While verification is pending, **Use saved cookies** restores the previous import if one exists. Once verification succeeds, switching to cookies requires a fresh import. To validate a specific media item, use the platform's **Test download** control with a link the account is allowed to access.
 
 The console shows the most recent credential update and successful sign-in verification for the current revision in Hong Kong time. Review is due seven days after the applicable check or update, or earlier if the last stored sign-in cookie expires. The provider can request sign-in earlier. Previously unrecorded dates appear as unknown. Open **General settings** and choose a platform to set its primary or rotation policy or to test a download. **Across all platforms** contains the shared login incident history.
 

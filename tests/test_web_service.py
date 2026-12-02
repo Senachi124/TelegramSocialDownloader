@@ -224,12 +224,14 @@ class WebServiceTests(unittest.TestCase):
         self.assertNotEqual(current_epoch, seed)
         self.assertEqual(row['owned_profile'], 'youtube')
         self.assertFalse(row['enabled'] or row['cookie_set'] or row['browser_profile'])
-        fields = {'csrf': csrf, 'platform': 'youtube', 'id': row['id'], 'revision': row['revision']}
+        fields = {'csrf': csrf, 'platform': 'youtube', 'id': row['id'], 'revision': row['revision'],
+                  'generation': current_epoch}
         html = displayed()
         self.assertIn('Studio &lt;one&gt;', html)
         self.assertIn('YouTube 1', html)
         self.assertIn(url + current_epoch + '/', html)
-        self.assertIn('Switch to browser · YouTube 1', html)
+        self.assertIn('Verify browser · YouTube 1', html)
+        self.assertNotIn('Use saved cookies', html)
         self.assertNotIn('name="slot"', html)
         self.assertNotIn(url, self.request('maintenance/', cookie=paired)[1])
         self.assertEqual(access_status(paired, current_epoch), 403)
@@ -238,7 +240,7 @@ class WebServiceTests(unittest.TestCase):
         self.assertEqual(access_status(owner, seed), 403)
         self.assertEqual(access_status(owner, current_epoch), 204)
         with patch('media_bot.profile_jobs.request_update', return_value=True) as check:
-            route = 'maintenance/use-profile'
+            route = 'maintenance/verify-profile'
             self.assertEqual(self.request(route, cookie=owner, form=dict(fields, slot='youtube-2'))[0], 400)
             self.assertEqual(self.request(route, cookie=owner, form=dict(fields, revision=0))[0], 409)
             status, _, headers = self.request(route, cookie=owner, form=fields)
@@ -254,7 +256,7 @@ class WebServiceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.c.rpc(self.c.SECRET_SOCKET, '/select', {'platform': 'youtube'})
         html = displayed()
-        self.assertIn('<dt>Download sign-in method</dt><dd>Dedicated browser</dd>', html)
+        self.assertIn('<dt>Download sign-in method</dt><dd>Dedicated browser · YouTube 1</dd>', html)
         self.assertIn('Switch to imported cookies', html)
         self.assertNotIn('Switch to browser · YouTube 1', html)
         self.assertNotIn('d' * 64, html)
@@ -269,6 +271,42 @@ class WebServiceTests(unittest.TestCase):
         self.assertIn('<dt>Download sign-in method</dt><dd>Imported cookies</dd>', html)
         self.assertIn(url + current_epoch + '/', html)
         self.assertNotIn('fixture-only', html)
+        fields['revision'] = pool()['items'][0]['revision']
+        switch, verify = 'maintenance/use-profile', 'maintenance/verify-profile'
+        location = '/bot/accounts?platform=youtube#account-' + row['id']
+        with patch('media_bot.profile_jobs.request_update', return_value=True) as probe:
+            self.assertEqual(self.request(verify, cookie=owner, form=fields)[0], 409)
+            for route in (switch, verify):
+                self.assertEqual(self.request(route, cookie=paired, form=dict(fields, csrf=access.session(creds)['csrf']))[0], 403)
+                self.assertEqual(self.request(route, cookie=owner, form=dict(fields, csrf=''))[0], 403)
+            self.assertEqual(self.request(switch, cookie=owner, form=dict(fields, generation=seed))[0], 409)
+            self.assertEqual(self.request(switch, cookie=owner, form=dict(fields, slot='youtube-2'))[0], 400)
+            status, _, headers = self.request(switch, cookie=owner, form=fields)
+            self.assertEqual((status, headers['Location']), (303, location))
+            probe.assert_not_called()
+            selected, = pool()['items']
+            self.assertGreater(selected['revision'], fields['revision'])
+            self.assertTrue(selected['pending_profile'] and selected['stored_cookie_set'])
+            self.assertFalse(selected['cookie_set'] or selected['browser_profile'])
+            self.assertEqual(self.request(switch, cookie=owner, form=fields)[0], 409)
+            html = displayed()
+            self.assertIn('Dedicated browser · YouTube 1', html)
+            self.assertIn('Downloads for this account are paused', html)
+            self.assertIn('Use saved cookies', html)
+            self.assertNotIn('Check downloader sign-in', html)
+            self.assertNotIn('fixture-only', html)
+            fields['revision'] = selected['revision']
+            self.assertEqual(self.request(verify, cookie=owner, form=fields)[0], 303)
+            probe.assert_called_once_with('youtube', row['id'], 'youtube', fields['revision'])
+        restore = dict(fields, action='restore-cookies')
+        self.assertEqual(self.request('account', cookie=paired, form=restore)[0], 401)
+        self.assertEqual(self.request('account', cookie=owner, form=dict(restore, csrf=''))[0], 403)
+        self.assertEqual(self.request('account', cookie=owner, form=dict(restore, revision=0))[0], 409)
+        status, _, headers = self.request('account', cookie=owner, form=restore)
+        self.assertEqual((status, headers['Location']), (303, location))
+        self.assertEqual(self.request('account', cookie=owner, form=restore)[0], 409)
+        self.assertIn('<dt>Download sign-in method</dt><dd>Imported cookies</dd>', displayed())
+        self.assertNotIn('Use saved cookies', displayed())
         fields['revision'] = pool()['items'][0]['revision']
         self.assertEqual(self.request('account', cookie=owner, form=dict(fields, action='disable'))[0], 303)
         fields['revision'] = pool()['items'][0]['revision']

@@ -16,7 +16,7 @@ import time
 from zoneinfo import ZoneInfo
 from . import core as c
 from . import access,tiktok,video,inbox,accounts,twitter,threads,pool_checks
-from . import error_log,features,links,group_download,group_menu,limits,storage
+from . import error_log,features,links,group_download,group_menu,limits,profile_jobs,storage
 from .instagram import limits as instagram_limits
 from .instagram.limit_messages import describe as instagram_limit_message
 from .translations import commands as translation
@@ -325,13 +325,28 @@ def _select_account(job, platform):
     return credential, cookies
 
 
-def _profile_current(platform, credential):
-    if not credential or not credential.get('browser_profile'):
+def _pause_for_browser(job, account_id):
+    job['account_id'] = account_id
+    transition(job, accounts.BROWSER_WAIT, state='paused', account_id=account_id)
+
+
+def _accept_capture(job, credential):
+    platform = job['platform']
+    if platform not in ('instagram', 'youtube') or not credential or not credential.get('id'):
         return True
     pool = c.rpc(c.SECRET_SOCKET, '/accounts')[platform]
-    return any(item['id'] == credential['id'] and item['revision'] == credential['revision']
-               and item['enabled'] and item.get('browser_profile') == credential['browser_profile']
-               for item in pool['items'])
+    item = next((a for a in pool['items'] if a['id'] == credential['id']), None)
+    if item and item['enabled']:
+        if item.get('pending_profile') or (item.get('browser_profile') and not credential.get('browser_profile')):
+            _pause_for_browser(job, credential['id'])
+            return False
+        if credential.get('browser_profile'):
+            if item.get('browser_profile') == credential['browser_profile'] and item['revision'] == credential['revision']:
+                return True
+        elif item['cookie_set']:
+            return True
+    transition(job, 'Download sign-in method or account changed. Retry the job.', state='paused')
+    return False
 
 
 def _login_message(label, credential):
@@ -441,13 +456,15 @@ def download(job):
     platform=job['platform'];label=accounts.LABELS[platform]
     if _defer_active_cooldown(job):return False
     credential, cookies = _select_account(job, platform)
+    if credential and credential.get('waiting_account'):
+        _pause_for_browser(job, credential['waiting_account'])
+        return False
     if credential is not None and not (cookies or job.get('browser_profile')):
         transition(job,label+' 帳號池沒有可用的登入資料，請管理員更新或啟用已綁定帳號',state='paused');return False
     disk_ok();status(job,label+' 下載中（使用已保存 Cookie）' if platform=='tiktok' else label+' 下載中')
     result=capture(job,cookies)
     if result is None or cancelled(job):return False
-    if not _profile_current(platform, credential):
-        transition(job, 'Browser profile assignment changed. Retry the job.', state='paused')
+    if not _accept_capture(job, credential):
         return False
     from . import preferences
     preferences.record_notice(job['id'],result.get('preference_notice'))
@@ -558,6 +575,9 @@ def process_batch(job):
             _batch_next(job);return
         platform=item['platform'];label=accounts.LABELS[platform]
         credential, cookies = _select_account(job, platform)
+        if credential and credential.get('waiting_account'):
+            _pause_for_browser(job, credential['waiting_account'])
+            return
         if credential is not None and not (cookies or job.get('browser_profile')):
             if platform in ('threads','youtube'):
                 transition(job,label+' 此工作帳號不可用，請更新或啟用已綁定帳號',state='paused');return
@@ -577,8 +597,7 @@ def process_batch(job):
                 transition(job,str(error),state='paused');return
             raise
         if result is None or cancelled(job):return
-        if not _profile_current(platform, credential):
-            transition(job, 'Browser profile assignment changed. Retry the job.', state='paused')
+        if not _accept_capture(job, credential):
             return
         from . import preferences
         preferences.record_notice(job['id'],result.get('preference_notice'))
@@ -739,7 +758,8 @@ def _ensure_workers(workers):
 def maintenance(workers):
     _ensure_workers(workers)
     for name,action in (('media cleanup',c.cleanup),('inbox cleanup',inbox.cleanup),
-                        ('pool test cleanup',pool_checks.cleanup_pending)):
+                        ('pool test cleanup',pool_checks.cleanup_pending),
+                        ('browser verification waits',profile_jobs.reconcile_browser_waits)):
         try:action()
         except Exception as error:
             logging.getLogger(__name__).warning('%s failed (%s); retry next pass',name,type(error).__name__)

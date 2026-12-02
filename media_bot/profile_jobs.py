@@ -4,6 +4,35 @@ import time
 from . import browser_profiles, core, login_health, profile_protocol
 
 
+def choose_browser(platform, account_id, slot, expected_revision, generation):
+    """Save the owner's choice without starting a provider check."""
+    return core.rpc(core.SECRET_SOCKET, '/accounts', dict(
+        platform=platform, id=account_id, action='choose-browser', revision=expected_revision,
+        browser_profile=slot, profile_generation=generation))
+
+
+def resume_browser_waits(platform, account_id):
+    from .admin.actions import resume_accounts
+    resume_accounts(platform, account_id, browser_wait_only=True)
+
+
+def reconcile_browser_waits():
+    """Recover an interrupted handoff from the broker to the download queue."""
+    from . import accounts
+    with core.db() as db:
+        waiting = db.execute("""SELECT DISTINCT platform, account_id FROM jobs
+            WHERE state='paused' AND cancel=0 AND account_id<>'' AND message=?""",
+            (accounts.BROWSER_WAIT,)).fetchall()
+    if waiting:
+        pools = core.rpc(core.SECRET_SOCKET, '/accounts')
+        eligible = {(platform, a['id']) for platform in login_health.PLATFORMS for a in pools[platform]['items']
+                    if a['enabled'] and not a.get('pending_profile') and (a['cookie_set'] or a.get('browser_profile'))
+                    and a['last_result'] != 'auth_required'}
+        for platform, account_id in waiting:
+            if (platform, account_id) in eligible:
+                resume_browser_waits(platform, account_id)
+
+
 def request_update(platform, account_id, slot, expected_revision):
     profile = browser_profiles.configured().get(slot)
     if not profile or profile['platform'] != platform or type(expected_revision) is not int:
@@ -25,7 +54,9 @@ def probe(row, account, diagnostic):
     recovered_commit = (candidate and current and account['enabled'] and revision == row['revision'] + 1)
     if revision != row['revision'] and not recovered_commit:
         return 'cancelled', 0
-    if ((not account['enabled'] and not (candidate and account.get('pending_profile')))
+    new_enrollment = candidate and account.get('pending_profile') and not account.get('stored_cookie_set')
+    if ((not account['enabled'] and not new_enrollment)
+            or (account.get('pending_profile') and account.get('browser_state') != 'ready')
             or not slot or slot != account.get('owned_profile')):
         return 'cancelled', 0
     observed = time.time()
@@ -62,7 +93,7 @@ def probe(row, account, diagnostic):
                 if current and not login_health.recover_verified(platform, account, revision):
                     return 'cancelled', 0
             elif reply.get('reason') == 'identity_mismatch':
-                if not current and account.get('cookie_set'):
+                if not current and (account.get('cookie_set') or account.get('stored_cookie_set')):
                     return 'identity_mismatch', 0
                 state = 'identity_mismatch'
             else:
@@ -72,4 +103,6 @@ def probe(row, account, diagnostic):
             if not reply['ok']:
                 return 'cancelled', 0
     login_health.record(platform, account['id'], revision, verified=state == 'verified', observed=observed)
+    if state == 'verified':
+        resume_browser_waits(platform, account['id'])
     return state, 0

@@ -54,7 +54,7 @@ class NativeProfile(unittest.TestCase):
         self.budget = self.enterContext(patch.object(native, '_reserve'))
         self.subject = native._subject('instagram', '223355')
 
-    def ig_transport(self, data=None, items=1, code=200, retry_after='', inspect_request=None):
+    def ig_transport(self, data=None, items=1, code=200, retry_after='', inspect_request=None, response_headers=None):
         calls = []
         owner = self
         user = {'status': 'ok', 'user': {'pk': '223355', 'username': 'synthetic-private-marker'}}
@@ -73,6 +73,8 @@ class NativeProfile(unittest.TestCase):
                 response.headers['Content-Type'] = 'application/json'
                 body = data if isinstance(data, bytes) else json.dumps(user if data is None else data).encode()
             response.headers['Content-Length'] = str(len(body))
+            if response_headers:
+                response.headers.update(response_headers)
             if retry_after:
                 response.headers['Retry-After'] = retry_after
             response.raw = io.BytesIO(body)
@@ -171,6 +173,28 @@ class NativeProfile(unittest.TestCase):
         result = native.capture('instagram', IG_URL, 'post', {'_profile_subject': 'a' * 64}, self.root)
         self.assertEqual((result['failure'], result['media_attempts'], result['files']), ('account_mismatch', 0, []))
         self.assertEqual(len(calls), 1)
+
+    def test_identity_redirect_never_follows_or_returns_the_private_location(self):
+        headers = {}
+        calls, _ = self.ig_transport(code=302, response_headers=headers)
+        for location, reason, category in (
+                ('/?private=value', 'identity_redirect', 'home'),
+                ('?private=value', 'identity_redirect', 'same_origin'),
+                ('/accounts/login/?next=private', 'upstream_login', 'login'),
+                ('/challenge/private', 'human_verification', 'verification'),
+                ('https://outside.invalid/private', 'destination_denied', 'external'),
+                (None, 'identity_redirect', 'invalid')):
+            with self.subTest(category=category):
+                calls.clear()
+                headers.clear()
+                if location is not None:
+                    headers['Location'] = location
+                result = native.check('instagram')
+                self.assertEqual(len(calls), 1)
+                self.assertFalse(result['subject'])
+                self.assertEqual(result['profile_diagnostic'], {
+                    'stage': 'account_verification', 'reason': reason, 'http_status': 302, 'redirect': category})
+                self.assertNotIn('private', json.dumps(result))
 
     def test_challenge_stops_and_preserves_only_fixed_result(self):
         calls, _ = self.ig_transport(data={'message': 'challenge_required', 'checkpoint_url': 'secret'})

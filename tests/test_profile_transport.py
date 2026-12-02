@@ -76,6 +76,15 @@ class ProfileTransportTests(unittest.TestCase):
             self.assertNotIn('private-marker', str(header))
             self.assertFalse(files)
 
+    def test_redirect_projection_only_keeps_known_categories_on_identity_redirects(self):
+        detail = dict(stage='account_verification', reason='identity_redirect', http_status=302)
+        for category in ('home', 'login', 'verification', 'same_origin', 'external', 'invalid'):
+            value = dict(detail, redirect=category)
+            self.assertEqual(wire.capture_diagnostic(value)['profile_diagnostic'], value)
+        for status, category in ((302, '/private'), (200, 'home')):
+            value = dict(detail, redirect=category, http_status=status)
+            self.assertNotIn('redirect', wire.capture_diagnostic(value)['profile_diagnostic'])
+
     def test_truncated_or_conflicting_transfer_does_not_replace_job_media(self):
         files = [dict(name='a.jpg',size=2),dict(name='b.jpg',size=2)]
         with self.assertRaises(ValueError):

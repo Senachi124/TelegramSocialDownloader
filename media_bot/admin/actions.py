@@ -8,14 +8,17 @@ from .forms import FormConflict, FormError
 ACCOUNT_RESUME_MAX_AGE = 30 * 60
 
 
-def resume_accounts(platform,account_id='', *, only_assigned=False):
+def resume_accounts(platform,account_id='', *, only_assigned=False, browser_wait_only=False):
     # Age is measured from the original request, never the Cookie update or
     # last retry. One write transaction prevents expired jobs becoming runnable.
     cutoff = time.time() - ACCOUNT_RESUME_MAX_AGE
     eligible = """platform=? AND state='paused' AND cancel=0
           AND (account_id='' OR account_id=?)
           AND NOT EXISTS(SELECT 1 FROM files WHERE job=jobs.id AND state='uncertain')"""
-    if only_assigned:
+    if browser_wait_only:
+        eligible += " AND account_id<>'' AND message=?"
+        reasons = (accounts.BROWSER_WAIT,)
+    elif only_assigned:
         # The delegated operator can only resume account-bound sign-in failures.
         # Match existing pause messages as older jobs predate the maintenance console.
         eligible += """ AND account_id<>'' AND message IN (
@@ -25,7 +28,8 @@ def resume_accounts(platform,account_id='', *, only_assigned=False):
                    label+' 帳號池沒有可用 Cookie，請管理員更新或啟用已綁定帳號',
                    label+' 此工作帳號不可用，請更新或啟用已綁定帳號')
     else:
-        reasons = ()
+        eligible += " AND COALESCE(message,'')<>?"
+        reasons = (accounts.BROWSER_WAIT,)
     params = (platform, account_id, *reasons, cutoff)
     with c.db() as db:
         db.execute('BEGIN IMMEDIATE')
@@ -80,7 +84,7 @@ def destination(route, form):
     if route == 'fanclub-test':
         return 'subscriptions#fanclub-connection'
     if action in ('account', 'pool-check') or route in ('maintenance/add-profile-account', 'maintenance/use-profile',
-                                                         'maintenance/check', 'maintenance/retry'):
+                                                         'maintenance/verify-profile', 'maintenance/check', 'maintenance/retry'):
         platform = route.removeprefix('pool-check/') if action == 'pool-check' else form.get('platform')
         if platform in accounts.PLATFORMS:
             general = action == 'pool-check' or (action == 'account' and form.get('action') == 'policy')
@@ -155,11 +159,22 @@ def manage(route, form):
         if not cleared:
             raise FormConflict('The cooldown changed. Return to Instagram settings to see its current status.')
     elif route=='account':
-        if form.get('action') not in ('save', 'import-cookies', 'enable', 'disable', 'delete', 'primary', 'policy'):
+        if form.get('action') not in ('save', 'import-cookies', 'restore-cookies', 'enable', 'disable', 'delete', 'primary', 'policy'):
             raise FormError('Unknown account operation.')
         payload = {k: form.get(k, '') for k in ('platform', 'action', 'id', 'label', 'cookie', 'policy', 'use_cookies')}
         if 'revision' in form:
             payload['revision'] = int(form['revision'])
+        if payload['action'] == 'restore-cookies':
+            if payload['platform'] not in ('instagram', 'youtube') or not payload['id'] or 'revision' not in payload:
+                raise FormError('Reload this account before choosing its saved cookies.')
+            from .. import profile_jobs
+            try:
+                restored = edit_account({key: payload[key] for key in ('platform', 'action', 'id', 'revision')})
+            except ValueError:
+                raise FormConflict('The saved cookies or account selection changed. Reload this account.') from None
+            if restored.get('usable'):
+                profile_jobs.resume_browser_waits(payload['platform'], payload['id'])
+            return destination(route, form)
         if payload['action'] == 'import-cookies':
             if payload['platform'] not in ('instagram', 'youtube') or not payload['id'] or 'revision' not in payload:
                 raise FormError('Reload Accounts before importing cookies.')

@@ -169,6 +169,7 @@ async def execute(peer, platform, op, proxy):
         root = Path(temp) / 'media'
         root.mkdir(mode=0o700)
         env = dict(os.environ, PROFILE_BUDGET_FD=str(peer.fileno()),
+                   DENO_DIR=str(Path(temp) / 'deno'), DENO_NO_UPDATE_CHECK='1',
                    https_proxy=proxy, http_proxy=proxy, HTTPS_PROXY=proxy, HTTP_PROXY=proxy,
                    no_proxy='', NO_PROXY='')
         # The native peer only writes small budget frames; read replies in blocking mode.

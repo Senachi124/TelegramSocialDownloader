@@ -21,6 +21,8 @@ from . import download_size, media_preferences
 PROFILE = Path('/profile/chromium/Default')
 IDENTITY_KEY = Path('/profile-identity.key')
 IG_HOME = 'https://www.instagram.com/'
+IG_GRAPHQL = 'https://www.instagram.com/api/graphql'
+IG_WEB_USER_AGENT = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36'
 YT_SETTINGS = 'https://www.youtube.com/account_advanced?hl=en'
 YT_ACCOUNT = 'https://www.youtube.com/account?hl=en'
 MAX_METADATA = 8 * 1024 * 1024
@@ -340,6 +342,8 @@ class _InstagramHomeData(HTMLParser):
         self.chunks = []
         self.viewers = []
         self.current_users = []
+        self.dtsg = []
+        self.lsd = []
 
     def handle_starttag(self, tag, attrs):
         if tag in {'noscript', 'template', 'iframe', 'textarea', 'style', 'title'}:
@@ -372,6 +376,10 @@ class _InstagramHomeData(HTMLParser):
                             self.viewers.append(node[2])
                         elif node[0] == 'CurrentUserInitialData':
                             self.current_users.append(node[2])
+                        elif node[0] == 'DTSGInitialData':
+                            self.dtsg.append(node[2])
+                        elif node[0] == 'LSD':
+                            self.lsd.append(node[2])
                     stack.extend(node)
                 elif isinstance(node, dict):
                     stack.extend(node.values())
@@ -384,7 +392,19 @@ def _instagram_numeric_id(value):
     return text if re.fullmatch(r'[1-9][0-9]{0,24}', text) else ''
 
 
-def _instagram_home_subject(page):
+def _instagram_web_tokens(parser):
+    fb_dtsg = next((str(entry['token']) for entry in parser.dtsg
+                    if isinstance(entry.get('token'), str) and entry['token']), '')
+    lsd = next((str(entry['token']) for entry in parser.lsd
+                if isinstance(entry.get('token'), str) and entry['token']), '')
+    av = next((_instagram_numeric_id(entry.get('IG_USER_EIMU')) for entry in parser.current_users
+               if _instagram_numeric_id(entry.get('IG_USER_EIMU'))), '')
+    if fb_dtsg and lsd and av:
+        return {'fb_dtsg': fb_dtsg, 'lsd': lsd, 'av': av}
+    return {}
+
+
+def _instagram_home_state(page):
     parser = _InstagramHomeData()
     parser.feed(page)
     parser.close()
@@ -415,7 +435,7 @@ def _instagram_home_subject(page):
             raise _Stop('identity_unavailable')
         identifiers.update(found)
     if len(identifiers) == 1 and not logged_out:
-        return _subject('instagram', identifiers.pop())
+        return _subject('instagram', identifiers.pop()), _instagram_web_tokens(parser)
     if identifiers:
         raise _Stop('identity_unavailable')
     if logged_out:
@@ -424,6 +444,151 @@ def _instagram_home_subject(page):
            for entry in parser.current_users):
         raise _Stop('login_required')
     raise _Stop('unknown', reason='unexpected_client_result')
+
+
+def _instagram_home_subject(page):
+    return _instagram_home_state(page)[0]
+
+
+def _check_graphql_errors(payload):
+    errors = payload.get('errors')
+    if not isinstance(errors, list):
+        return
+    messages = [str(error.get('message', '')).lower() for error in errors if isinstance(error, dict)]
+    if any(marker in message for message in messages for marker in ('challenge_required', 'checkpoint_required')):
+        raise _Stop('challenge')
+    if any('login_required' in message for message in messages):
+        raise _Stop('login_required')
+    if any(marker in message for message in messages
+           for marker in ('feedback_required', 'please wait a few minutes', 'rate limit', 'too many requests')):
+        raise _Stop('rate_limited')
+
+
+def _attach_instagram_web_graphql(extractor, tokens):
+    """Route Instagram GraphQL queries through the verified browser session."""
+    from gallery_dl.extractor.instagram import QUERIES
+    from .instagram.timeline import TimelineError, pages as timeline_pages
+
+    api = extractor.api
+
+    class GraphQLContext:
+        def doc_id_graphql_query(self, doc_id, variables, referer=None, web_api=True):
+            if not (tokens.get('fb_dtsg') and tokens.get('lsd') and tokens.get('av')):
+                raise _Stop('unknown', reason='unexpected_client_result')
+            data = {
+                'doc_id': doc_id,
+                'variables': json.dumps(variables, separators=(',', ':')),
+                'server_timestamps': 'true',
+                'fb_dtsg': tokens['fb_dtsg'],
+                'lsd': tokens['lsd'],
+                'av': tokens['av'],
+            }
+            headers = {
+                'Accept': '*/*',
+                'User-Agent': IG_WEB_USER_AGENT,
+                'Referer': referer or IG_HOME,
+                'X-IG-App-ID': '936619743392459',
+                'X-CSRFToken': extractor.csrf_token or '1',
+                'x-fb-lsd': tokens['lsd'],
+                'sec-fetch-dest': 'empty',
+                'sec-fetch-mode': 'cors',
+                'sec-fetch-site': 'same-origin',
+            }
+            with extractor.session.post(IG_GRAPHQL, data=data, headers=headers,
+                                        allow_redirects=False, timeout=15) as response:
+                if 300 <= response.status_code < 400:
+                    raise _Stop('unknown', reason='unexpected_client_result')
+                try:
+                    payload = response.json()
+                except ValueError:
+                    raise _Stop('unknown', reason='unexpected_client_result') from None
+            if not isinstance(payload, dict):
+                raise _Stop('unknown', reason='unexpected_client_result')
+            _ig_status(payload)
+            _check_graphql_errors(payload)
+            return payload
+
+    ctx = GraphQLContext()
+
+    def by_web(username):
+        clean = str(username or '').strip().lower()
+        try:
+            first = next(timeline_pages(ctx, clean, max_pages=1))
+            owner = next((node.get('user') for node in first['nodes']
+                          if (node.get('user') or {}).get('username', '').lower() == clean), None)
+            uid = _instagram_numeric_id((owner or {}).get('pk'))
+            if owner and uid:
+                return {**owner, 'id': uid}
+        except TimelineError as exc:
+            if str(exc) != 'empty_first_page_unverified':
+                raise api.exc.AbortExtraction(str(exc)) from None
+        # Fallback for valid accounts with active Stories but zero grid posts.
+        if not re.fullmatch(r'[a-z0-9_.]{1,30}', clean) or clean in ('.', '..'):
+            raise api.exc.NotFoundError('user')
+        with extractor.session.get(f'https://www.instagram.com/{clean}/',
+                                   headers={'User-Agent': IG_WEB_USER_AGENT, 'Referer': IG_HOME},
+                                   allow_redirects=False, timeout=15) as response:
+            if response.status_code != 200:
+                raise api.exc.NotFoundError('user')
+            html = response.content.decode('utf-8', errors='replace')
+        match = re.search(r'"profile_id":"([1-9][0-9]{0,24})"', html)
+        if not match:
+            raise api.exc.NotFoundError('user')
+        return {'id': match.group(1), 'username': clean}
+
+    def by_id(user_id):
+        uid = _instagram_numeric_id(user_id)
+        if not uid:
+            raise api.exc.AbortExtraction('invalid_user_id')
+        variables = {
+            'id': uid, 'render_surface': 'PROFILE', 'enable_integrity_filters': True,
+            '__relay_internal__pv__PolarisCannesGuardianExperienceEnabledrelayprovider': True,
+            '__relay_internal__pv__PolarisCASB976ProfileEnabledrelayprovider': False,
+            '__relay_internal__pv__PolarisRepostsConsumptionEnabledrelayprovider': False,
+            '__relay_internal__pv__PolarisWebSchoolsEnabledrelayprovider': False,
+        }
+        payload = ctx.doc_id_graphql_query('27937681195819736', variables)
+        user = (payload.get('data') or {}).get('user')
+        if payload.get('errors') or not isinstance(user, dict) or _instagram_numeric_id(user.get('pk') or user.get('id')) != uid:
+            raise api.exc.AbortExtraction('profile_identity_or_schema_error')
+        return {**user, 'id': uid}
+
+    def graphql(opname, variables, **kwargs):
+        payload = ctx.doc_id_graphql_query(QUERIES[opname][0], variables)
+        if payload.get('errors') or not isinstance(payload.get('data'), dict):
+            raise api.exc.AbortExtraction('graphql_schema_error')
+        return payload['data']
+
+    def paginate(opname, variables, fieldname, route=None):
+        seen = set()
+        query_vars = dict(variables)
+        cursor = extractor._init_cursor()
+        if cursor is not None:
+            query_vars['after'] = cursor
+        while True:
+            data = graphql(opname, query_vars).get(fieldname)
+            if isinstance(data, dict) and 'edges' not in data:
+                data = next((value for value in data.values() if isinstance(value, dict) and 'edges' in value), None)
+            if not isinstance(data, dict) or not isinstance(data.get('edges'), list):
+                raise api.exc.AbortExtraction('missing_scope_connection')
+            for edge in data['edges']:
+                if isinstance(edge, dict) and isinstance(edge.get('node'), dict):
+                    yield edge['node']
+            info = data.get('page_info') or {}
+            if not data['edges'] and info.get('has_next_page') is not True:
+                return
+            if info.get('has_next_page') is False:
+                return
+            next_cursor = info.get('end_cursor')
+            if info.get('has_next_page') is not True or not next_cursor or next_cursor in seen or not data['edges']:
+                raise api.exc.AbortExtraction('invalid_scope_pagination')
+            seen.add(next_cursor)
+            query_vars['after'] = extractor._update_cursor(next_cursor)
+
+    api._user_by_web_impl = by_web
+    api._user_by_id_impl = by_id
+    api._call_graphql = graphql
+    api._pagination_graphql = paginate
 
 
 def _instagram(result, target, preferences, root, mode):
@@ -448,10 +613,12 @@ def _instagram(result, target, preferences, root, mode):
                 page = response.content.decode('utf-8')
             except UnicodeDecodeError:
                 raise _Stop('unknown', reason='unexpected_client_result') from None
-        _bind_subject(result, _instagram_home_subject(page), preferences.get('_profile_subject'))
+        subject, web_tokens = _instagram_home_state(page)
+        _bind_subject(result, subject, preferences.get('_profile_subject'))
         if root is None:
             return
         result['profile_diagnostic'].pop('http_status', None)
+        _attach_instagram_web_graphql(extractor, web_tokens)
 
         if mode == 'stories' and '/stories/' not in urlsplit(target).path:
             # The existing "author's stories" choice resolves through this same
@@ -468,6 +635,7 @@ def _instagram(result, target, preferences, root, mode):
             stories = InstagramStoriesExtractor.from_url(f'https://www.instagram.com/stories/{author}/')
             stories.session = extractor.session
             _initialize_instagram(stories)
+            _attach_instagram_web_graphql(stories, web_tokens)
             extractor = stories
         parse_post = extractor._parse_post
         extractor._parse_post = lambda post: parse_post(prepare_post(post, preferences))

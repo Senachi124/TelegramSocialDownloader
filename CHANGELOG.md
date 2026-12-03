@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 1.2.4 — 2026-12-03
+
+- Add an optional local Unix-socket Instagram archive bridge (`media_bot.archive_bridge`) exposing Telegram Downloader's Instagram account pool status, shared cooldown, browser-profile execution (`op: archive` via `tsm-profile-op`), and cookie-mode execution (`media_bot.instagram.archive_runner`) for profile scopes (`posts`, `reels`, `stories`, `highlights`, `avatar`) with streaming media transfer and incremental boundary callbacks.
+- Add Instagram Web Reels GraphQL (`media_bot.instagram.reels`) and HD avatar (`media_bot.instagram.avatar`) support to both browser-linked and cookie-based Instagram adapters.
+
 ## 1.2.3 — 2026-12-03
 
 - Route browser-linked Instagram Stories discovery and pagination through Instagram's authenticated `/api/graphql` endpoint using the `fb_dtsg`, `lsd`, and `IG_USER_EIMU` tokens already returned during web home verification, avoiding stock `gallery-dl` bundle scraping and unsupported GraphQL calls.

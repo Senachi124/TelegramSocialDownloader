@@ -9,7 +9,8 @@ from . import core, limits
 STATES = {'verified', 'identity_unavailable', 'forbidden', 'login_required', 'challenge', 'rate_limited', 'unknown'}
 FAILURES = {'', 'identity_unavailable', 'challenge', 'bot_verification', 'login_required', 'rate_limited', 'region_restricted',
             'network_error', 'unavailable', 'unknown', 'storage_error', 'extractor_error', 'unsupported_media',
-            'too_large', 'account_mismatch', 'stale_profile', 'forbidden', 'live_unsupported', 'story_unavailable', 'quota', 'busy'}
+            'too_large', 'account_mismatch', 'stale_profile', 'forbidden', 'live_unsupported', 'story_unavailable', 'quota', 'busy',
+            'cancelled'}
 EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.gif', '.mp4', '.webm', '.mkv', '.mov', '.m4v'}
 MAX_FILES = 100
 MAX_TOTAL = 3 * 1024**3
@@ -60,6 +61,35 @@ def request(platform, value):
         fenced['generation'] = generation
     if value == {'op': 'check'}:
         return dict(value, **fenced)
+    if isinstance(value, dict) and value.get('op') == 'archive':
+        from .instagram.archive_common import ARCHIVE_SCOPES, valid_target_handle, valid_username
+        if platform != 'instagram':
+            raise ValueError('Unsupported archive platform')
+        allowed_keys = {'op', 'username', 'includes', 'captions', 'full_check', 'subject', 'target_username'}
+        if not set(value).issubset(allowed_keys) or not {'op', 'username', 'includes', 'subject'}.issubset(value):
+            raise ValueError('Invalid archive operation')
+        handle = valid_target_handle(value.get('username'))
+        if not handle:
+            raise ValueError('Unsupported archive target')
+        raw_includes = value.get('includes')
+        if not isinstance(raw_includes, list) or not raw_includes:
+            raise ValueError('Archive scopes required')
+        includes = []
+        for scope in raw_includes:
+            if scope not in ARCHIVE_SCOPES:
+                raise ValueError('Unsupported archive scope')
+            if scope not in includes:
+                includes.append(scope)
+        if not re.fullmatch('[0-9a-f]{64}', value.get('subject') or ''):
+            raise ValueError('Missing account identity')
+        target_username = valid_username(value.get('target_username') or '')
+        return dict(
+            op='archive', username=handle, includes=includes,
+            captions=bool(value.get('captions', True)),
+            full_check=bool(value.get('full_check', False)),
+            subject=value['subject'], target_username=target_username,
+            **fenced,
+        )
     if not isinstance(value, dict) or set(value) != {'op', 'url', 'mode', 'preferences', 'subject'} or value['op'] != 'capture':
         raise ValueError('Invalid browser operation')
     url = core.validate_url(value['url'])

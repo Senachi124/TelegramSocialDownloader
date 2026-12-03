@@ -16,7 +16,7 @@ import time
 from zoneinfo import ZoneInfo
 from . import core as c
 from . import access,tiktok,video,inbox,accounts,twitter,threads,pool_checks
-from . import error_log,features,links,group_download,group_menu,limits,profile_jobs,storage
+from . import error_log,features,links,group_download,group_menu,limits,profile_jobs,storage,archive_bridge
 from .instagram import limits as instagram_limits
 from .instagram.limit_messages import describe as instagram_limit_message
 from .translations import commands as translation
@@ -778,7 +778,7 @@ def main():
         for sig in (signal.SIGTERM,signal.SIGINT):
             previous[sig] = signal.signal(sig,lambda *_: STOP.set())
     try:
-        with c.db_keeper(),links.serving():_run_main()
+        with c.db_keeper(),links.serving(),archive_bridge.serving():_run_main()
     finally:
         for sig,handler in previous.items():signal.signal(sig,handler)
 

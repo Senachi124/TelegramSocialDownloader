@@ -464,3 +464,121 @@ class NativeProfile(unittest.TestCase):
             return Response(io.BytesIO(settings(CHANNEL_ID).encode()), 'https://cdn.googlevideo.com/account_advanced', {})
         with patch.object(YoutubeDL, 'urlopen', redirect):
             self.assertEqual(native.check('youtube'), {'state': 'unknown', 'subject': ''})
+
+    def test_instagram_stories_uses_web_graphql_without_bundle_scraping(self):
+        from urllib.parse import parse_qs
+        from media_bot.instagram import timeline
+
+        extra = (
+            ['DTSGInitialData', [], {'token': 'dtsg-fixture'}, 3],
+            ['LSD', [], {'token': 'lsd-fixture'}, 4],
+        )
+        home_html = ig_home_page(extra_modules=extra)
+        story_item_1 = {
+            'pk': '9001', 'id': '9001_555', 'media_type': 1, 'taken_at': 1700000000,
+            'image_versions2': {'candidates': [{'url': MEDIA + '?item=1', 'width': 1080, 'height': 1920}]},
+        }
+        story_item_2 = {
+            'pk': '9002', 'id': '9002_555', 'media_type': 1, 'taken_at': 1700000001,
+            'image_versions2': {'candidates': [{'url': MEDIA + '?item=2', 'width': 1080, 'height': 1920}]},
+        }
+        seen = []
+        mode_state = {'empty_timeline': False, 'empty_stories': False, 'graphql_error': None}
+
+        def send(adapter, req, **kwargs):
+            seen.append((req.method, req.url, dict(req.headers)))
+            resp = requests.Response()
+            resp.url = req.url
+            resp.status_code = 200
+            if req.url == 'https://www.instagram.com/':
+                resp.headers['Content-Type'] = 'text/html; charset=utf-8'
+                body = home_html
+            elif req.url == 'https://www.instagram.com/api/graphql':
+                self.assertEqual(req.headers.get('X-CSRFToken'), 'browser-root-fixture')
+                self.assertEqual(req.headers.get('x-fb-lsd'), 'lsd-fixture')
+                form = parse_qs(req.body)
+                self.assertEqual(form.get('fb_dtsg'), ['dtsg-fixture'])
+                self.assertEqual(form.get('lsd'), ['lsd-fixture'])
+                self.assertEqual(form.get('av'), ['17841400000000000'])
+                doc_id = form['doc_id'][0]
+                resp.headers['Content-Type'] = 'application/json'
+                if mode_state['graphql_error']:
+                    body = json.dumps({'errors': [{'message': mode_state['graphql_error']}]}).encode()
+                elif doc_id == timeline.POSTS_DOC_ID:
+                    edges = [] if mode_state['empty_timeline'] else [{
+                        'node': {'pk': '777', 'code': 'abc', 'user': {'pk': '555', 'username': 'story_owner'}}
+                    }]
+                    body = json.dumps({'data': {timeline.CONNECTION: {
+                        'edges': edges, 'page_info': {'has_next_page': False, 'end_cursor': None}
+                    }}}).encode()
+                elif doc_id == '27937681195819736':
+                    body = json.dumps({'data': {'user': {'pk': '555', 'id': '555', 'username': 'story_owner'}}}).encode()
+                else:
+                    edges = [] if mode_state['empty_stories'] else [{
+                        'node': {'id': '555', 'seen': 1700000000, 'expiring_at': 1700086400,
+                                 'user': {'pk': '555', 'username': 'story_owner'},
+                                 'items': [story_item_1, story_item_2]}
+                    }]
+                    body = json.dumps({'data': {'xdt_api__v1__feed__reels_media__connection': {
+                        'edges': edges, 'page_info': {'has_next_page': False, 'end_cursor': None}
+                    }}}).encode()
+            elif req.url == 'https://www.instagram.com/story_owner/':
+                resp.headers['Content-Type'] = 'text/html; charset=utf-8'
+                body = b'<html>"profile_id":"555"</html>'
+            elif req.url.startswith(MEDIA):
+                resp.headers['Content-Type'] = 'image/jpeg'
+                body = b'synthetic story jpeg bytes'
+            else:
+                self.fail(f'Unexpected request URL: {req.url}')
+            resp.headers['Content-Length'] = str(len(body))
+            resp.raw = io.BytesIO(body)
+            return resp
+
+        def load_cookies(extractor, source):
+            extractor.cookies.set('csrftoken', 'browser-root-fixture', domain='.instagram.com', secure=True)
+            extractor.cookies.set('sessionid', 'synthetic-session-fixture', domain='.instagram.com', secure=True)
+
+        self.enterContext(patch.object(common.Extractor, 'cookies_load', autospec=True, side_effect=load_cookies))
+        self.enterContext(patch.object(requests.adapters.HTTPAdapter, 'send', send))
+        self.enterContext(patch.object(common.Extractor, 'sleep', autospec=True))
+        self.addCleanup(config.clear)
+
+        # 1. All stories for username
+        res = native.capture('instagram', 'https://www.instagram.com/stories/story_owner/', 'stories',
+                             {'_profile_subject': self.subject}, self.root)
+        self.assertEqual((res['code'], res['state'], res['media_attempts']), (0, 'verified', 2))
+        self.assertEqual([f['name'] for f in res['files']], ['media_001.jpg', 'media_002.jpg'])
+        self.assertFalse(any('/rsrc.php' in url for _, url, _ in seen))
+
+        # 2. Single story selection
+        with tempfile.TemporaryDirectory(prefix='capture-', dir='/tmp') as single_dir:
+            res_single = native.capture(
+                'instagram', 'https://www.instagram.com/stories/story_owner/9002/', 'stories',
+                {'_profile_subject': self.subject, 'story_scope': 'single'}, single_dir)
+            self.assertEqual((res_single['code'], res_single['state'], len(res_single['files'])), (0, 'verified', 1))
+
+        # 3. Zero-post account fallback to profile_id HTML
+        mode_state['empty_timeline'] = True
+        with tempfile.TemporaryDirectory(prefix='capture-', dir='/tmp') as zero_post_dir:
+            res_zero = native.capture(
+                'instagram', 'https://www.instagram.com/stories/story_owner/', 'stories',
+                {'_profile_subject': self.subject}, zero_post_dir)
+            self.assertEqual((res_zero['code'], res_zero['state'], len(res_zero['files'])), (0, 'verified', 2))
+
+        # 4. No active stories -> story_unavailable
+        mode_state.update(empty_timeline=False, empty_stories=True)
+        with tempfile.TemporaryDirectory(prefix='capture-', dir='/tmp') as empty_dir:
+            res_empty = native.capture(
+                'instagram', 'https://www.instagram.com/stories/story_owner/', 'stories',
+                {'_profile_subject': self.subject}, empty_dir)
+            self.assertEqual((res_empty['code'], res_empty['failure'], res_empty['files']), (1, 'story_unavailable', []))
+
+        # 5. GraphQL challenge / rate-limit errors stop immediately with accurate state
+        for msg, expected_failure in (('challenge_required', 'challenge'), ('Please wait a few minutes', 'rate_limited')):
+            mode_state.update(empty_stories=False, graphql_error=msg)
+            with tempfile.TemporaryDirectory(prefix='capture-', dir='/tmp') as err_dir:
+                res_err = native.capture(
+                    'instagram', 'https://www.instagram.com/stories/story_owner/', 'stories',
+                    {'_profile_subject': self.subject}, err_dir)
+                self.assertEqual((res_err['code'], res_err['failure']), (1, expected_failure))
+

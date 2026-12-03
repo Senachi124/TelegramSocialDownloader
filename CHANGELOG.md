@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.3.dev21 — 2026-12-03
+
+- Route browser-linked Instagram Stories discovery and pagination through Instagram's authenticated `/api/graphql` endpoint using the `fb_dtsg`, `lsd`, and `IG_USER_EIMU` tokens already returned during web home verification, avoiding stock `gallery-dl` bundle scraping and unsupported GraphQL calls.
+
 ## 1.2.3.dev20 — 2026-12-03
 
 - Verify browser-linked Instagram accounts against Instagram's authenticated web home `PolarisViewer` payload instead of `/api/v1/accounts/current_user/`, which now redirects valid web sessions to `/`.

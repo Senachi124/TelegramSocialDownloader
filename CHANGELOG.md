@@ -1,81 +1,47 @@
 # Changelog
 
-## 1.2.3.dev21 — 2026-12-03
-
-- Route browser-linked Instagram Stories discovery and pagination through Instagram's authenticated `/api/graphql` endpoint using the `fb_dtsg`, `lsd`, and `IG_USER_EIMU` tokens already returned during web home verification, avoiding stock `gallery-dl` bundle scraping and unsupported GraphQL calls.
-
-## 1.2.3.dev20 — 2026-12-03
-
-- Verify browser-linked Instagram accounts against Instagram's authenticated web home `PolarisViewer` payload instead of `/api/v1/accounts/current_user/`, which now redirects valid web sessions to `/`.
-
-## 1.2.3.dev19 — 2026-12-03
-
-- Enable the local Deno JavaScript runtime (with remote solver downloads still disabled) and yt-dlp's default authenticated YouTube clients for browser-linked YouTube downloads, with per-request `DENO_DIR` and update-check suppression.
-
-## 1.2.3.dev18 — 2026-12-02
-
-- Save the selected noVNC browser immediately on each account. Downloads for that account resume after browser verification or an explicit return to its saved cookies. The account card shows the previous verification and identifies provider redirects when that information is available.
-- Discard captures from an older sign-in revision when the owner changes credentials during a download.
-
-## 1.2.3.dev17 — 2026-12-02
-
-- Show verified YouTube browser accounts and the specific media retrieval failure in Telegram and account download checks. Distinguish unsupported streams, local format processing, and explicit format protections. Stop before downloading when only audio streams are available for a video.
-
 ## Unreleased
 
+## 1.2.3 — 2026-12-03
+
+- Route browser-linked Instagram Stories discovery and pagination through Instagram's authenticated `/api/graphql` endpoint using the `fb_dtsg`, `lsd`, and `IG_USER_EIMU` tokens already returned during web home verification, avoiding stock `gallery-dl` bundle scraping and unsupported GraphQL calls.
+- Verify browser-linked Instagram accounts against Instagram's authenticated web home `PolarisViewer` payload instead of `/api/v1/accounts/current_user/`, which now redirects valid web sessions to `/`.
+- Enable the local Deno JavaScript runtime (with remote solver downloads still disabled) and yt-dlp's default authenticated YouTube clients for browser-linked YouTube downloads, with per-request `DENO_DIR` and update-check suppression.
+- Save the selected noVNC browser immediately on each account. Downloads for that account resume after browser verification or an explicit return to its saved cookies. The account card shows the previous verification and identifies provider redirects when that information is available.
+- Discard captures from an older sign-in revision when the owner changes credentials during a download.
+- Show verified YouTube browser accounts and the specific media retrieval failure in Telegram and account download checks. Distinguish unsupported streams, local format processing, and explicit format protections. Stop before downloading when only audio streams are available for a video.
 - Check the completed CI run for the exact trial commit when GitHub delays indexing its successful status.
-
 - Use the Instagram browser's saved CSRF token during profile verification and show the failed verification step and available HTTP status on the account card.
-
 - Add controls to refresh Instagram status and cancel the current local cooldown from General settings.
-
 - Download media included in the directly quoted post when a Threads post has no media of its own. Report when Threads withholds the quote.
-
 - Remove standalone sign-in checks for imported Instagram cookies. Use cookies for media downloads and keep sign-in verification available for linked browser profiles.
-
 - Let operators enable public HTTPS domains for Instagram’s interactive sign-in browser while keeping account checks and downloads on the platform allowlist.
-
 - Fetch the latest account verification or download-check status on every refresh and show the recorded Instagram cooldown reason when browser switching is paused.
-
 - Switch an account's download sign-in method from its card and see its browser verification result there. A switch requested while the dedicated browser is busy stays queued for up to ten minutes.
 - Allow the Instagram maintenance browser and its HTTPS proxy to reach first-party Facebook Login and Meta account services.
 - Give every account its own settings card. Keep platform-wide download controls and service-wide maintenance in General settings, and return to the same account after edits.
 - Display the login result once when both account health and the latest check confirm the same status.
 - Manage each Instagram and YouTube account's login source, dedicated browser and sign-in checks on the Accounts page. Removing an account retires its browser and clears its private profile before reuse.
 - Share Instagram's scheduled sign-in cooldown with the downloader and honor the upstream retry time across accounts.
-
 - Report which step stopped a profile-backed download so the owner can distinguish a verified browser sign-in from an unavailable video.
 - Report the stage and a bounded cause when a browser-linked YouTube capture stops. The worker distinguishes human verification, inaccessible formats, transport, storage and output validation.
-
 - Owners can select and verify a browser profile directly from its downloader account in Account pools.
-
 - Preserve an owner's pending browser binding during routine checks, and discard verification results when a newer account outcome supersedes them.
-
 - Let owners verify and bind an isolated browser profile to an Instagram or YouTube downloader account. Existing cookie-based accounts can switch explicitly after verification.
 - Keep a private, persistent identity-comparison key for each local downloader profile.
-
 - Add isolated server-browser accounts for Instagram and YouTube. The optional host installer preserves existing sign-ins, supports two concurrent viewers on separate profiles, and provisions restricted per-account local worker sockets.
 - Add account-bound Instagram and YouTube checks and bounded media capture using each service browser's dedicated Chromium profile. Capture checks the signed-in identity before requesting media and stops on a provider's login challenge or rate limit.
 - Distinguish provider access refusal and a signed-in account without a verifiable identity from an expired login.
 - Verify a YouTube viewer who has no channel when the current account settings show the signed-in address and the option to create its first channel. Store a keyed digest scoped to the browser slot.
-
 - Add an owner-only mode for account maintenance. Owners can open the server browser, check downloader credentials and retry eligible jobs using their usual web login.
-
 - Fix the optional maintenance desktop getting stuck on “Connecting” behind a restrictive nginx policy or when loading its browser modules in parallel. Keep a connection available for revoking an open viewer.
-
 - Let a paired maintenance operator request an account-specific downloader sign-in check after a repair and see its outcome before retrying jobs. Checks for separate accounts on one platform are spaced apart.
-
 - Add owner-approved NotSena maintenance devices for Instagram and YouTube. The console shows account verification and review dates, preserves HTTPS cookie import for the owner, and limits retries to eligible sign-in failures.
 - Show recent error history on the service homepage and support a private Grok routine for login incidents. Ship the optional noVNC desktop as a separately installed host component.
 - Keep production activation independent of publishing a release. Hosts can opt in to tagged-release deployments with `AUTO_DEPLOY_RELEASE_TAGS`.
-
 - Instagram completion messages explain when Instagram muted the music and the downloaded video has no audio track. A licensing notice is shown when Instagram gives that specific reason.
 - Threads WebP originals are uploaded as individual documents. Each successful upload has its own receipt. An unconfirmed send stops further delivery for the job. The downloader error log distinguishes transport failures, ambiguous album replies, missing message IDs and failures to save a receipt.
-
 - Instagram downloads now read explicit PQ, HLG and SDR transfer characteristics in VP9 and AV1 renditions. The HDR preference applies within the requested resolution, including silent Reels. Completion notices distinguish a confirmed SDR file from one with missing color metadata. The worker checks the downloaded video stream before reporting its range.
-
-## 1.2.3.dev1 — 2026-11-27
-
 - Update yt-dlp from 2026.10.21 to 2026.11.23 for YouTube and TikTok downloads.
 
 ## 1.2.2 — 2026-11-26

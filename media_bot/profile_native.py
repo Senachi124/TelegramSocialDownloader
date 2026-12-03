@@ -707,8 +707,7 @@ def _youtube(result, target, preferences, root):
     params = {'cookiesfrombrowser': ('chromium', str(PROFILE)), 'cookiefile': None, 'cachedir': False,
               'logger': Logger(), 'quiet': True, 'noprogress': True, 'noplaylist': True, 'usenetrc': False,
               'socket_timeout': 15, 'retries': 0, 'fragment_retries': 0, 'extractor_retries': 0,
-              'js_runtimes': {}, 'remote_components': [], 'geo_bypass': False,
-              'extractor_args': {'youtube': {'player_client': ['web']}}}
+              'js_runtimes': {'deno': {}}, 'remote_components': [], 'geo_bypass': False}
     if root:
         params.update(outtmpl=str(root / '%(id)s_00_.%(ext)s'),
                       format=media_preferences.selector(preferences, merge=bool(shutil.which('ffmpeg')), prefer_mp4=True),

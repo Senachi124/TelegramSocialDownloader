@@ -312,7 +312,9 @@ class NativeProfile(unittest.TestCase):
             self.assertEqual(client.params['cookiesfrombrowser'], ('chromium', str(self.profile)))
             self.assertIsNone(client.params['cookiefile'])
             self.assertNotIn('proxy', client.params)
-            self.assertEqual(client.params['extractor_args']['youtube']['player_client'], ['web'])
+            self.assertEqual(client.params['js_runtimes'], {'deno': {}})
+            self.assertEqual(set(client.params['remote_components']), set())
+            self.assertEqual(client.params.get('extractor_args') or {}, {})
             self.assertEqual(url, YT_URL)
             self.assertTrue(kwargs['download'])
             file = self.root / 'aaaaaaaaaaa_00_.mp4'

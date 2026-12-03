@@ -159,3 +159,32 @@ class ProfileTransportTests(unittest.TestCase):
         self.assertEqual(result['files'], [])
         self.assertEqual(list(self.root.iterdir()), [])
 
+    def test_execute_isolates_deno_env_per_request(self):
+        import asyncio
+        captured = {}
+        class FakeStdin:
+            def write(self, data): pass
+            async def drain(self): pass
+            def close(self): pass
+        class FakeProc:
+            returncode = 0
+            pid = 0
+            stdin = FakeStdin()
+            async def wait(self): return 0
+        async def fake_exec(*args, **kwargs):
+            captured['env'] = kwargs['env']
+            captured['root'] = Path(args[6])
+            (captured['root'].parent / 'outcome.json').write_bytes(
+                wire.packet({'state': 'verified', 'subject': SUBJECT}))
+            return FakeProc()
+        left, right = socket.socketpair()
+        try:
+            with patch.object(asyncio, 'create_subprocess_exec', side_effect=fake_exec):
+                asyncio.run(service.execute(right, 'youtube', {'op': 'check'}, 'http://127.0.0.1:9'))
+            self.assertEqual(captured['env']['DENO_NO_UPDATE_CHECK'], '1')
+            self.assertEqual(Path(captured['env']['DENO_DIR']), captured['root'].parent / 'deno')
+        finally:
+            left.close()
+            right.close()
+
+

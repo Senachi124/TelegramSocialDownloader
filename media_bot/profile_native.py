@@ -20,6 +20,7 @@ from . import download_size, media_preferences
 
 PROFILE = Path('/profile/chromium/Default')
 IDENTITY_KEY = Path('/profile-identity.key')
+IG_HOME = 'https://www.instagram.com/'
 YT_SETTINGS = 'https://www.youtube.com/account_advanced?hl=en'
 YT_ACCOUNT = 'https://www.youtube.com/account?hl=en'
 MAX_METADATA = 8 * 1024 * 1024
@@ -249,13 +250,14 @@ def _instagram_client(url, result):
     adapter = session.get_adapter('https://')
     previous = vars(adapter).get('send')
     original_send = adapter.send
+    verifying = [False]
 
     def send(request, **kwargs):
         _tick(result)
         kind = _endpoint(request.url, 'instagram')
         if kind == 'site':
             _reserve('instagram_request', 0)
-        identity = urlsplit(request.url).path == '/api/v1/accounts/current_user/' and kind == 'site'
+        identity = verifying[0] and kind == 'site'
         if 'X-CSRFToken' in request.headers:
             # Use the token actually sent for this host/path, including any
             # provider-issued rotation. Never forward a site token to the CDN.
@@ -294,7 +296,7 @@ def _instagram_client(url, result):
                 # Preserve the body for the stock extractor after the bounded read.
                 response._content = bytes(content)
                 try:
-                    if identity or 'json' in response.headers.get('Content-Type', '').lower():
+                    if 'json' in response.headers.get('Content-Type', '').lower():
                         _ig_status(response.json())
                 except ValueError:
                     if identity and response.status_code < 400:
@@ -310,9 +312,16 @@ def _instagram_client(url, result):
             response.close()
             raise
 
+    def verify_identity():
+        verifying[0] = True
+        try:
+            return session.get(IG_HOME, allow_redirects=False, timeout=15)
+        finally:
+            verifying[0] = False
+
     adapter.send = send
     try:
-        yield extractor
+        yield extractor, verify_identity
     finally:
         if previous is None:
             del adapter.send
@@ -321,24 +330,125 @@ def _instagram_client(url, result):
         session.close()
 
 
+class _InstagramHomeData(HTMLParser):
+    """Collect executable application/json script payloads from Instagram's home page."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=False)
+        self.inert = []
+        self.capturing = False
+        self.chunks = []
+        self.viewers = []
+        self.current_users = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in {'noscript', 'template', 'iframe', 'textarea', 'style', 'title'}:
+            self.inert.append(tag)
+        if tag == 'script':
+            attr_map = dict(attrs)
+            kind = (attr_map.get('type') or '').partition(';')[0].strip().lower()
+            self.capturing = not self.inert and 'src' not in attr_map and kind == 'application/json'
+            self.chunks = []
+
+    def handle_data(self, data):
+        if self.capturing:
+            self.chunks.append(data)
+
+    def handle_endtag(self, tag):
+        if self.inert and tag == self.inert[-1]:
+            self.inert.pop()
+        if tag == 'script' and self.capturing:
+            self.capturing = False
+            try:
+                root = json.loads(''.join(self.chunks))
+            except ValueError:
+                return
+            stack = [root]
+            while stack:
+                node = stack.pop()
+                if isinstance(node, list):
+                    if len(node) >= 3 and isinstance(node[0], str) and isinstance(node[2], dict):
+                        if node[0] == 'PolarisViewer':
+                            self.viewers.append(node[2])
+                        elif node[0] == 'CurrentUserInitialData':
+                            self.current_users.append(node[2])
+                    stack.extend(node)
+                elif isinstance(node, dict):
+                    stack.extend(node.values())
+
+
+def _instagram_numeric_id(value):
+    if isinstance(value, bool) or value is None:
+        return ''
+    text = str(value)
+    return text if re.fullmatch(r'[1-9][0-9]{0,24}', text) else ''
+
+
+def _instagram_home_subject(page):
+    parser = _InstagramHomeData()
+    parser.feed(page)
+    parser.close()
+    if parser.inert:
+        raise _Stop('unknown', reason='unexpected_client_result')
+    identifiers = set()
+    logged_out = False
+    for viewer in parser.viewers:
+        top_id = viewer.get('id')
+        data = viewer.get('data')
+        if top_id is None and data is None:
+            logged_out = True
+            continue
+        found = set()
+        if top_id is not None:
+            parsed = _instagram_numeric_id(top_id)
+            if not parsed:
+                raise _Stop('identity_unavailable')
+            found.add(parsed)
+        if isinstance(data, dict):
+            for key in ('pk', 'pk_id', 'id'):
+                if key in data and data[key] is not None:
+                    parsed = _instagram_numeric_id(data[key])
+                    if not parsed:
+                        raise _Stop('identity_unavailable')
+                    found.add(parsed)
+        if len(found) != 1:
+            raise _Stop('identity_unavailable')
+        identifiers.update(found)
+    if len(identifiers) == 1 and not logged_out:
+        return _subject('instagram', identifiers.pop())
+    if identifiers:
+        raise _Stop('identity_unavailable')
+    if logged_out:
+        raise _Stop('login_required')
+    if any(str(entry.get('IG_USER_EIMU', '')) == '0' and str(entry.get('USER_ID', '')) == '0'
+           for entry in parser.current_users):
+        raise _Stop('login_required')
+    raise _Stop('unknown', reason='unexpected_client_result')
+
+
 def _instagram(result, target, preferences, root, mode):
     from gallery_dl.extractor.message import Message
     from gallery_dl.extractor.instagram import InstagramStoriesExtractor
     from .instagram.quality import prepare_post, record_selected_range
     from .video import file_dynamic_range
 
-    with _instagram_client(target or 'https://www.instagram.com/p/check/', result) as extractor:
-        # Fixed read-only provider route using the same configured extractor session.
-        data = extractor.api._call('/v1/accounts/current_user/', params={'edit': 'true'})
-        _ig_status(data)
-        user = data.get('user') if isinstance(data, dict) and data.get('status') == 'ok' else None
-        identifiers = {str(user[key]) for key in ('pk', 'pk_id', 'id') if key in user
-                       and re.fullmatch(r'[1-9][0-9]{0,24}', str(user[key]))} if isinstance(user, dict) else set()
-        if len(identifiers) != 1:
-            if isinstance(data, dict) and data.get('status') == 'ok':
-                raise _Stop('identity_unavailable')
-            raise _Stop('unknown', reason='unexpected_client_result')
-        _bind_subject(result, _subject('instagram', identifiers.pop()), preferences.get('_profile_subject'))
+    with _instagram_client(target or 'https://www.instagram.com/p/check/', result) as (extractor, verify_identity):
+        # Fixed read-only web home route using the same configured extractor session.
+        # /api/v1/accounts/current_user/ now redirects valid web sessions to '/'.
+        with verify_identity() as response:
+            content_type = response.headers.get('Content-Type', '').lower()
+            if 'json' in content_type:
+                try:
+                    data = response.json()
+                except ValueError:
+                    raise _Stop('unknown', reason='unexpected_client_result') from None
+                _ig_status(data)
+                raise _Stop('unknown', reason='unexpected_client_result')
+            try:
+                page = response.content.decode('utf-8')
+            except UnicodeDecodeError:
+                raise _Stop('unknown', reason='unexpected_client_result') from None
+        _bind_subject(result, _instagram_home_subject(page), preferences.get('_profile_subject'))
         if root is None:
             return
         result['profile_diagnostic'].pop('http_status', None)

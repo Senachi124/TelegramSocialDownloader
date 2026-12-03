@@ -78,6 +78,8 @@ def native(platform, root):
     op = wire.request(platform, json.load(sys.stdin))
     if op['op'] == 'check':
         result = profile_native.check(platform)
+    elif op['op'] == 'archive':
+        result = profile_native.archive_instagram(op, root)
     else:
         op['preferences']['_profile_subject'] = op['subject']
         result = profile_native.capture(platform, op['url'], op['mode'], op['preferences'], root)
@@ -86,10 +88,10 @@ def native(platform, root):
     (root.parent / 'outcome.json').write_bytes(wire.packet(result))
 
 
-def output(root, result, capture):
+def output(root, result, capture, *, archive=False):
     """Expose only fixed status types and regular media files inside this request."""
     state = result.get('state')
-    if capture:
+    if capture or archive:
         cause = result.get('failure')
         if cause in ('identity_unavailable', 'forbidden', 'challenge', 'rate_limited', 'login_required'):
             state = cause
@@ -109,6 +111,13 @@ def output(root, result, capture):
         until = result.get('retry_at')
         if type(until) in (int, float) and 0 < until < float('inf'):
             header['retry_at'] = min(until, time.time() + 86400)
+    if archive:
+        failure = result.get('failure') or ''
+        if failure not in wire.FAILURES or (result.get('code', 1) and not failure):
+            failure = 'unknown'
+        header.update(archive_done=True, failure=failure, saved_count=int(result.get('saved_count') or 0))
+        header.setdefault('retry_at', 0)
+        return header, []
     if not capture:
         return header, []
     failure = result.get('failure') or ''
@@ -191,14 +200,16 @@ async def execute(peer, platform, op, proxy):
                 await asyncio.sleep(.2)
             if proc.returncode:
                 header, opened = {'state': 'unknown', 'failure': 'unknown', 'files': [],
+                                  **({'archive_done': True} if op['op'] == 'archive' else {}),
                                   'profile_diagnostic': {'stage': 'service', 'reason': 'child_exit'}}, []
             else:
                 try:
                     with (root.parent / 'outcome.json').open('rb') as stream:
                         result = wire.read(stream)
-                    header, opened = output(root, result, op['op'] == 'capture')
+                    header, opened = output(root, result, op['op'] == 'capture', archive=op['op'] == 'archive')
                 except (OSError, ValueError, KeyError, TypeError):
                     header, opened = {'state': 'unknown', 'failure': 'unknown', 'files': [],
+                                      **({'archive_done': True} if op['op'] == 'archive' else {}),
                                       'profile_diagnostic': {'stage': 'service', 'reason': 'invalid_outcome'}}, []
             try:
                 peer.setblocking(False)

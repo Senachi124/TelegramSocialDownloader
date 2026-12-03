@@ -148,6 +148,92 @@ def check(platform, slot, generation=''):
         return result
 
 
+def _reserve_archive(msg, *, min_media_sleep=0.0):
+    from .instagram.limits import active_cooldown
+    from .instagram.policy import RequestWindow, WindowBlocked
+    until, reason = active_cooldown()
+    if until > time.time():
+        raise WindowBlocked(until, reason)
+    budget = msg.get('budget')
+    if budget == 'instagram_request':
+        RequestWindow(core.DATA / 'instagram-api-rate.sqlite3',
+                      policy={'windowMinutes': 1, 'maxRequests': 10, 'minIntervalSeconds': 6}).reserve()
+        return
+    if budget == 'media':
+        if min_media_sleep > 0:
+            time.sleep(min(min_media_sleep, 30.0))
+        return
+    raise ValueError('Invalid budget reservation')
+
+
+def archive(slot, operation, *, subject, on_event, min_media_sleep=0.0):
+    """Stream an Instagram archive operation through one verified browser profile."""
+    if wire.slot_platform(slot) != 'instagram':
+        raise ValueError('Browser platform mismatch')
+    req = wire.request('instagram', dict(operation, op='archive', subject=subject))
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(1800)
+        sock.connect(str(SOCKET_DIR / (slot + '.sock')))
+        sock.sendall(wire.packet(req))
+        with sock.makefile('rb', buffering=0) as stream:
+            for _ in range(20000):
+                msg = wire.read(stream)
+                if 'budget' in msg:
+                    from .instagram.policy import WindowBlocked
+                    limited = None
+                    try:
+                        _reserve_archive(msg, min_media_sleep=min_media_sleep)
+                    except (core.RateLimited, WindowBlocked) as error:
+                        limited = error
+                    sock.sendall(wire.packet({'allow': limited is None}))
+                    if limited:
+                        return {
+                            'code': 1, 'state': 'rate_limited', 'failure': 'rate_limited',
+                            'auth_required': False, 'retry_at': limited.until,
+                            'wait_reason': 'platform',
+                            'instagram_limit_reason': getattr(limited, 'reason', 'unknown'),
+                            'saved_count': 0,
+                        }
+                    continue
+                if 'archive_event' in msg:
+                    reply = on_event(msg, stream)
+                    if msg['archive_event'] != 'log':
+                        sock.sendall(wire.packet(reply if isinstance(reply, dict) else {'action': 'cancel'}))
+                    continue
+                if msg.get('failure') == 'busy':
+                    return {
+                        'code': 1, 'state': 'busy', 'failure': 'busy',
+                        'auth_required': False, 'retry_at': time.time() + 30,
+                        'wait_reason': 'profile_busy', 'saved_count': 0,
+                    }
+                state = msg.get('state')
+                if state not in wire.STATES:
+                    raise ValueError('Invalid browser status')
+                fingerprint = msg.get('subject') or ''
+                if fingerprint and not re.fullmatch('[0-9a-f]{64}', fingerprint):
+                    raise ValueError('Invalid browser identity')
+                until = cooldown('instagram', msg.get('retry_at', 0)) if state == 'rate_limited' else 0
+                failure = msg.get('failure') or ''
+                if failure not in wire.FAILURES:
+                    failure = 'unknown'
+                if state != 'verified' and failure != 'cancelled':
+                    failure = failure or state
+                if state == 'verified' and not failure and (not fingerprint or fingerprint != subject):
+                    failure = 'account_mismatch'
+                return {
+                    'code': int(bool(failure)),
+                    'state': state,
+                    'retry_at': until,
+                    'auth_required': failure in ('login_required', 'account_mismatch'),
+                    'failure': failure,
+                    'wait_reason': 'platform' if until else '',
+                    'saved_count': int(msg.get('saved_count') or 0),
+                    'cookie_used': state == 'verified',
+                    **wire.capture_diagnostic(msg.get('profile_diagnostic')),
+                }
+            raise ValueError('Archive event limit exceeded')
+
+
 def main():
     data = json.load(sys.stdin)
     root = Path(data['root'])

@@ -7,6 +7,7 @@ from .. import core as c
 
 from .web_client import WebClient, WebStop
 from .timeline import pages, TimelineError
+from .reels import pages as reels_pages, ReelsError
 from .limits import active_cooldown, sync_window_cooldown
 from .policy import RequestWindow, WindowBlocked
 
@@ -70,7 +71,7 @@ def _optional_post_errors(payload, items, shortcode):
     return True
 
 
-def install_web_graphql(result):
+def install_web_graphql(result, *, max_requests=120):
     from gallery_dl.extractor.instagram import InstagramAPI, InstagramExtractor, QUERIES
     if getattr(InstagramAPI, '_bot_web_graphql', False):
         return
@@ -126,7 +127,7 @@ def install_web_graphql(result):
                 'X-CSRFToken':cookie_values['csrftoken'],
             })
             api._bot_web_session=session
-            api._bot_web_client = WebClient(session, reserve, block_with_reason=block)
+            api._bot_web_client = WebClient(session, reserve, block_with_reason=block, max_requests=max_requests)
 
         return api._bot_web_client
 
@@ -159,19 +160,65 @@ def install_web_graphql(result):
             record_stop(error)
             raise api.exc.AbortExtraction(str(error)) from None
 
+    def reels(api, handle):
+        user = api.user(handle)
+        username = user.get('username')
+        if not username and not handle.startswith('id:'):
+            username = handle
+        try:
+            for page in reels_pages(client(api), user['id'], username,
+                                    start_cursor=api.extractor._init_cursor()):
+                yield from page['nodes']
+                if page['next_cursor'] is not None:
+                    api.extractor._update_cursor(page['next_cursor'])
+        except (WebStop, ReelsError) as error:
+            record_stop(error)
+            raise api.exc.AbortExtraction(str(error)) from None
+
     def by_web(api, username):
         # Only accept a user node whose username matches; collaboration owners
         # may differ from the account whose timeline was requested.
+        import re as _re
+        clean = str(username or '').strip().lower()
         try:
-            first = next(pages(client(api), username, max_pages=1))
+            first = next(pages(client(api), clean, max_pages=1))
             owner = next((node.get('user') for node in first['nodes']
-                if (node.get('user') or {}).get('username', '').lower() == username.lower()), None)
-            if not owner or not str(owner.get('pk', '')).isdigit():
-                raise TimelineError('target_identity_unresolved')
-            return {**owner, 'id': str(owner['pk'])}
-        except (WebStop, TimelineError) as error:
+                if (node.get('user') or {}).get('username', '').lower() == clean), None)
+            if owner and str(owner.get('pk', '')).isdigit():
+                return {**owner, 'id': str(owner['pk'])}
+            raise TimelineError('target_identity_unresolved')
+        except TimelineError as error:
+            if str(error) != 'empty_first_page_unverified':
+                record_stop(error)
+                raise api.exc.AbortExtraction(str(error)) from None
+        except WebStop as error:
             record_stop(error)
             raise api.exc.AbortExtraction(str(error)) from None
+        # Fallback for valid accounts with active Stories/Avatar but zero grid posts.
+        if not _re.fullmatch(r'[a-z0-9_.]{1,30}', clean) or clean in ('.', '..'):
+            raise api.exc.NotFoundError('user')
+        try:
+            web = client(api)
+            web.reserve()
+            with web.session.get(f'https://www.instagram.com/{clean}/',
+                                 headers={'Referer': 'https://www.instagram.com/'},
+                                 allow_redirects=False, timeout=(10, 30)) as response:
+                if response.status_code == 429:
+                    block(900, 'http_429')
+                    raise WebStop('HttpError: 429 Too Many Requests; stopped without fallback',
+                                  endpoint='home', status=429, kind='rate_limited')
+                if response.status_code != 200:
+                    raise api.exc.NotFoundError('user')
+                html = response.content.decode('utf-8', errors='replace')
+            match = _re.search(r'"profile_id":"([1-9][0-9]{0,24})"', html)
+            if not match:
+                raise api.exc.NotFoundError('user')
+            return {'id': match.group(1), 'username': clean}
+        except WebStop as error:
+            record_stop(error)
+            raise api.exc.AbortExtraction(str(error)) from None
+        except requests.RequestException:
+            raise api.exc.AbortExtraction('transport_error; stopped without retry') from None
 
     def by_id(api, user_id):
         variables = {'id':str(user_id),'render_surface':'PROFILE','enable_integrity_filters':True,
@@ -236,7 +283,7 @@ def install_web_graphql(result):
             if session:
                 session.close()
 
-    methods=('user_feed','_user_by_web_impl','_user_by_id_impl','_call_graphql','_pagination_graphql','media')
+    methods=('user_feed','user_reels','_user_by_web_impl','_user_by_id_impl','_call_graphql','_pagination_graphql','media')
     previous={name:getattr(InstagramAPI,name) for name in methods}
     def restore():
         for name,value in previous.items():setattr(InstagramAPI,name,value)
@@ -246,6 +293,7 @@ def install_web_graphql(result):
     InstagramExtractor._init = initialize
     InstagramExtractor.finalize = finalize
     InstagramAPI.user_feed = feed
+    InstagramAPI.user_reels = reels
     InstagramAPI._user_by_web_impl = by_web
     InstagramAPI._user_by_id_impl = by_id
     InstagramAPI._call_graphql = graphql

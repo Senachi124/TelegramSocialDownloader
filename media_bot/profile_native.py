@@ -179,9 +179,9 @@ def _reserve(kind, position):
         raise _Stop('quota') from exc
 
 
-def _tick(result):
+def _tick(result, *, max_requests=MAX_REQUESTS):
     result['requests'] += 1
-    if result['requests'] > MAX_REQUESTS:
+    if result['requests'] > max_requests:
         raise _Stop('unknown')
 
 
@@ -232,7 +232,7 @@ def _initialize_instagram(extractor):
 
 
 @contextmanager
-def _instagram_client(url, result):
+def _instagram_client(url, result, *, max_requests=MAX_REQUESTS):
     from requests.exceptions import RequestException
     from gallery_dl import config
     from gallery_dl.extractor.instagram import InstagramPostExtractor, InstagramStoriesExtractor
@@ -255,7 +255,7 @@ def _instagram_client(url, result):
     verifying = [False]
 
     def send(request, **kwargs):
-        _tick(result)
+        _tick(result, max_requests=max_requests)
         kind = _endpoint(request.url, 'instagram')
         if kind == 'site':
             _reserve('instagram_request', 0)
@@ -464,12 +464,16 @@ def _check_graphql_errors(payload):
         raise _Stop('rate_limited')
 
 
-def _attach_instagram_web_graphql(extractor, tokens):
+def _attach_instagram_web_graphql(extractor, tokens, *, enable_profile_feeds=False, user_cache=None):
     """Route Instagram GraphQL queries through the verified browser session."""
     from gallery_dl.extractor.instagram import QUERIES
     from .instagram.timeline import TimelineError, pages as timeline_pages
+    from .instagram.reels import ReelsError, pages as reels_pages
+    from .instagram.web_gallery import _optional_post_errors
 
     api = extractor.api
+    if user_cache is None:
+        user_cache = {}
 
     class GraphQLContext:
         def doc_id_graphql_query(self, doc_id, variables, referer=None, web_api=True):
@@ -512,13 +516,18 @@ def _attach_instagram_web_graphql(extractor, tokens):
 
     def by_web(username):
         clean = str(username or '').strip().lower()
+        cached = user_cache.get(('web', clean))
+        if cached is not None:
+            return dict(cached)
         try:
             first = next(timeline_pages(ctx, clean, max_pages=1))
             owner = next((node.get('user') for node in first['nodes']
                           if (node.get('user') or {}).get('username', '').lower() == clean), None)
             uid = _instagram_numeric_id((owner or {}).get('pk'))
             if owner and uid:
-                return {**owner, 'id': uid}
+                found = {**owner, 'id': uid}
+                user_cache[('web', clean)] = found
+                return dict(found)
         except TimelineError as exc:
             if str(exc) != 'empty_first_page_unverified':
                 raise api.exc.AbortExtraction(str(exc)) from None
@@ -534,12 +543,17 @@ def _attach_instagram_web_graphql(extractor, tokens):
         match = re.search(r'"profile_id":"([1-9][0-9]{0,24})"', html)
         if not match:
             raise api.exc.NotFoundError('user')
-        return {'id': match.group(1), 'username': clean}
+        found = {'id': match.group(1), 'username': clean}
+        user_cache[('web', clean)] = found
+        return dict(found)
 
     def by_id(user_id):
         uid = _instagram_numeric_id(user_id)
         if not uid:
             raise api.exc.AbortExtraction('invalid_user_id')
+        cached = user_cache.get(('id', uid))
+        if cached is not None:
+            return dict(cached)
         variables = {
             'id': uid, 'render_surface': 'PROFILE', 'enable_integrity_filters': True,
             '__relay_internal__pv__PolarisCannesGuardianExperienceEnabledrelayprovider': True,
@@ -551,7 +565,9 @@ def _attach_instagram_web_graphql(extractor, tokens):
         user = (payload.get('data') or {}).get('user')
         if payload.get('errors') or not isinstance(user, dict) or _instagram_numeric_id(user.get('pk') or user.get('id')) != uid:
             raise api.exc.AbortExtraction('profile_identity_or_schema_error')
-        return {**user, 'id': uid}
+        found = {**user, 'id': uid}
+        user_cache[('id', uid)] = found
+        return dict(found)
 
     def graphql(opname, variables, **kwargs):
         payload = ctx.doc_id_graphql_query(QUERIES[opname][0], variables)
@@ -589,6 +605,52 @@ def _attach_instagram_web_graphql(extractor, tokens):
     api._user_by_id_impl = by_id
     api._call_graphql = graphql
     api._pagination_graphql = paginate
+    if enable_profile_feeds:
+        def feed(handle):
+            if handle.startswith('id:'):
+                handle = api.user_by_id(handle[3:])['username']
+            cursor = extractor._init_cursor()
+            seen = {cursor} if cursor else set()
+            try:
+                while True:
+                    for page in timeline_pages(ctx, handle, max_pages=10, start_cursor=cursor):
+                        yield from page['nodes']
+                        cursor = page['next_cursor']
+                        if cursor is None:
+                            return
+                        if cursor in seen:
+                            raise TimelineError('repeated_cursor')
+                        seen.add(cursor)
+                        extractor._cursor = cursor
+            except TimelineError as exc:
+                raise api.exc.AbortExtraction(str(exc)) from None
+
+        def reels(handle):
+            user = api.user(handle)
+            username = user.get('username')
+            if not username and not handle.startswith('id:'):
+                username = handle
+            try:
+                for page in reels_pages(ctx, user['id'], username, start_cursor=extractor._init_cursor()):
+                    yield from page['nodes']
+                    if page['next_cursor'] is not None:
+                        extractor._update_cursor(page['next_cursor'])
+            except ReelsError as exc:
+                raise api.exc.AbortExtraction(str(exc)) from None
+
+        def media(shortcode):
+            payload = ctx.doc_id_graphql_query('27128499623469141', {
+                'shortcode': shortcode,
+                '__relay_internal__pv__PolarisAIGMMediaWebLabelEnabledrelayprovider': False,
+            })
+            items = ((payload.get('data') or {}).get('xdt_api__v1__media__shortcode__web_info') or {}).get('items')
+            if not items or (payload.get('errors') and not _optional_post_errors(payload, items, shortcode)):
+                raise api.exc.AbortExtraction('missing_post_media')
+            return iter(items)
+
+        api.user_feed = feed
+        api.user_reels = reels
+        api.media = media
 
 
 def _instagram(result, target, preferences, root, mode):
@@ -1090,3 +1152,255 @@ def capture(platform, canonical_url, mode, preferences, root):
     if not isinstance(canonical_url, str) or not canonical_url:
         canonical_url = 'invalid'
     return _run(platform, canonical_url, mode, preferences, root)
+
+
+class _ArchiveChannel:
+    """Bidirectional frame + raw-file channel over PROFILE_BUDGET_FD."""
+
+    def __init__(self):
+        import socket
+        from . import profile_protocol as wire
+        self._wire = wire
+        self._sock = socket.socket(fileno=os.dup(int(os.environ['PROFILE_BUDGET_FD'])))
+        self._stream = self._sock.makefile('rb', buffering=0)
+
+    def close(self):
+        try:
+            self._stream.close()
+        finally:
+            self._sock.close()
+
+    def log(self, level, message):
+        self._sock.sendall(self._wire.packet({
+            'archive_event': 'log',
+            'level': level if level in ('info', 'warning', 'error') else 'info',
+            'message': str(message)[:500],
+        }))
+
+    def rpc(self, payload):
+        self._sock.sendall(self._wire.packet(payload))
+        return self._wire.read(self._stream)
+
+    def send_file(self, header, path):
+        self._sock.sendall(self._wire.packet(header))
+        with path.open('rb') as src:
+            while block := src.read(256 * 1024):
+                self._sock.sendall(block)
+        return self._wire.read(self._stream)
+
+
+def _archive_instagram_body(result, op, root, channel):
+    from gallery_dl import exception
+    from gallery_dl.extractor.message import Message
+    from gallery_dl.extractor.instagram import (
+        InstagramAvatarExtractor, InstagramHighlightsExtractor,
+        InstagramPostsExtractor, InstagramReelsExtractor, InstagramStoriesExtractor,
+    )
+    from .instagram.avatar import avatar_posts
+    from .instagram.archive_common import (
+        bind_target, expected_media_ids, safe_filename, sanitize_metadata, scope_url,
+    )
+    from .instagram.quality import prepare_post
+
+    extractors = {
+        'posts': InstagramPostsExtractor,
+        'reels': InstagramReelsExtractor,
+        'stories': InstagramStoriesExtractor,
+        'highlights': InstagramHighlightsExtractor,
+        'avatar': InstagramAvatarExtractor,
+    }
+    preferences = {'prefer_hdr': True}
+    user_cache = {}
+    with _instagram_client('https://www.instagram.com/p/check/', result, max_requests=1200) as (base_ext, verify_identity):
+        with verify_identity() as response:
+            content_type = response.headers.get('Content-Type', '').lower()
+            if 'json' in content_type:
+                try:
+                    data = response.json()
+                except ValueError:
+                    raise _Stop('unknown', reason='unexpected_client_result') from None
+                _ig_status(data)
+                raise _Stop('unknown', reason='unexpected_client_result')
+            try:
+                page = response.content.decode('utf-8')
+            except UnicodeDecodeError:
+                raise _Stop('unknown', reason='unexpected_client_result') from None
+        subject, web_tokens = _instagram_home_state(page)
+        _bind_subject(result, subject, op.get('subject'))
+        result['profile_diagnostic'].pop('http_status', None)
+        result['profile_diagnostic']['stage'] = 'provider_extraction'
+        channel.log('info', '已驗證瀏覽器登入身分，開始使用 Telegram Downloader 引擎擷取')
+
+        media_seq = 0
+        handle = op['username']
+        target_username = op.get('target_username', '')
+        include_captions = bool(op.get('captions', True))
+
+        for scope in op['includes']:
+            url_target = scope_url(handle, scope)
+            scope_ext = extractors[scope].from_url(url_target)
+            scope_ext.session = base_ext.session
+            _initialize_instagram(scope_ext)
+            _attach_instagram_web_graphql(scope_ext, web_tokens, enable_profile_feeds=True, user_cache=user_cache)
+            if scope == 'avatar':
+                scope_ext.posts = lambda ext=scope_ext: avatar_posts(ext, target_username=target_username)
+
+            original_parse = scope_ext._parse_post
+
+            def wrapped_parse(raw, _orig=original_parse, _ext=scope_ext, _scope=scope):
+                parsed = _orig(prepare_post(raw, preferences))
+                parsed = bind_target(_ext, parsed, handle, target_username)
+                expected = expected_media_ids(raw, parsed)
+                parsed['_archive_post_ids'] = expected
+                meta = sanitize_metadata(parsed, include_captions=include_captions)
+                reply = channel.rpc({
+                    'archive_event': 'post_check',
+                    'subcategory': _scope,
+                    'post_id': str(parsed.get('post_id') or ''),
+                    'media_ids': expected,
+                    'pinned': bool(parsed.get('pinned')),
+                    'target': parsed.get('archive_target', ''),
+                    'full_check': bool(op.get('full_check', False)),
+                    'metadata': meta,
+                })
+                action = reply.get('action')
+                if action == 'cancel':
+                    raise _Stop('cancelled')
+                if action == 'stop_scope':
+                    channel.log('info', f'{_scope}：已遇到完整保存的貼文，停止往更舊內容抓取')
+                    raise exception.StopExtraction()
+                return parsed
+
+            scope_ext._parse_post = wrapped_parse
+            channel.log('info', f'開始掃描 {scope}（{handle}）')
+            try:
+                for kind, media_url, item in scope_ext:
+                    if kind != Message.Url:
+                        continue
+                    extension = str(item.get('extension', '')).lower()
+                    if extension not in EXTENSIONS or _endpoint(media_url, 'instagram') != 'media':
+                        continue
+                    media_id = str(item.get('media_id') or '')
+                    if not media_id.isdigit():
+                        continue
+                    meta = sanitize_metadata(item, include_captions=include_captions)
+                    meta.setdefault('subcategory', scope)
+                    reply = channel.rpc({
+                        'archive_event': 'media_check',
+                        'media_id': media_id,
+                        'subcategory': scope,
+                        'metadata': meta,
+                    })
+                    action = reply.get('action')
+                    if action == 'cancel':
+                        raise _Stop('cancelled')
+                    if action == 'skip':
+                        continue
+                    if action != 'download':
+                        raise _Stop('unknown', reason='unexpected_client_result')
+                    media_seq += 1
+                    _reserve('media', min(media_seq, MAX_ITEMS))
+                    result['media_attempts'] += 1
+                    filename = safe_filename(item, extension)
+                    path = root / filename
+                    partial = path.with_suffix(path.suffix + '.part')
+                    try:
+                        with scope_ext.session.get(media_url, stream=True, timeout=30) as response:
+                            if _endpoint(response.url, 'instagram') != 'media' or response.status_code != 200:
+                                raise _Stop('unknown')
+                            media_type = response.headers.get('Content-Type', '').partition(';')[0].lower()
+                            if not media_type.startswith(('image/', 'video/')) and media_type != 'application/octet-stream':
+                                raise _Stop('unknown')
+                            _space(root, download_size.declared(response.headers))
+                            size = 0
+                            with partial.open('xb') as out:
+                                for chunk in response.iter_content(128 * 1024):
+                                    size += len(chunk)
+                                    download_size.check(size)
+                                    out.write(chunk)
+                        if not size:
+                            raise _Stop('unknown')
+                        partial.rename(path)
+                        ack = channel.send_file({
+                            'archive_event': 'media_file',
+                            'media_id': media_id,
+                            'filename': filename,
+                            'size': size,
+                            'subcategory': scope,
+                            'highlight_title': str(item.get('highlight_title') or '')[:120],
+                            'metadata': meta,
+                        }, path)
+                        if not ack.get('ok'):
+                            raise _Stop('cancelled' if ack.get('cancel') else 'storage_error')
+                        result['saved_count'] += 1
+                        if ack.get('cancel'):
+                            raise _Stop('cancelled')
+                    finally:
+                        partial.unlink(missing_ok=True)
+                        path.unlink(missing_ok=True)
+            except exception.StopExtraction:
+                pass
+            except (exception.NotFoundError, exception.AbortExtraction) as exc:
+                channel.log('error', f'{scope} 失敗：{type(exc).__name__}')
+                raise _Stop('extractor_error', reason='provider_client_error') from None
+
+
+def archive_instagram(op, root):
+    result = {
+        'code': 1, 'engine': 'profile', 'failure': 'unknown', 'auth_required': False,
+        'subject': '', 'retry_at': 0, 'wait_reason': '', 'files': [], 'requests': 0,
+        'media_attempts': 0, 'saved_count': 0,
+        'profile_diagnostic': {'stage': 'admission', 'reason': 'unclassified'},
+    }
+    diagnostic = result['profile_diagnostic']
+    previous = logging.root.manager.disable
+    logging.disable(logging.CRITICAL)
+    channel = None
+    try:
+        root = _scratch(root)
+        if not re.fullmatch(r'[0-9a-f]{64}', op.get('subject') or ''):
+            raise _Stop('account_mismatch')
+        if not PROFILE.is_dir() or PROFILE.resolve() != PROFILE:
+            raise _Stop('unknown', reason='profile_unavailable')
+        channel = _ArchiveChannel()
+        diagnostic['stage'] = 'account_verification'
+        _archive_instagram_body(result, op, root, channel)
+        if not result['subject']:
+            raise _Stop('unknown')
+        result.update(code=0, failure='')
+        diagnostic.update(stage='complete', reason='complete')
+    except _Stop as exc:
+        result['failure'] = 'unsupported_media' if exc.state in {'unsupported_target', 'too_many_items'} else exc.state
+        result['retry_at'] = exc.retry_at
+        diagnostic['reason'] = exc.reason or {
+            'challenge': 'human_verification', 'login_required': 'upstream_login', 'rate_limited': 'upstream_limit',
+            'forbidden': 'upstream_forbidden', 'unavailable': 'provider_unavailable', 'storage_error': 'storage_error',
+            'account_mismatch': 'account_mismatch', 'identity_unavailable': 'identity_unavailable',
+            'quota': 'quota_refused', 'unsupported_target': 'unsupported_target',
+        }.get(exc.state, 'unclassified')
+    except download_size.DownloadTooLarge:
+        download_size.mark(result)
+        diagnostic['reason'] = 'size_limit'
+    except OSError as exc:
+        if exc.errno in {errno.ENOSPC, errno.EACCES, errno.EROFS}:
+            result['failure'] = 'storage_error'
+            diagnostic['reason'] = 'storage_error'
+        else:
+            diagnostic['reason'] = 'os_error'
+    except Exception:
+        diagnostic['reason'] = 'unexpected_client_result'
+    finally:
+        if channel is not None:
+            try:
+                channel.close()
+            except OSError:
+                pass
+        logging.disable(previous)
+    result['auth_required'] = result['failure'] in ('login_required', 'account_mismatch')
+    if result['failure'] == 'rate_limited':
+        result.update(retry_at=max(result['retry_at'], time.time() + 900), wait_reason='platform')
+    if result['failure'] == 'quota':
+        result['wait_reason'] = 'quota'
+    state = result['failure'] if result['code'] else 'verified'
+    result['state'] = state if state in CHECK_STATES else 'unknown'
+    return result

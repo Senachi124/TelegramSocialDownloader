@@ -46,6 +46,18 @@ def viewer_page(address='Test.Viewer@example.test', action='建立頻道', desti
     return settings().replace('{"settings": []}', json.dumps(contents))
 
 
+def ig_home_page(viewer_id='223355', data_id='223355', *, signed_in=True, extra_modules=()):
+    if signed_in:
+        viewer = {'id': viewer_id, 'data': {'id': data_id, 'username': 'synthetic-private-marker'}}
+        current = {'IG_USER_EIMU': '17841400000000000', 'USER_ID': '0'}
+    else:
+        viewer = {'id': None, 'data': None}
+        current = {'IG_USER_EIMU': '0', 'USER_ID': '0'}
+    modules = [['CurrentUserInitialData', [], current, 1], ['PolarisViewer', [], viewer, 2], *extra_modules]
+    payload = json.dumps({'define': modules})
+    return f'<html><body><script type="application/json">{payload}</script></body></html>'.encode()
+
+
 class NativeProfile(unittest.TestCase):
     def setUp(self):
         self.profile = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -57,7 +69,6 @@ class NativeProfile(unittest.TestCase):
     def ig_transport(self, data=None, items=1, code=200, retry_after='', inspect_request=None, response_headers=None):
         calls = []
         owner = self
-        user = {'status': 'ok', 'user': {'pk': '223355', 'username': 'synthetic-private-marker'}}
         def send(adapter, req, **kwargs):
             calls.append(req.url)
             if inspect_request:
@@ -68,10 +79,17 @@ class NativeProfile(unittest.TestCase):
             if req.url == MEDIA:
                 response.headers['Content-Type'] = 'image/jpeg'
                 body = b'synthetic jpeg bytes'
-            else:
-                owner.assertEqual(req.url, 'https://www.instagram.com/api/v1/accounts/current_user/?edit=true')
+            elif req.url.startswith('https://www.instagram.com/api/'):
                 response.headers['Content-Type'] = 'application/json'
-                body = data if isinstance(data, bytes) else json.dumps(user if data is None else data).encode()
+                body = b'{"status":"ok"}'
+            else:
+                owner.assertEqual(req.url, 'https://www.instagram.com/')
+                if isinstance(data, dict):
+                    response.headers['Content-Type'] = 'application/json'
+                    body = json.dumps(data).encode()
+                else:
+                    response.headers['Content-Type'] = 'text/html; charset=utf-8'
+                    body = ig_home_page() if data is None else (data() if callable(data) else data)
             response.headers['Content-Length'] = str(len(body))
             if response_headers:
                 response.headers.update(response_headers)
@@ -128,11 +146,12 @@ class NativeProfile(unittest.TestCase):
         calls, loader = self.ig_transport(inspect_request=lambda req: headers.append(dict(req.headers)))
         def load_cookies(extractor, source):
             extractor.cookies.set('csrftoken', 'browser-root-fixture', domain='.instagram.com', secure=True)
-            extractor.cookies.set('csrftoken', 'identity-route-fixture', domain='.instagram.com',
-                                  path='/api/v1/accounts/current_user/', secure=True)
+            extractor.cookies.set('csrftoken', 'api-route-fixture', domain='.instagram.com',
+                                  path='/api/v1/media/', secure=True)
             extractor.cookies.set('sessionid', 'synthetic-session-fixture', domain='.instagram.com', secure=True)
         loader.side_effect = load_cookies
         def media(api, shortcode):
+            api._call('/v1/media/1/info/')
             yield {'code': shortcode, 'user': {'username': 'synthetic_author'}}
         def stories(extractor):
             self.assertEqual(extractor.cookies.get('csrftoken', domain='.instagram.com', path='/'), 'browser-root-fixture')
@@ -142,22 +161,31 @@ class NativeProfile(unittest.TestCase):
             result = native.capture('instagram', IG_URL, 'stories', {'_profile_subject': self.subject}, self.root)
         self.assertEqual(result['subject'], self.subject)
         self.assertEqual(result['state'], 'verified')
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 3)
         self.assertIn('csrftoken=browser-root-fixture', headers[0]['Cookie'])
-        self.assertIn('csrftoken=identity-route-fixture', headers[0]['Cookie'])
-        self.assertEqual(headers[0]['X-CSRFToken'], 'identity-route-fixture')
-        self.assertNotIn('Cookie', headers[1])
-        self.assertNotIn('X-CSRFToken', headers[1])
+        self.assertIn('csrftoken=browser-root-fixture', headers[1]['Cookie'])
+        self.assertIn('csrftoken=api-route-fixture', headers[1]['Cookie'])
+        self.assertEqual(headers[1]['X-CSRFToken'], 'api-route-fixture')
+        self.assertNotIn('Cookie', headers[2])
+        self.assertNotIn('X-CSRFToken', headers[2])
         self.assertNotIn('fixture', json.dumps(result))
 
     def test_current_user_requires_a_consistent_provider_id(self):
-        user = {'pk_id': '223355', 'id': 223355}
-        self.ig_transport(data={'status': 'ok', 'user': user})
+        payload = [ig_home_page(viewer_id='223355', data_id=223355)]
+        self.ig_transport(data=lambda: payload[0])
         self.assertEqual(native.check('instagram'), {'state': 'verified', 'subject': self.subject})
-        user['id'] = '8765'
+        payload[0] = ig_home_page(viewer_id='223355', data_id='8765')
         result = native.check('instagram')
         self.assertEqual((result['state'], result['subject']), ('identity_unavailable', ''))
         self.assertEqual(result['profile_diagnostic'], {'stage':'account_verification', 'reason':'identity_unavailable', 'http_status':200})
+        payload[0] = ig_home_page(signed_in=False)
+        logged_out = native.check('instagram')
+        self.assertEqual((logged_out['state'], logged_out['subject']), ('login_required', ''))
+        self.assertEqual(logged_out['profile_diagnostic'], {'stage':'account_verification', 'reason':'upstream_login', 'http_status':200})
+        payload[0] = ig_home_page().replace(b'<body>', b'<body><template>')
+        inert = native.check('instagram')
+        self.assertEqual((inert['state'], inert['subject']), ('unknown', ''))
+        self.assertEqual(inert['profile_diagnostic'], {'stage':'account_verification', 'reason':'unexpected_client_result', 'http_status':200})
 
     def test_invalid_identity_response_and_transport_failure_have_fixed_diagnostics(self):
         self.ig_transport(data=b'<html>private response</html>')
@@ -179,7 +207,7 @@ class NativeProfile(unittest.TestCase):
         calls, _ = self.ig_transport(code=302, response_headers=headers)
         for location, reason, category in (
                 ('/?private=value', 'identity_redirect', 'home'),
-                ('?private=value', 'identity_redirect', 'same_origin'),
+                ('/accounts/edit/?private=value', 'identity_redirect', 'same_origin'),
                 ('/accounts/login/?next=private', 'upstream_login', 'login'),
                 ('/challenge/private', 'human_verification', 'verification'),
                 ('https://outside.invalid/private', 'destination_denied', 'external'),

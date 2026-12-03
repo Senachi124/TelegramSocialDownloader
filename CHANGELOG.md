@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.3.dev20 — 2026-12-03
+
+- Verify browser-linked Instagram accounts against Instagram's authenticated web home `PolarisViewer` payload instead of `/api/v1/accounts/current_user/`, which now redirects valid web sessions to `/`.
+
 ## 1.2.3.dev19 — 2026-12-03
 
 - Enable the local Deno JavaScript runtime (with remote solver downloads still disabled) and yt-dlp's default authenticated YouTube clients for browser-linked YouTube downloads, with per-request `DENO_DIR` and update-check suppression.

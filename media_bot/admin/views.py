@@ -40,6 +40,7 @@ def page(title, body, *, signed_in=False, route=None, session_fields='', notice=
                    f'<div class="entry-card"><h1>{title}</h1>{body}</div></main>')
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width, initial-scale=1">'
+            f'<meta name="theme-color" content="#f4f6fb">'
             f'<meta name="robots" content="noindex,nofollow"><title>{title} · {product}</title>'
             f'<style>{STYLE}</style></head><body>{content}</body></html>')
 
@@ -82,9 +83,15 @@ def errors(entries):
 
 
 def connection(hidden):
-    history = ('<section id="recent-errors"><div class="section-head"><h2>Recent errors</h2>'
-               f'<a href="{c.BASE}errors">View error history</a></div>'
-               + errors(error_log.recent(5)) + '</section>')
+    recent = error_log.recent(5)
+    if recent:
+        history = ('<section id="recent-errors"><div class="section-head"><h2>Recent errors</h2>'
+                   f'<a href="{c.BASE}errors">View error history</a></div>'
+                   + f'<details><summary>{len(recent)} recent error(s) <span class="muted">Expand details</span></summary>'
+                   + errors(recent) + '</details></section>')
+    else:
+        history = ('<section id="recent-errors"><div class="section-head"><h2>Recent errors</h2>'
+                   f'<span class="state on">Clean</span></div><p class="muted">No recent errors. <a href="{c.BASE}errors">View error history</a></p></section>')
     try:
         token_set = c.rpc(c.SECRET_SOCKET, '/status')['token_set']
     except (OSError, KeyError, ValueError):
@@ -95,15 +102,16 @@ def connection(hidden):
     health = str(c.get_setting('telegram_health', 'Not checked yet'))
     health = HEALTH_LABELS.get(health, health)
     check = form('check', hidden, button('Check connection', kind='secondary')) if token_set else ''
-    token_status = 'Configured' if token_set else f'<a href="#bot-token">Add bot token</a>'
-    summary = ('<section id="connection-status"><div class="section-head"><h2>Connection status</h2>'
+    poll_badge = '<span class="state on">Enabled</span>' if enabled else '<span class="state warn">Paused</span>'
+    token_status = '<span class="state on">Configured</span>' if token_set else f'<a href="#bot-token">Add bot token</a>'
+    summary = ('<section id="connection-status"><div class="section-head"><h2>Bot status &amp; connectivity</h2>'
                + check + '</div><dl class="metrics"><div><dt>Polling</dt><dd>'
-               + ('Enabled' if enabled else 'Paused') + '</dd></div><div><dt>Bot token</dt>'
-               + f'<dd>{token_status}</dd></div><div><dt>Last API result</dt><dd>{escape(health)}</dd></div></dl></section>')
+               + poll_badge + '</dd></div><div><dt>Bot token</dt>'
+               + f'<dd>{token_status}</dd></div><div><dt>Telegram API</dt><dd>{escape(health)}</dd></div></dl></section>')
     options = (f'<label class="check"><input type="checkbox" name="enabled" value="1" {"checked" if enabled else ""}>'
                'Enable Telegram polling and processing</label>'
                f'<label class="check"><input type="checkbox" name="failure_alerts" value="1" {"checked" if alerts else ""}>'
-               'Notify the owner about failures and their causes</label>')
+               'Send failure alerts to owner</label>')
     settings = '<section id="bot-operation"><h2>Bot operation</h2>' + form('bot-options', hidden,
                 options + button('Save bot settings')) + '</section>'
     limits = []
@@ -111,14 +119,22 @@ def connection(hidden):
         key = platform + '_media_limit'
         limits.append(field(key, accounts.LABELS[platform], 'number', value=c.get_setting(key, 20),
                             attrs='min="1" max="1000" required'))
-    quota = ('<section id="media-limits"><h2>Media limits</h2><p>Media items per minute for each platform.</p>'
+    quota = ('<section id="media-limits"><details><summary>Media rate limits '
+             '<span class="muted">Per-minute cap per platform</span></summary>'
+             '<p>Maximum media items downloaded per minute for each platform.</p>'
              + form('media-limits', hidden, '<div class="field-grid">' + ''.join(limits) + '</div>'
-                    + button('Save media limits')) + '</section>')
+                    + button('Save media limits')) + '</details></section>')
     token_action = 'Replace bot token' if token_set else 'Save bot token'
-    token = ('<section id="bot-token"><h2>Bot token</h2>' + form('bot-token', hidden,
-             field('token', 'New bot token' if token_set else 'BotFather token', 'password',
-                   attrs='required autocomplete="new-password" spellcheck="false"') + button(token_action)) + '</section>')
-    return summary + history + (settings + quota + token if token_set else token + settings + quota)
+    token_form = form('bot-token', hidden,
+                      field('token', 'New bot token' if token_set else 'BotFather token', 'password',
+                            attrs='required autocomplete="new-password" spellcheck="false"') + button(token_action))
+    if token_set:
+        token = ('<section id="bot-token"><details><summary>Bot token '
+                 '<span class="muted">Replace saved BotFather token</span></summary>'
+                 + token_form + '</details></section>')
+    else:
+        token = '<section id="bot-token"><h2>Bot token</h2>' + token_form + '</section>'
+    return summary + (settings + history + quota + token if token_set else token + settings + history + quota)
 
 
 HEALTH_LABELS = {
@@ -214,21 +230,20 @@ def _credential_state(enabled, primary):
 def _account_edit(platform, entry, item=None):
     label = accounts.LABELS[platform]
     importing = item is not None and platform in ('instagram', 'youtube')
+    switching = bool(item and (item.get('browser_profile') or item.get('pending_profile')))
+    has_backup = bool(item and (item.get('cookie_backup_set') or item.get('stored_cookie_set')))
     controls = (hidden_field('label', item['label']) if importing else
                 field('label', 'Account name', value=item['label'] if item else '', attrs='maxlength="60" required'))
     if platform == 'youtube':
-        hint = ('Paste a Netscape cookies.txt export or select the file below. '
-                'Active sessions save verified cookie updates automatically. If sign-in expires, upload a new export.')
+        hint = 'Paste a Netscape cookies.txt export or upload the file below.'
     elif platform == 'instagram':
         hint = 'Paste a Cookie header or select a Netscape cookies.txt file.'
     elif platform == 'twitter':
-        hint = 'Paste a Cookie header, browser cookie JSON or Netscape cookies.txt export.'
+        hint = 'Paste a Cookie header, browser cookie JSON, or Netscape cookies.txt export.'
     else:
         hint = 'Paste a Cookie header or Netscape cookies.txt export.'
-    if importing:
-        hint += ' Saving these cookies makes them the download sign-in method for this account.'
-    elif item:
-        hint += ' Leave blank to keep the saved cookies.'
+    if not importing and item:
+        hint += ' Leave blank to keep saved cookies.'
     required = ' required' if item is None and platform not in ('instagram', 'youtube') else ''
     hint_id = f'cookie-format-{platform}-{item["id"] if item else "new"}'
     controls += (f'<label>Cookies<textarea name="cookie" rows="3" autocomplete="off" spellcheck="false" '
@@ -237,7 +252,14 @@ def _account_edit(platform, entry, item=None):
     if platform in ('instagram', 'youtube'):
         controls += field(f'{platform}_cookie_file', 'Upload cookies.txt', 'file', attrs='accept=".txt,text/plain"')
     if importing:
-        controls += button('Save and use imported cookies', 'import-cookies')
+        if switching and has_backup:
+            controls += ('<div class="actions">'
+                         + button('Save cookies only', 'save-cookies-only', kind='secondary')
+                         + button('Save & switch to cookies', 'import-cookies') + '</div>')
+        elif switching:
+            controls += button('Save & switch to cookies', 'import-cookies')
+        else:
+            controls += button('Update imported cookies', 'import-cookies')
     else:
         action_label = f'Save changes to {item["label"]}' if item else f'Add account for {label}'
         controls += button('Save changes' if item else 'Add account', 'save', aria_label=action_label)
@@ -298,28 +320,55 @@ def _verification_details(check):
     return ' · '.join(parts)
 
 
+def _signin_switch(platform, item, entry):
+    slot = item.get('owned_profile', '')
+    generation = item.get('profile_generation', '')
+    valid_slot = browser_profiles.valid_slot(platform, slot)
+    browser_ready = (valid_slot and item.get('browser_state') == 'ready'
+                     and isinstance(generation, str) and bool(re.fullmatch('[0-9a-f]{32}', generation)))
+    browser_name = f'{accounts.LABELS[platform]} {slot.partition("-")[2] or "1"}' if valid_slot else 'Dedicated browser'
+    switching = bool(item.get('browser_profile') or item.get('pending_profile'))
+
+    if switching:
+        browser_seg = f'<span class="mode-pill is-active">{escape(browser_name)}</span>'
+    elif item['enabled'] and browser_ready:
+        fields = entry + hidden_field('generation', generation)
+        browser_seg = form('maintenance/use-profile', fields, button(f'Switch to browser · {browser_name}'))
+    else:
+        browser_seg = f'<span class="mode-pill is-muted">{escape(browser_name)}</span>'
+
+    if not switching:
+        cookie_seg = '<span class="mode-pill is-active">Imported cookies</span>'
+    elif item.get('stored_cookie_set'):
+        cookie_seg = form('account', entry, button('Use saved cookies', 'restore-cookies', kind='secondary'))
+    elif item.get('cookie_backup_set'):
+        cookie_seg = form('account', entry, button('Switch to imported cookies', 'use-imported-cookies', kind='secondary'))
+    else:
+        cookie_seg = '<span class="mode-pill is-muted">Imported cookies (none saved)</span>'
+
+    return ('<div class="mode-switch-row"><span class="mode-switch-label">Sign-in method</span>'
+            f'<div class="mode-switch" role="group" aria-label="Sign-in method switch">{browser_seg}{cookie_seg}</div></div>')
+
+
 def _browser_controls(platform, item, entry, gateway, check, platform_cooldown):
     slot = item.get('owned_profile', '')
     generation = item.get('profile_generation', '')
     if not browser_profiles.valid_slot(platform, slot):
-        return '<p class="muted">A dedicated browser is currently unavailable for this account.</p>'
+        return '<p class="muted">Dedicated browser unavailable for this account.</p>'
     refresh = escape(c.BASE + accounts_path(platform, account_id=item['id'], refresh=True), quote=True)
     if item.get('browser_state') == 'waiting':
-        return f'<p class="muted">Preparing this account’s browser. <a href="{refresh}">Refresh status</a></p>'
+        return f'<p class="muted">Preparing browser… <a href="{refresh}">Refresh status</a></p>'
     if (item.get('browser_state') != 'ready' or not isinstance(generation, str)
             or not re.fullmatch('[0-9a-f]{32}', generation)):
-        return '<p class="muted">This browser is currently unavailable.</p>'
+        return '<p class="muted">Dedicated browser currently unavailable.</p>'
     browser_name = f'{accounts.LABELS[platform]} {slot.partition("-")[2] or "1"}'
     if gateway:
         url = f'{c.BASE}maintenance/desktop/{slot}/{generation}/'
         controls = f'<a class="browser-link" href="{url}" target="_blank" rel="noopener">Open {browser_name} in noVNC ↗</a>'
     else:
-        controls = '<p class="muted">The browser gateway is offline.</p>'
+        controls = '<p class="muted">Browser gateway offline.</p>'
     fields = entry + hidden_field('generation', generation)
     if not item.get('pending_profile'):
-        if item['enabled'] and not item.get('browser_profile'):
-            controls += form('maintenance/use-profile', fields, button(f'Switch to browser · {browser_name}'))
-            controls += '<p class="muted">Switching pauses downloads for this account until you verify its browser.</p>'
         return controls
 
     candidate = check.get('candidate_profile') == slot and check.get('revision') == item['revision']
@@ -384,7 +433,7 @@ def _account_summary(platform, item, maintenance):
 
 
 def _account_record(platform, prefix, item, primary, maintenance=None, *, checks=None, gateway=False, session_fields='',
-                    platform_cooldown=(0, '')):
+                    platform_cooldown=(0, ''), can_simulate=False):
     from . import maintenance_console
 
     entry = prefix + hidden_field('id', item['id']) + hidden_field('revision', item['revision'])
@@ -392,10 +441,13 @@ def _account_record(platform, prefix, item, primary, maintenance=None, *, checks
     key = escape(item['id'], quote=True)
     state = _credential_state(item['enabled'], primary)
     if item.get('pending_profile') and not item.get('stored_cookie_set') and not item['enabled']:
-        state = '<span class="state">Awaiting verification</span>'
+        state = '<span class="state warn">Awaiting verification</span>'
+    quick_actions = _credential_actions(item, primary, 'account')
+    header_actions = form('account', entry, quick_actions) if quick_actions else ''
     body = (f'<article class="account-card" id="account-{key}" aria-labelledby="name-{key}">'
-            f'<header class="account-card-head"><h3 class="account-identity" id="name-{key}">{label}</h3>'
-            + state + '</header>')
+            f'<header class="account-card-head"><div class="account-card-title">'
+            f'<h3 class="account-identity" id="name-{key}">{label}</h3>{state}</div>'
+            f'{header_actions}</header>')
     source, detail = _account_summary(platform, item, maintenance)
     has_browser = platform in ('instagram', 'youtube')
     facts = [f'<div><dt>Download sign-in method</dt><dd>{source}</dd></div>']
@@ -406,6 +458,7 @@ def _account_record(platform, prefix, item, primary, maintenance=None, *, checks
     facts.append(f'<div><dt>Latest status</dt><dd>{escape(detail)}</dd></div>')
     if has_browser:
         body += '<div class="account-signin" role="group" aria-label="Download sign-in method">'
+        body += _signin_switch(platform, item, entry)
     body += '<dl class="account-facts">' + ''.join(facts) + '</dl>'
     if has_browser:
         check = (checks or {}).get((platform, item['id']), {})
@@ -413,27 +466,38 @@ def _account_record(platform, prefix, item, primary, maintenance=None, *, checks
                  + _browser_controls(platform, item, entry, gateway, check, platform_cooldown) + '</div>')
         switching = item.get('browser_profile') or item.get('pending_profile')
         if item.get('pending_profile'):
-            body += '<p>Downloads for this account are paused until its browser is verified.</p>'
-        if switching and item.get('stored_cookie_set'):
-            body += form('account', entry, button('Use saved cookies', 'restore-cookies', kind='secondary'))
-        title = 'Switch to imported cookies' if switching else 'Update imported cookies'
-        body += (f'<details class="cookie-method"><summary>{title}</summary>'
+            body += '<p class="callout">Downloads for this account are paused until its browser is verified.</p>'
+        has_backup = item.get('cookie_backup_set') or item.get('stored_cookie_set')
+        if switching and not has_backup:
+            cookie_summary = 'Switch to imported cookies <span class="muted">Upload cookies to enable</span>'
+        else:
+            cookie_summary = 'Edit imported cookies <span class="muted">Update stored cookies</span>'
+        body += (f'<details class="cookie-method"><summary>{cookie_summary}</summary>'
                  + _account_edit(platform, entry, item) + '</details></div>')
     body += '<div class="account-details">'
+    if can_simulate and item['enabled']:
+        sim_fields = entry + hidden_field('scope', 'accounts')
+        sim_controls = (
+            '<div class="sim-controls">'
+            + field('url', f'{accounts.LABELS[platform]} post or story URL', 'url',
+                    attrs='required maxlength="2048" placeholder="https://…"')
+            + button('Test account response', kind='secondary', aria_label=f'Test response using {item["label"]}')
+            + '</div>'
+        )
+        body += ('<details><summary>Test response with URL <span class="muted">Simulate Telegram request</span></summary>'
+                 + form('pool-check/' + platform, sim_fields, sim_controls) + '</details>')
     if maintenance:
         heading = 'Credential dates' if platform == 'instagram' and not item.get('browser_profile') else 'Sign-in checks and dates'
-        body += (f'<details><summary>{heading}</summary><div class="account-checks">'
+        body += (f'<details><summary>{heading} <span class="muted">Diagnostics</span></summary><div class="account-checks">'
                  + maintenance_console.account_checks(maintenance, session_fields, checks or {}, True)
                  + '</div>' + account_maintenance.dates(maintenance) + '</details>')
-    body += '<details class="account-settings"><summary>Manage account</summary>'
+    manage_hint = 'Rename or remove' if has_browser else 'Edit cookies, rename, or remove'
+    body += f'<details class="account-settings"><summary>Manage account <span class="muted">{manage_hint}</span></summary>'
     if has_browser:
         rename = field('label', 'Account name', value=item['label'], attrs='maxlength="60" required')
         body += form('account', entry, rename + button('Save name', 'save'))
     else:
         body += _account_edit(platform, entry, item)
-    controls = _credential_actions(item, primary, 'account')
-    if controls:
-        body += form('account', entry, controls)
     if not item['enabled'] and not primary:
         confirm = field('confirm_label', f'Type the account name “{label}” to confirm',
                         attrs='required maxlength="60" autocomplete="off"')
@@ -446,26 +510,62 @@ def _account_record(platform, prefix, item, primary, maintenance=None, *, checks
     return body + '</details></div></article>'
 
 
-def _pool_check(platform, hidden, polling, downloads):
-    import time
+def _render_check_preview(platform, check, *, general=True):
+    state = check['state']
+    tone = ' is-ok' if state == 'passed' else (' is-err' if state == 'failed' else '')
+    badge_tone = ' on' if state == 'passed' else (' err' if state == 'failed' else ' warn')
+    meta_parts = [f'<span class="state{badge_tone}">{escape(state.capitalize())}</span>']
+    if check.get('account_label'):
+        meta_parts.append(f'Account: <strong>{escape(check["account_label"])}</strong>')
+    preview = f'<div class="tg-preview{tone}" role="status"><div class="tg-preview-meta">{" · ".join(meta_parts)}</div>'
+    if check.get('simulated_reply'):
+        preview += f'<p><strong>{escape(check["simulated_reply"])}</strong></p>'
+    if check.get('detail'):
+        preview += f'<p>{escape(check["detail"])}</p>'
+    if not check.get('simulated_reply') and not check.get('detail'):
+        summary = ' · '.join(escape(part) for part in (state.capitalize(), check.get('account_label', '')) if part)
+        preview += f'<p>Last check: {summary}</p>'
+    pending = state == 'queued' and check['requested'] >= time.time() - pool_checks.QUEUE_TTL
+    if pending or state == 'running':
+        url = escape(c.BASE + accounts_path(platform, general=general, refresh=True), quote=True)
+        preview += f'<p><a class="inline-link-btn" href="{url}">Refresh check status</a></p>'
+    return preview + '</div>', (pending or state == 'running')
 
+
+def _pool_check(platform, hidden, polling, downloads, *, items=(), general=True):
     check = pool_checks.latest(platform)
-    body = '<h3>Download check</h3>'
+    heading = '<h3>Download check</h3>' if general else (
+        '<div class="section-head"><h3>Simulate Telegram request</h3>'
+        '<span class="muted">Test post, reel, video, or story URL</span></div>'
+    )
+    body = heading
+    in_flight = False
     if check:
-        result = ' · '.join(escape(part) for part in
-                            (check['state'].capitalize(), check['account_label'], check['detail']) if part)
-        body += f'<p>Last check: {result}</p>'
-        pending = check['state'] == 'queued' and check['requested'] >= time.time() - pool_checks.QUEUE_TTL
-        if pending or check['state'] == 'running':
-            url = escape(c.BASE + accounts_path(platform, general=True, refresh=True), quote=True)
-            return body + f'<a href="{url}">Refresh check status</a>'
+        preview, in_flight = _render_check_preview(platform, check, general=general)
+        body += preview
+        if in_flight:
+            return body if general else f'<section class="sim-panel" id="pool-simulator">{body}</section>'
     if not polling:
-        return body + f'<p><a href="{c.BASE}">Enable Telegram polling</a> to test a download.</p>'
+        msg = f'<p><a href="{c.BASE}">Enable Telegram polling</a> to test a download.</p>'
+        return (body + msg) if general else f'<section class="sim-panel" id="pool-simulator">{body}{msg}</section>'
     if not downloads:
-        return body + f'<p><a href="{c.BASE}features#download_{platform}">Enable this platform in Features</a> to test a download.</p>'
-    controls = field('url', f'{accounts.LABELS[platform]} post URL', 'url', attrs='required maxlength="2048"')
-    controls += button('Test download', kind='secondary')
-    return body + form('pool-check/' + platform, hidden, controls)
+        msg = f'<p><a href="{c.BASE}features#download_{platform}">Enable this platform in Features</a> to test a download.</p>'
+        return (body + msg) if general else f'<section class="sim-panel" id="pool-simulator">{body}{msg}</section>'
+
+    options = ['<option value="">Pool policy (Auto)</option>']
+    for account in items:
+        suffix = '' if account['enabled'] else ' — Disabled'
+        options.append(f'<option value="{escape(account["id"], quote=True)}">'
+                       f'{escape(account["label"])}{suffix}</option>')
+    selector = (f'<label class="compact-select">Account<select name="account_id">{"".join(options)}</select></label>'
+                if items else '')
+    scope_field = '' if general else hidden_field('scope', 'accounts')
+    url_input = field('url', f'{accounts.LABELS[platform]} URL (post, video, or story)', 'url',
+                      attrs='required maxlength="2048" placeholder="https://…"')
+    cta = button('Test download', kind='secondary') if general else button('Simulate request')
+    controls = f'<div class="sim-controls">{selector}{url_input}{cta}</div>'
+    rendered = body + form('pool-check/' + platform, hidden + scope_field, controls)
+    return rendered if general else f'<section class="sim-panel" id="pool-simulator">{rendered}</section>'
 
 
 def _add_accounts(platform, prefix):
@@ -526,7 +626,8 @@ def _platform_settings(platform, pool, hidden, prefix, status):
     if pool['items'] and pool['policy'] == 'primary' and not pool['primary']:
         controls += '<p>Choose an enabled account as primary or switch to rotation.</p>'
     section += form('account', prefix, controls + button('Save selection', 'policy', kind='secondary'))
-    section += _pool_check(platform, hidden, c.get_setting('enabled', False), features.snapshot()['download_' + platform])
+    section += _pool_check(platform, hidden, c.get_setting('enabled', False),
+                           features.snapshot()['download_' + platform], items=pool['items'], general=True)
     if platform == 'instagram':
         section += ('<details><summary>Instagram browser shows HTTP 429?</summary>'
                     '<p>If Instagram returns HTTP 429 in noVNC, pause automated Instagram requests '
@@ -577,13 +678,18 @@ def pools(hidden, selected_platform=None, scope=''):
         status = _instagram_status(items, hidden, cooldown, health, checks) if platform == 'instagram' else ''
         return workspace + _platform_settings(platform, pool, hidden, prefix, status) + '</div>'
 
+    from .. import features
+    polling_on = c.get_setting('enabled', False)
+    downloads_on = features.snapshot()['download_' + platform]
+    simulator = _pool_check(platform, hidden, polling_on, downloads_on, items=items, general=False)
     count = f'{sum(item["enabled"] for item in items)} of {len(items)} enabled' if items else 'No accounts'
     section = (f'<div class="account-list-head"><h2>{accounts.LABELS[platform]} accounts</h2>'
-               f'<p>{count}</p></div>' + pause)
+               f'<p>{count}</p></div>' + pause + simulator)
     if items:
         gateway = maintenance_console._can_connect()
         cards = (_account_record(platform, prefix, item, pool['primary'] == item['id'], health.get((platform, item['id'])),
-                                 checks=checks, gateway=gateway, session_fields=hidden, platform_cooldown=cooldown)
+                                 checks=checks, gateway=gateway, session_fields=hidden, platform_cooldown=cooldown,
+                                 can_simulate=bool(polling_on and downloads_on))
                  for item in items)
         section += '<div class="accounts-list">' + ''.join(cards) + '</div>'
     elif platform in ('threads', 'youtube'):
@@ -599,13 +705,19 @@ def _key_pool_section(hidden, provider, heading, empty_note, key_label, summary_
     for item in items:
         entry = hidden + provider_field + hidden_field('id', item['id'])
         label = escape(item['label'])
+        test_btn = form(
+            'translation-test',
+            hidden + hidden_field('target', f'{provider}:{item["id"]}'),
+            button('Test', kind='secondary', aria_label=f'Test key {item["label"]}'),
+        )
         body += ('<div class="record"><div class="record-info">'
                  + f'<strong>{label}</strong> ' + _credential_state(item['enabled'], item['primary'])
-                 + '</div>' + form('api-key', entry, _credential_actions(item, item['primary'], 'key')) + '</div>')
+                 + '</div><div class="actions">' + test_btn
+                 + form('api-key', entry, _credential_actions(item, item['primary'], 'key')) + '</div></div>')
         controls = field('label', 'Key name', value=item['label'], attrs='required maxlength="60"')
         controls += field('key', 'Replacement key (leave blank to keep the saved key)', 'password',
                           attrs='autocomplete="new-password"')
-        body += (f'<details><summary aria-label="Edit key {label}">Edit key</summary>'
+        body += (f'<details><summary aria-label="Edit key {label}">Edit key <span class="muted">{label}</span></summary>'
                  + form('api-key', entry, controls + button('Save changes', 'save',
                         aria_label=f'Save changes to {item["label"]}')) + '</details>')
     entry = hidden + provider_field + hidden_field('id', '')
@@ -615,24 +727,80 @@ def _key_pool_section(hidden, provider, heading, empty_note, key_label, summary_
                    + form('api-key', entry, controls + button('Add key', 'save')) + '</details>')
 
 
-def keys(hidden):
+def _translation_simulator(hidden, gemini_items, openai_items, result):
+    from .service_tests import DEFAULT_SAMPLE
+
+    options = ['<option value="default">Default pipeline (Gemini → OpenAI fallback)</option>']
+    for item in gemini_items:
+        state_note = '' if item['enabled'] else ' (Disabled)'
+        options.append(f'<option value="gemini:{escape(item["id"], quote=True)}">'
+                       f'Gemini · {escape(item["label"])}{state_note}</option>')
+    for item in openai_items:
+        state_note = '' if item['enabled'] else ' (Disabled)'
+        options.append(f'<option value="openai:{escape(item["id"], quote=True)}">'
+                       f'OpenAI · {escape(item["label"])}{state_note}</option>')
+    preview = ''
+    sample_val = DEFAULT_SAMPLE
+    if result:
+        ok = bool(result.get('ok'))
+        tone = ' is-ok' if ok else ' is-err'
+        badge = '<span class="state on">Passed</span>' if ok else '<span class="state err">Failed</span>'
+        latency = f' · {int(result.get("latency_ms", 0))} ms' if result.get('latency_ms') else ''
+        provider_info = escape(str(result.get('provider', '')))
+        sample_val = str(result.get('input') or DEFAULT_SAMPLE)
+        preview = (f'<div class="tg-preview{tone}" role="status">'
+                   f'<div class="tg-preview-meta">{badge}{latency} · {provider_info}</div>'
+                   f'<p><strong>User:</strong> <code>/translate {escape(sample_val)}</code></p>'
+                   f'<p><strong>Bot:</strong> {escape(str(result.get("reply", "")))}</p></div>')
+    controls = (
+        '<div class="sim-controls">'
+        + f'<label class="compact-select">Target<select name="target">{"".join(options)}</select></label>'
+        + field('text', 'Simulated Telegram message', value=sample_val,
+                attrs='maxlength="500" required autocomplete="off"')
+        + button('Simulate /translate')
+        + '</div>'
+    )
+    return ('<section class="sim-panel" id="translation-test">'
+            '<div class="section-head"><h2>Simulate Telegram /translate</h2>'
+            '<span class="muted">Test Gemini default &amp; OpenAI fallback</span></div>'
+            + preview + form('translation-test', hidden, controls) + '</section>')
+
+
+def keys(hidden, *, translation_test=None, local_api_test=None):
     local = c.rpc(c.SECRET_SOCKET, '/local-api/status')['credentials_set']
     status = c.rpc(c.SECRET_SOCKET, '/translation/status')
-    body = '<section id="translation-keys"><h2>Translation API keys</h2>'
+    gemini_items = status.get('gemini_keys', [])
+    openai_items = status.get('keys', [])
+    body = _translation_simulator(hidden, gemini_items, openai_items, translation_test)
+    body += '<section id="translation-keys"><h2>Translation API keys</h2>'
     body += _key_pool_section(
         hidden, 'gemini', 'Gemini API keys (Default)',
         'Add a Gemini key to translate text and images in Telegram (used by default).',
-        'Gemini API key', 'Add Gemini key', status.get('gemini_keys', []))
+        'Gemini API key', 'Add Gemini key', gemini_items)
     body += _key_pool_section(
         hidden, 'openai', 'OpenAI API keys (Fallback)',
         'Add an OpenAI key as a fallback when Gemini is unavailable or fails.',
-        'OpenAI API key', 'Add OpenAI key', status.get('keys', []))
+        'OpenAI API key', 'Add OpenAI key', openai_items)
     body += '</section>'
     state = '<span class="state on">Configured</span>' if local else '<span class="state">Not configured</span>'
+    la_preview = ''
+    if local_api_test:
+        ok = bool(local_api_test.get('ok'))
+        tone = ' is-ok' if ok else ' is-err'
+        badge = '<span class="state on">Reachable</span>' if ok else '<span class="state err">Attention</span>'
+        la_preview = (f'<div class="tg-preview{tone}" role="status">'
+                      f'<div class="tg-preview-meta">{badge}</div>'
+                      f'<p>{escape(str(local_api_test.get("detail", "")))}</p></div>')
+    test_local = form('local-api-test', hidden, button('Test Local API', kind='secondary'))
     body += ('<section id="local-api"><div class="section-head"><h2>Telegram Local Bot API</h2>'
-             + state + '</div><p>Only needed for a self-hosted Telegram Bot API server. '
-             'Enter the application ID and hash together.</p>')
+             f'<div class="actions">{state}{test_local}</div></div>' + la_preview
+             + '<p>Only needed for a self-hosted Telegram Bot API server.</p>')
     controls = field('api_id', 'Telegram application ID', 'password',
                      attrs='required autocomplete="new-password" inputmode="numeric"')
     controls += field('api_hash', 'Telegram application hash', 'password', attrs='required autocomplete="new-password"')
-    return body + form('local-api', hidden, controls + button('Replace credentials' if local else 'Save credentials')) + '</section>'
+    cred_form = form('local-api', hidden, controls + button('Replace credentials' if local else 'Save credentials'))
+    if local:
+        body += '<details><summary>Replace Local API credentials</summary>' + cred_form + '</details></section>'
+    else:
+        body += cred_form + '</section>'
+    return body

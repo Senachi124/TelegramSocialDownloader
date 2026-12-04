@@ -37,6 +37,15 @@ def summary(data, provider='openai'):
              'primary': item['id'] == pool[primary_field]} for item in pool[keys_field]]
 
 
+def by_id(data, provider, key_id):
+    pool = config(data)
+    keys_field, _, _, _ = _pool_spec(provider)
+    item = next((item for item in pool[keys_field] if item['id'] == key_id), None)
+    if not item or not item.get('key'):
+        raise ValueError('找不到金鑰')
+    return {'id': item['id'], 'label': item['label'], 'enabled': item['enabled'], 'key': item['key']}
+
+
 def _text(request, field, limit):
     value = request.get(field, '')
     if not isinstance(value, str) or len(value) > limit:

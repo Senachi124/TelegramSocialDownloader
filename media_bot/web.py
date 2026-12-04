@@ -19,7 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import admin_auth, local_socket
 from . import core as c, links
-from .admin import fanclub_session, feature_controls, views as layout
+from .admin import fanclub_session, feature_controls, service_tests, views as layout
 from .admin import maintenance_console
 from .admin.actions import ACTIONS, ACCOUNT_RESUME_MAX_AGE, destination, manage, resume_accounts
 from .admin.forms import FormError, parse_form
@@ -117,7 +117,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 body = layout.pools(hidden, selected_platform=query.get('platform', [''])[0],
                                     scope=query.get('scope', [''])[0])
             elif route=='keys':
-                body = layout.keys(hidden)
+                tr_result = service_tests.decode_result(cookies.get('mb_tr_test', ''), signed_in['csrf'])
+                la_result = service_tests.decode_result(cookies.get('mb_la_test', ''), signed_in['csrf'])
+                body = layout.keys(hidden, translation_test=tr_result, local_api_test=la_result)
             else:
                 body = layout.connection(hidden)
             saved = ACTIONS.get(cookies.get('mb_update'))
@@ -125,6 +127,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             headers = [self.cookie('mb_update', '', 0)] if notice else []
             if route == 'subscriptions' and 'mb_fc_test' in cookies:
                 headers.append(self.cookie('mb_fc_test', '', 0))
+            if route == 'keys' and 'mb_tr_test' in cookies:
+                headers.append(self.cookie('mb_tr_test', '', 0))
+            if route == 'keys' and 'mb_la_test' in cookies:
+                headers.append(self.cookie('mb_la_test', '', 0))
             return self.respond(200,layout.page(layout.PAGES[route], body, signed_in=True,
                                 route=route, session_fields=hidden, notice=notice), headers)
         except (OSError,ValueError,KeyError,sqlite3.Error):
@@ -202,6 +208,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 result = fanclub_session.test_saved(form)
                 feedback = fanclub_session.result_cookie(result, signed_in['csrf'])
                 return self.redirect(c.BASE+'subscriptions#fanclub-connection', [self.cookie('mb_fc_test', feedback, 45)])
+            if route=='translation-test':
+                result = service_tests.run_translation_test(form)
+                feedback = service_tests.encode_result(result, signed_in['csrf'])
+                return self.redirect(c.BASE+'keys#translation-test', [
+                    self.cookie('mb_tr_test', feedback, 60), self.cookie('mb_update', 'translation-test', 45)])
+            if route=='local-api-test':
+                result = service_tests.run_local_api_test()
+                feedback = service_tests.encode_result(result, signed_in['csrf'])
+                return self.redirect(c.BASE+'keys#local-api', [
+                    self.cookie('mb_la_test', feedback, 60), self.cookie('mb_update', 'local-api-test', 45)])
             if route=='logout':
                 with c.db() as db:
                     db.execute('DELETE FROM sessions WHERE digest=?',(signed_in['digest'],))

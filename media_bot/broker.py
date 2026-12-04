@@ -203,7 +203,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except OSError:pass  # Client disconnected. Do not log cache paths.
             return
         try:
-            if self.path not in ('/settings','/accounts','/select','/report','/recover-login','/translation/keys','/local-api','/profile-lifecycle',
+            if self.path not in ('/settings','/accounts','/select','/report','/recover-login','/translation/keys','/translation/select-key','/local-api','/profile-lifecycle',
                                  '/youtube-refresh/snapshot','/youtube-refresh/result'):raise ValueError('Invalid endpoint')
             n=int(self.headers.get('Content-Length','0'))
             if not 0<n<=300000:raise ValueError('資料太大')
@@ -233,6 +233,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if result['status'] == 'updated':
                     save(old)
                 return self.reply(result)
+            if self.path=='/translation/select-key':
+                return self.reply(api_keys.by_id(old,p.get('provider','openai'),p.get('id','')))
             if self.path=='/translation/keys':
                 result=api_keys.edit(old,p);save(old);return self.reply(result)
             if self.path == '/accounts' and p.get('action') == 'bind-profile':

@@ -58,7 +58,9 @@ ACTIONS = {
     'instagram-cancel-cooldown': ('accounts', 'instagram', 'Instagram cooldown cancelled.'),
     'pool-check': ('accounts', '', 'Download check queued.'),
     'api-key': ('keys', 'translation-keys', 'Translation keys updated.'),
+    'translation-test': ('keys', 'translation-test', 'Translation test complete.'),
     'local-api': ('keys', 'local-api', 'Local API credentials saved.'),
+    'local-api-test': ('keys', 'local-api', 'Local API check complete.'),
     'subscriptions': ('subscriptions', '', 'Subscription settings saved.'),
 }
 
@@ -83,12 +85,20 @@ def destination(route, form):
         return accounts_path(platform if platform in accounts.PLATFORMS else 'instagram', general=True)
     if route == 'fanclub-test':
         return 'subscriptions#fanclub-connection'
+    if route == 'translation-test':
+        return 'keys#translation-test'
+    if route == 'local-api-test':
+        return 'keys#local-api'
     if action in ('account', 'pool-check') or route in ('maintenance/add-profile-account', 'maintenance/use-profile',
                                                          'maintenance/verify-profile', 'maintenance/check', 'maintenance/retry'):
         platform = route.removeprefix('pool-check/') if action == 'pool-check' else form.get('platform')
         if platform in accounts.PLATFORMS:
-            general = action == 'pool-check' or (action == 'account' and form.get('action') == 'policy')
+            general = (action == 'pool-check' and form.get('scope') != 'accounts') or (
+                action == 'account' and form.get('action') == 'policy'
+            )
             account_id = '' if form.get('action') == 'delete' else form.get('id', '')
+            if action == 'pool-check' and not general and not account_id:
+                return f'accounts?platform={platform}#pool-simulator'
             return accounts_path(platform, general=general, account_id=account_id)
     if action == 'access' and re.fullmatch(r'[1-9][0-9]{0,6}', form.get('offset', '')):
         page += '?offset=' + form['offset']
@@ -135,9 +145,10 @@ def manage(route, form):
             c.setting_many(changes)
     elif route=='check':
         from ..processing.telegram_api import telegram
-        telegram('getMe',{})
+        me = telegram('getMe',{})
         hook = telegram('getWebhookInfo',{})
-        c.setting('telegram_health','Webhook configured; remove it to poll' if hook.get('url') else 'Connected')
+        handle = (' (@' + me['username'] + ')') if isinstance(me, dict) and me.get('username') else ''
+        c.setting('telegram_health', f'Webhook configured{handle}; remove it to poll' if hook.get('url') else f'Connected{handle}')
     elif route=='access':
         access.decide(int(form.get('user_id','0')),form.get('action',''))
     elif route=='admission':
@@ -159,28 +170,37 @@ def manage(route, form):
         if not cleared:
             raise FormConflict('The cooldown changed. Return to Instagram settings to see its current status.')
     elif route=='account':
-        if form.get('action') not in ('save', 'import-cookies', 'restore-cookies', 'enable', 'disable', 'delete', 'primary', 'policy'):
+        if form.get('action') not in (
+            'save', 'import-cookies', 'save-cookies-only', 'restore-cookies', 'use-imported-cookies',
+            'enable', 'disable', 'delete', 'primary', 'policy',
+        ):
             raise FormError('Unknown account operation.')
         payload = {k: form.get(k, '') for k in ('platform', 'action', 'id', 'label', 'cookie', 'policy', 'use_cookies')}
         if 'revision' in form:
             payload['revision'] = int(form['revision'])
-        if payload['action'] == 'restore-cookies':
+        if payload['action'] in ('restore-cookies', 'use-imported-cookies'):
             if payload['platform'] not in ('instagram', 'youtube') or not payload['id'] or 'revision' not in payload:
                 raise FormError('Reload this account before choosing its saved cookies.')
             from .. import profile_jobs
             try:
                 restored = edit_account({key: payload[key] for key in ('platform', 'action', 'id', 'revision')})
-            except ValueError:
+            except ValueError as exc:
+                if 'Import cookies first' in str(exc):
+                    raise FormError('Import cookies first before switching this account to cookie sign-in.') from None
                 raise FormConflict('The saved cookies or account selection changed. Reload this account.') from None
             if restored.get('usable'):
                 profile_jobs.resume_browser_waits(payload['platform'], payload['id'])
+                resume_accounts(payload['platform'], payload['id'])
             return destination(route, form)
-        if payload['action'] == 'import-cookies':
+        if payload['action'] in ('import-cookies', 'save-cookies-only'):
             if payload['platform'] not in ('instagram', 'youtube') or not payload['id'] or 'revision' not in payload:
                 raise FormError('Reload Accounts before importing cookies.')
             if not payload['cookie'].strip():
                 raise FormError('Paste cookies or choose a cookies.txt file.')
-            payload.update(action='save', use_cookies='1')
+            if payload['action'] == 'save-cookies-only':
+                payload.update(action='save', save_backup_only='1')
+            else:
+                payload.update(action='save', use_cookies='1')
         if payload['action'] == 'delete':
             if payload['platform'] not in accounts.PLATFORMS or 'revision' not in payload:
                 raise FormError('Reload Accounts before confirming deletion.')
@@ -196,10 +216,14 @@ def manage(route, form):
         platform = route[len('pool-check/'):]
         if platform not in accounts.PLATFORMS:
             return None
+        target_account = (form.get('account_id') or form.get('id') or '').strip()
         try:
-            pool_checks.start(platform,form.get('url',''))
+            if target_account:
+                pool_checks.start(platform, form.get('url', ''), target_account)
+            else:
+                pool_checks.start(platform, form.get('url', ''))
         except ValueError as exc:
-            if str(exc) in pool_checks.FORM_ERRORS.values():
+            if str(exc) in pool_checks.FORM_ERRORS.values() or str(exc) == 'Invalid account selection.':
                 raise FormError(str(exc)) from None
             raise
     elif route=='api-key':

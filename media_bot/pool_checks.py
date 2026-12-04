@@ -41,29 +41,45 @@ def initialize(db):
         platform TEXT PRIMARY KEY, id TEXT NOT NULL, url TEXT NOT NULL, explicit INTEGER NOT NULL,
         state TEXT NOT NULL,
         requested REAL NOT NULL, started REAL, finished REAL,
-        account_label TEXT NOT NULL DEFAULT '', revision INTEGER, detail TEXT NOT NULL DEFAULT '')''')
+        account_label TEXT NOT NULL DEFAULT '', revision INTEGER, detail TEXT NOT NULL DEFAULT '',
+        target_account_id TEXT NOT NULL DEFAULT '', simulated_reply TEXT NOT NULL DEFAULT '')''')
+    columns = {row[1] for row in db.execute('PRAGMA table_info(admin_pool_checks)')}
+    if 'target_account_id' not in columns:
+        db.execute("ALTER TABLE admin_pool_checks ADD COLUMN target_account_id TEXT NOT NULL DEFAULT ''")
+    if 'simulated_reply' not in columns:
+        db.execute("ALTER TABLE admin_pool_checks ADD COLUMN simulated_reply TEXT NOT NULL DEFAULT ''")
     db.execute('''CREATE TABLE IF NOT EXISTS admin_pool_check_scratch(
         id TEXT PRIMARY KEY, platform TEXT NOT NULL)''')
-
 
     db.execute("UPDATE admin_pool_checks SET url='' WHERE state NOT IN ('queued','running') AND url!=''")
 
 
-def _post(platform, value):
+def _parse_target(platform, value):
     try:
         url = c.validate_url(value.strip())
         provider, mode = c.classify(url)
-        if provider != platform or mode not in ('post', 'choice'):
+        if provider != platform or mode not in ('post', 'choice', 'stories'):
             raise ValueError
         parts = urlsplit(url)
-        return url if platform == 'youtube' else urlunsplit((parts.scheme, parts.netloc, parts.path, '', ''))
+        normalized = url if platform == 'youtube' else urlunsplit((parts.scheme, parts.netloc, parts.path, '', ''))
+        capture_mode = 'stories' if mode == 'stories' else 'post'
+        single_story = bool(platform == 'instagram' and capture_mode == 'stories'
+                            and re.fullmatch(r'stories/[A-Za-z0-9._]+/\d+', parts.path.strip('/')))
+        return normalized, capture_mode, single_story
     except (AttributeError, TypeError, ValueError):
         raise ValueError(FORM_ERRORS['link']) from None
 
 
-def start(platform, url=''):
+def _post(platform, value):
+    return _parse_target(platform, value)[0]
+
+
+def start(platform, url='', account_id=''):
     if platform not in accounts.DOWNLOAD_PLATFORMS:
         raise ValueError(FORM_ERRORS['link'])
+    account_id = (account_id or '').strip()
+    if account_id and not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', account_id):
+        raise ValueError('Invalid account selection.')
     target = _post(platform, url) if url and url.strip() else ''
     explicit = bool(target)
     if frozen() or not c.get_setting('enabled', False):
@@ -72,28 +88,30 @@ def start(platform, url=''):
         db.execute('BEGIN IMMEDIATE')
         if not features.download_enabled(platform, db):
             raise ValueError(FORM_ERRORS['feature'])
-        previous = db.execute('SELECT url,explicit,state,requested FROM admin_pool_checks WHERE platform=?',
+        previous = db.execute('SELECT url,explicit,state,requested,target_account_id FROM admin_pool_checks WHERE platform=?',
                               (platform,)).fetchone()
         now = time.time()
         if previous:
             if previous['state'] == 'running' or (
                     previous['state'] == 'queued' and previous['requested'] >= now - QUEUE_TTL):
-                if target and target != previous['url']:
+                if target and (target != previous['url'] or account_id != (previous['target_account_id'] or '')):
                     raise ValueError(FORM_ERRORS['busy'])
                 return
         if not target:
             raise ValueError(FORM_ERRORS['missing'])
-        db.execute("""INSERT INTO admin_pool_checks(platform,id,url,explicit,state,requested)
-            VALUES (?,?,?,?,'queued',?) ON CONFLICT(platform) DO UPDATE SET id=excluded.id,
+        db.execute("""INSERT INTO admin_pool_checks(platform,id,url,explicit,state,requested,target_account_id,simulated_reply)
+            VALUES (?,?,?,?,'queued',?,?,'') ON CONFLICT(platform) DO UPDATE SET id=excluded.id,
             url=excluded.url,explicit=excluded.explicit,state='queued',requested=excluded.requested,
-            started=NULL,finished=NULL,account_label='',revision=NULL,detail=''""",
-            (platform, secrets.token_hex(12), target, explicit, now))
+            started=NULL,finished=NULL,account_label='',revision=NULL,detail='',
+            target_account_id=excluded.target_account_id,simulated_reply=''""",
+            (platform, secrets.token_hex(12), target, explicit, now, account_id))
 
 
 def latest(platform):
     with c.db() as db:
-        row = db.execute('''SELECT state,requested,started,finished,account_label,revision,detail
-                           FROM admin_pool_checks WHERE platform=?''', (platform,)).fetchone()
+        row = db.execute('''SELECT state,requested,started,finished,account_label,revision,detail,
+                            target_account_id,simulated_reply
+                            FROM admin_pool_checks WHERE platform=?''', (platform,)).fetchone()
     return dict(row) if row else None
 
 
@@ -155,14 +173,15 @@ def run_next(platform):
     if not check:
         return False
     if check['requested'] < time.time() - QUEUE_TTL:
-        state, detail = 'skipped', 'The check expired while waiting for the platform worker.'
+        state, detail, sim = 'skipped', 'The check expired while waiting for the platform worker.', ''
     else:
         try:
-            state, detail = _run(check)
+            outcome = _run(check)
+            state, detail, sim = (*outcome, '')[:3]
         except Exception:
-            state, detail = 'failed', 'The worker could not complete the check.'
-    c.retry_write(lambda db: db.execute("""UPDATE admin_pool_checks SET state=?,url='',detail=?,finished=?
-        WHERE platform=? AND id=? AND state='running'""", (state, detail, time.time(), platform, check['id'])))
+            state, detail, sim = 'failed', 'The worker could not complete the check.', ''
+    c.retry_write(lambda db: db.execute("""UPDATE admin_pool_checks SET state=?,url='',detail=?,simulated_reply=?,finished=?
+        WHERE platform=? AND id=? AND state='running'""", (state, detail, sim, time.time(), platform, check['id'])))
     return True
 
 
@@ -220,25 +239,32 @@ def _run(check):
             return 'skipped', 'Pending downloads have reached the 3 GiB working limit.'
         return 'skipped', 'The service filesystem or temporary directory is unavailable.'
 
+    target_id = (check.get('target_account_id') or '').strip()
     try:
-        selected = c.rpc(c.SECRET_SOCKET, '/select', {'platform': platform, 'id': ''})
+        selected = c.rpc(c.SECRET_SOCKET, '/select',
+                         {'platform': platform, 'id': target_id, 'admin_test': bool(target_id)})
         pool, item = _current(platform, selected)
     except (OSError, ValueError, KeyError):
         return 'failed', 'The credential broker is unavailable.'
     public = (platform in ('threads', 'youtube') and selected.get('public')
-              and not selected.get('cookies') and not pool['items'])
+              and not selected.get('cookies') and not pool['items'] and not target_id)
     if public:
-        label, revision = PUBLIC_LABEL, None
+        label, revision, method_tag = PUBLIC_LABEL, None, 'Public'
     elif selected.get('waiting_account'):
-        return 'skipped', 'The selected account is waiting for browser verification.'
+        return ('skipped', 'The selected account is waiting for browser verification.',
+                'Bot → User: 等待此帳戶所選瀏覽器完成驗證。')
+    elif target_id and selected.get('reason'):
+        return 'skipped', selected['reason'], f'Bot → User: 此指定帳號目前無法使用（{selected["reason"]}）'
     elif not (selected.get('cookies') or selected.get('browser_profile')):
-        return 'skipped', _unavailable(pool)
+        reason = _unavailable(pool)
+        return 'skipped', reason, f'Bot → User: 帳號池無可用憑證（{reason}）'
     elif not _eligible(selected, item):
         return 'skipped', 'Account or cookie settings changed. Run the check again.'
     else:
         label, revision = item['label'], selected['revision']
         if sum(account['label'] == label for account in pool['items']) > 1:
             label += ' (account …' + item['id'][-8:] + ')'
+        method_tag = f'Browser ({selected["browser_profile"]})' if selected.get('browser_profile') else 'Cookies'
     with c.db() as db:
         db.execute("UPDATE admin_pool_checks SET account_label=?,revision=? WHERE id=? AND state='running'",
                    (label, revision, check['id']))
@@ -249,7 +275,10 @@ def _run(check):
         db.execute('INSERT INTO admin_pool_check_scratch(id,platform) VALUES (?,?)', (check['id'], platform))
         root.mkdir(mode=0o700)
     try:
-        job = {'id': check['id'], 'platform': platform, 'url': _post(platform, check['url']), 'mode': 'post'}
+        target_url, capture_mode, single_story = _parse_target(platform, check['url'])
+        job = {'id': check['id'], 'platform': platform, 'url': target_url, 'mode': capture_mode}
+        if single_story:
+            job['preferences'] = json.dumps({'instagram': {'story_scope': 'single'}})
         if selected.get('browser_profile'):
             job['browser_profile'] = selected['browser_profile']
             job['browser_subject'] = selected['browser_subject']
@@ -262,7 +291,8 @@ def _run(check):
                                 timeout=CAPTURE_TIMEOUT)
         if result is None:
             return 'interrupted', FORM_ERRORS['disabled']
-        outcome = _outcome(result, root, platform=platform, public=bool(public), deadline=deadline)
+        state, detail = _outcome(result, root, platform=platform, public=bool(public),
+                                 deadline=deadline, mode=capture_mode)
         if platform == 'youtube' and not public and result.get('youtube_updated_revision') == revision + 1:
             selected = dict(selected, revision=revision + 1)
         try:
@@ -271,9 +301,12 @@ def _run(check):
             return 'failed', 'Account settings could not be verified after the check.'
         if (public and pool['items']) or (not public and not _eligible(selected, item)):
             return 'skipped', 'Account settings changed during the check. Try again.'
-        return outcome
+        sim = _format_simulated_reply(state, detail, result, capture_mode=capture_mode,
+                                      label=label, method_tag=method_tag, pinned=bool(target_id))
+        return state, detail, sim
     except (TimeoutError, worker.CaptureTimeout):
-        return 'failed', 'The download exceeded the two-minute timeout.'
+        return ('failed', 'The download exceeded the two-minute timeout.',
+                f'Bot → User: ⚠️ 下載逾時（2 分鐘上限） · Account: {label} ({method_tag})')
     except worker.CaptureStorageError:
         return 'failed', 'Free space fell below the 5 GiB reserve during the check.'
     finally:
@@ -319,7 +352,34 @@ def _has_visual_stream(path, demuxer, timeout):
                 and str(streams[0].get('nb_read_frames', '')).isdecimal() and int(streams[0]['nb_read_frames']) > 0)
 
 
-def _outcome(result, root, *, platform, public, deadline):
+def _format_bytes(size):
+    if type(size) is not int or size <= 0:
+        return '0 B'
+    if size >= 1024 * 1024:
+        return f'{size / (1024 * 1024):.1f} MB'
+    return f'{max(1, round(size / 1024))} KB'
+
+
+def _format_simulated_reply(state, detail, result, *, capture_mode, label, method_tag, pinned):
+    selection = 'Pinned account' if pinned else 'Pool policy'
+    scope = 'Story' if capture_mode == 'stories' else 'Post / Video'
+    files = result.get('files') or []
+    if state == 'passed':
+        if not files and capture_mode == 'stories':
+            return (f'Bot → User: ℹ️ 目前沒有可下載的限時動態（帳號認證正常） · '
+                    f'{selection}: {label} [{method_tag}] · Scope: {scope}')
+        items = []
+        for entry in files[:5]:
+            suffix = Path(entry.get('path', '')).suffix.lower()
+            kind = 'photo' if suffix in ('.jpg', '.jpeg', '.png', '.webp') else 'video'
+            items.append(f'{kind} ({_format_bytes(entry.get("size", 0))})')
+        more = f' +{len(files) - 5} more' if len(files) > 5 else ''
+        return (f'Bot → User: ✅ 傳送 {len(files)} 個媒體項目 [{", ".join(items)}{more}] · '
+                f'{selection}: {label} [{method_tag}] · Scope: {scope}')
+    return f'Bot → User: ⚠️ {detail} · {selection}: {label} [{method_tag}] · Scope: {scope}'
+
+
+def _outcome(result, root, *, platform, public, deadline, mode='post'):
     diagnostic = result.get('instagram_diagnostic') or {}
     status = diagnostic.get('status')
     redirect = diagnostic.get('redirect')
@@ -358,6 +418,11 @@ def _outcome(result, root, *, platform, public, deadline):
     if result.get('no_media'):
         return 'failed', 'The post has no images or videos.'
     files = result.get('files') or []
+    if (mode == 'stories' and result.get('code') == 0 and not result.get('error')
+            and not result.get('failure') and result.get('story_listing') == 'empty' and not files):
+        if bool(result.get('cookie_used')) != (not public) and not result.get('profile_diagnostic'):
+            return 'failed', 'Cookie use did not match the selected account.'
+        return 'passed', 'Authenticated story check succeeded (this user has no active stories right now).'
     if result.get('code') != 0 or result.get('error') or result.get('failure') or result.get('partial'):
         if files:
             return 'failed', 'Only part of the post was downloaded.'

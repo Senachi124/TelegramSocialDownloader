@@ -53,6 +53,9 @@ def public_summary(data):
             public['browser_profile'] = account.get('browser_profile', '')
             public['pending_profile'] = bool(account.get('pending_profile'))
             public['stored_cookie_set'] = bool(account.get('saved_cookie_source'))
+            public['cookie_backup_set'] = bool(
+                account.get('cookie_backup') or account.get('saved_cookie_source') or account.get('cookies')
+            )
             public.update(profile_ownership.summary(data, account))
         if platform == 'youtube':
             public['auth_cookie_expires_at'] = youtube_cookies.auth_cookie_deadline(account['cookies'])
@@ -73,7 +76,7 @@ def edit(data,request,parse):
         return _bind_profile(data, p, a, request)
     if a and 'revision' in request and (type(request['revision']) is not int or a['revision'] != request['revision']):
         raise ValueError('Account changed. Reload its settings.')
-    if action in ('choose-browser', 'restore-cookies'):
+    if action in ('choose-browser', 'restore-cookies', 'use-imported-cookies'):
         if request.get('platform') not in profile_ownership.PLATFORMS or not a or 'revision' not in request:
             raise ValueError('Reload the account settings before changing its sign-in method')
         if action == 'choose-browser':
@@ -87,17 +90,36 @@ def edit(data,request,parse):
             if not (a.get('pending_profile') or a.get('browser_profile')):
                 if not a['cookies']:
                     raise ValueError('No current cookie credential')
+                a['cookie_backup'] = dict(a['cookies'])
                 a['saved_cookie_source'] = {k:a[k] for k in ('cookies','updated','last_result','last_result_at')}
                 a['pending_browser'] = {'slot': slot, 'generation': ownership['profile_generation']}
                 a.update(cookies={}, pending_profile=True, updated=now, last_result='unknown', last_result_at=0,
                          revision=a['revision']+1)
-        else:
+        elif action == 'restore-cookies':
             if not a.get('pending_profile') or not a.get('saved_cookie_source'):
                 raise ValueError('No pending browser selection with retained cookies')
             a.update(a.pop('saved_cookie_source'))
             a.pop('pending_profile')
             a.pop('pending_browser', None)
             a['revision'] += 1
+        else:
+            if a.get('pending_profile') and a.get('saved_cookie_source'):
+                a.update(a.pop('saved_cookie_source'))
+                a.pop('pending_profile')
+                a.pop('pending_browser', None)
+                a['revision'] += 1
+            elif (a.get('browser_profile') or a.get('pending_profile')) and a.get('cookie_backup'):
+                a.pop('browser_profile', None)
+                a.pop('pending_browser', None)
+                saved = a.pop('saved_cookie_source', None)
+                if a.pop('pending_profile', None) and not saved:
+                    a['enabled'] = True
+                    if not p['primary']:
+                        p['primary'] = a['id']
+                a.update(cookies=dict(a['cookie_backup']), revision=a['revision'] + 1,
+                         updated=now, last_result='unknown', last_result_at=0)
+            else:
+                raise ValueError('Import cookies first before switching to cookie sign-in')
     elif action in ('save','add-pending-profile'):
         label=request.get('label','').strip();raw=request.get('cookie','').strip()
         if not label or len(label)>60 or any(ord(x)<32 for x in label):raise ValueError('Supply an account label of up to 60 characters')
@@ -111,6 +133,8 @@ def edit(data,request,parse):
             if len(p['items'])>=32:raise ValueError('Each platform supports up to 32 accounts')
             a=dict(id=secrets.token_hex(12),label=label,enabled=not pending,cookies=cookies or {},
                    revision=1,updated=0 if pending else now,last_used=0,last_result='unknown',last_result_at=0)
+            if cookies:
+                a['cookie_backup'] = dict(cookies)
             if request['platform'] in profile_ownership.PLATFORMS:
                 inventory = browser_profiles.configured()
                 if inventory and not profile_ownership.reserve(data, inventory, request['platform'], a):
@@ -120,7 +144,10 @@ def edit(data,request,parse):
             p['items'].append(a)
             if not p['primary'] and not pending:p['primary']=a['id']
         else:
-            if cookies and (a.get('browser_profile') or a.get('pending_profile')):
+            if cookies:
+                a['cookie_backup'] = dict(cookies)
+            backup_only = request.get('save_backup_only') == '1' and (a.get('browser_profile') or a.get('pending_profile'))
+            if cookies and not backup_only and (a.get('browser_profile') or a.get('pending_profile')):
                 if request.get('use_cookies') != '1' or 'revision' not in request:
                     raise ValueError('Confirm the switch to saved cookies')
                 a.pop('browser_profile', None)
@@ -133,8 +160,10 @@ def edit(data,request,parse):
             if not cookies and a['label'] != label and request['platform'] in ('instagram', 'youtube'):
                 a['revision'] += 1
             a['label']=label
-            if cookies:
+            if cookies and not backup_only:
                 a.update(cookies=cookies,revision=a['revision']+1,updated=now,last_result='unknown',last_result_at=0)
+            elif cookies and backup_only:
+                a['revision'] += 1
     elif action in ('enable','disable','primary','delete'):
         if a is None:raise ValueError('Unknown account')
         if action=='primary':
@@ -160,7 +189,7 @@ def edit(data,request,parse):
         p['policy']=value
     else:raise ValueError('Invalid action')
     sync_legacy(data)
-    if action == 'restore-cookies':
+    if action in ('restore-cookies', 'use-imported-cookies'):
         return {'ok': True, 'id': key, 'usable': bool(a['enabled'] and a['cookies'] and a['last_result'] != 'auth_required')}
     return {'ok':True,'id':a['id'] if a else ''}
 
@@ -213,10 +242,12 @@ def update_primary(data,platform,cookies,*,bootstrap=False):
     if a:
         if a.get('browser_profile') or a.get('pending_profile'):
             raise ValueError('Switch to saved cookies in the account editor')
+        a['cookie_backup'] = dict(cookies)
         a.update(cookies=cookies,revision=a['revision']+1,updated=time.time(),last_result='unknown',last_result_at=0)
     else:
         if len(p['items'])>=32:raise ValueError('Select a primary account')
         a=dict(id=secrets.token_hex(12),label='Primary account',enabled=True,cookies=cookies,
+               cookie_backup=dict(cookies),
                revision=1,updated=time.time(),last_used=0,last_result='unknown',last_result_at=0)
         if platform in profile_ownership.PLATFORMS:
             inventory = browser_profiles.configured()
@@ -228,6 +259,7 @@ def update_primary(data,platform,cookies,*,bootstrap=False):
 
 def select(data,request):
     p=pool(data,request.get('platform'));key=request.get('id','')
+    admin_test = bool(request.get('admin_test') and key)
     # An empty optional pool is public mode. A configured or pinned
     # account that becomes unavailable must never silently downgrade to public.
     if request.get('platform') in ('threads','youtube') and not key and not p['items']:
@@ -235,12 +267,16 @@ def select(data,request):
     scoped=p['items']
     if key:
         scoped=[a for a in scoped if a['id']==key]
+        if admin_test and not scoped:
+            return {'cookies': {}, 'reason': 'Selected account was not found.'}
+        if admin_test and not scoped[0]['enabled']:
+            return {'cookies': {}, 'reason': f'Account “{scoped[0]["label"]}” is disabled. Enable it before testing.'}
         if scoped and scoped[0].get('pending_profile'):
             return {'cookies': {}, 'waiting_account': key}
     elif p['policy']=='primary':scoped=[a for a in scoped if a['id']==p['primary']]
     scoped=[a for a in scoped if a['enabled']]
     candidates=[a for a in scoped if not a.get('pending_profile') and
-                (a['cookies'] or a.get('browser_profile')) and a['last_result']!='auth_required']
+                (a['cookies'] or a.get('browser_profile')) and (admin_test or a['last_result']!='auth_required')]
     if not candidates:
         waiting = next((a for a in scoped if a.get('pending_profile')), None)
         if waiting:

@@ -147,3 +147,127 @@ class TranslationFeatureTests(unittest.TestCase):
         with patch.object(albums, 'QUIET_SECONDS', 0):
             pages = albums.resolve(command, 'fixture_bot')
         self.assertEqual([page[0]['file_id'] for page in pages], ['fresh-0', 'fresh-1'])
+
+
+class _FakeResponse:
+    def __init__(self, status_code, payload):
+        self.status_code = status_code
+        self._payload = payload
+
+    def json(self):
+        return self._payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+class GeminiTranslationTests(unittest.TestCase):
+    def test_api_keys_manages_gemini_and_openai_pools_independently(self):
+        from media_bot import api_keys
+
+        data = {}
+        with self.assertRaises(ValueError):
+            api_keys.edit(data, {'action': 'save', 'provider': 'gemini', 'label': 'Bad', 'key': 'sk-wrong-prefix'})
+        first = api_keys.edit(data, {'action': 'save', 'provider': 'gemini', 'label': 'G1', 'key': 'AIzaExampleKeyOne'})
+        second = api_keys.edit(data, {'action': 'save', 'provider': 'gemini', 'label': 'G2', 'key': 'AQ.AbExampleKeyTwo'})
+        api_keys.edit(data, {'action': 'save', 'provider': 'openai', 'label': 'O1', 'key': 'sk-example-openai'})
+        api_keys.edit(data, {'action': 'primary', 'provider': 'gemini', 'id': second['id']})
+        self.assertEqual(api_keys.selected(data, 'gemini'), ['AQ.AbExampleKeyTwo', 'AIzaExampleKeyOne'])
+        self.assertEqual(api_keys.selected(data, 'openai'), ['sk-example-openai'])
+        api_keys.edit(data, {'action': 'disable', 'provider': 'gemini', 'id': first['id']})
+        api_keys.edit(data, {'action': 'delete', 'provider': 'gemini', 'id': first['id']})
+        self.assertEqual([item['label'] for item in api_keys.summary(data, 'gemini')], ['G2'])
+
+    def test_admin_keys_view_includes_gemini_and_openai_sections(self):
+        from media_bot.admin import views
+
+        with patch.object(views.c, 'rpc', side_effect=[
+            {'credentials_set': False},
+            {'keys': [{'id': 'o1', 'label': 'OpenAI-1', 'primary': True, 'enabled': True}],
+             'gemini_keys': [{'id': 'g1', 'label': 'Gemini-1', 'primary': True, 'enabled': True}]},
+        ]):
+            html = views.keys('')
+        self.assertIn('Gemini API keys (Default)', html)
+        self.assertIn('OpenAI API keys (Fallback)', html)
+        self.assertIn('name="provider" value="gemini"', html)
+        self.assertIn('name="provider" value="openai"', html)
+
+    def test_translate_defaults_to_gemini_hydrogen_low_and_skips_thoughts(self):
+        calls = []
+
+        def fake_post(self, url, json=None, headers=None, **kwargs):
+            calls.append((url, json, headers))
+            return _FakeResponse(200, {
+                'candidates': [{
+                    'finishReason': 'STOP',
+                    'content': {'parts': [
+                        {'text': 'internal reasoning', 'thought': True},
+                        {'text': '你好世界'},
+                    ]},
+                }],
+            })
+
+        with patch('requests.Session.post', fake_post):
+            out = commands.translate(['sk-openai'], 'Hello world', 'data:image/png;base64,AAAA', gemini_keys=['AIzaTestKey'])
+        self.assertEqual(out, '你好世界')
+        self.assertEqual(len(calls), 1)
+        url, payload, headers = calls[0]
+        self.assertEqual(url, commands.GEMINI_ENDPOINT)
+        self.assertIn('gemini-4-hydrogen', url)
+        self.assertEqual(headers['x-goog-api-key'], 'AIzaTestKey')
+        self.assertEqual(payload['generationConfig']['thinkingConfig'], {'thinkingLevel': 'low', 'includeThoughts': False})
+        self.assertEqual(payload['contents'][0]['parts'][1], {'inlineData': {'mimeType': 'image/png', 'data': 'AAAA'}})
+
+    def test_translate_falls_back_to_openai_when_gemini_fails(self):
+        calls = []
+
+        def fake_post(self, url, json=None, headers=None, **kwargs):
+            calls.append((url, headers))
+            if url == commands.GEMINI_ENDPOINT:
+                return _FakeResponse(503, {})
+            return _FakeResponse(200, {
+                'status': 'completed',
+                'output': [{'type': 'message', 'role': 'assistant', 'content': [{'type': 'output_text', 'text': '備援譯文'}]}],
+            })
+
+        with patch('requests.Session.post', fake_post):
+            out = commands.translate(['sk-openai'], 'Hello world', gemini_keys=['AIzaTestKey'])
+        self.assertEqual(out, '備援譯文')
+        self.assertEqual([url for url, _ in calls], [commands.GEMINI_ENDPOINT, commands.ENDPOINT])
+
+    def test_quoted_ocr_uses_gemini_by_default_and_falls_back_to_openai(self):
+        import json as json_lib
+        calls = []
+
+        def fake_post(self, url, json=None, headers=None, **kwargs):
+            calls.append((url, json))
+            if len(calls) == 1:
+                return _FakeResponse(200, {
+                    'candidates': [{
+                        'finishReason': 'STOP',
+                        'content': {'parts': [{'text': json_lib.dumps({'image_1': {'original': 'Hi', 'translation': '嗨'}})}]},
+                    }],
+                })
+            if url == commands.GEMINI_ENDPOINT:
+                return _FakeResponse(429, {})
+            return _FakeResponse(200, {
+                'status': 'completed',
+                'output': [{'type': 'message', 'role': 'assistant', 'content': [
+                    {'type': 'output_text', 'text': json_lib.dumps({'image_1': {'original': 'Bye', 'translation': '再見'}})}
+                ]}],
+            })
+
+        with patch.object(commands.c, 'rpc', return_value={'keys': ['sk-openai'], 'gemini_keys': ['AIzaTestKey']}), \
+             patch('requests.Session.post', fake_post):
+            first = commands._read_quoted_group({}, ['data:image/jpeg;base64,AAAA'], '')
+            second = commands._read_quoted_group({}, ['data:image/jpeg;base64,BBBB'], '')
+        self.assertEqual(first, ['嗨'])
+        self.assertEqual(second, ['再見'])
+        self.assertEqual(calls[0][0], commands.GEMINI_ENDPOINT)
+        self.assertEqual(calls[0][1]['generationConfig']['thinkingConfig'], {'thinkingLevel': 'low', 'includeThoughts': False})
+        self.assertEqual(calls[0][1]['generationConfig']['responseMimeType'], 'application/json')
+        self.assertEqual(calls[1][0], commands.GEMINI_ENDPOINT)
+        self.assertEqual(calls[2][0], commands.ENDPOINT)

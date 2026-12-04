@@ -2,23 +2,39 @@
 import secrets
 
 
+_POOLS = {
+    'openai': ('openai_keys', 'primary_key', ('sk-',), 'OpenAI API key 格式無效'),
+    'gemini': ('gemini_keys', 'primary_gemini_key', ('AIza', 'AQ.'), 'Gemini API key 格式無效'),
+}
+
+
+def _pool_spec(provider):
+    if provider not in _POOLS:
+        raise ValueError('Invalid key provider')
+    return _POOLS[provider]
+
+
 def config(data):
     value = data.setdefault('translation', {})
     value.setdefault('openai_keys', [])
     value.setdefault('primary_key', '')
+    value.setdefault('gemini_keys', [])
+    value.setdefault('primary_gemini_key', '')
     return value
 
 
-def selected(data):
+def selected(data, provider='openai'):
     pool = config(data)
-    ordered = sorted(pool['openai_keys'], key=lambda item: item['id'] != pool['primary_key'])
+    keys_field, primary_field, _, _ = _pool_spec(provider)
+    ordered = sorted(pool[keys_field], key=lambda item: item['id'] != pool[primary_field])
     return [item['key'] for item in ordered if item.get('enabled') and item.get('key')][:2]
 
 
-def summary(data):
+def summary(data, provider='openai'):
     pool = config(data)
+    keys_field, primary_field, _, _ = _pool_spec(provider)
     return [{'id': item['id'], 'label': item['label'], 'enabled': item['enabled'],
-             'primary': item['id'] == pool['primary_key']} for item in pool['openai_keys']]
+             'primary': item['id'] == pool[primary_field]} for item in pool[keys_field]]
 
 
 def _text(request, field, limit):
@@ -33,23 +49,26 @@ def _text(request, field, limit):
 
 def edit(data, request):
     value = config(data)
+    provider = _text(request, 'provider', 16) or 'openai'
+    keys_field, primary_field, prefix, format_error = _pool_spec(provider)
+    items = value[keys_field]
     action = request.get('action')
     key_id = _text(request, 'id', 64)
-    item = next((item for item in value['openai_keys'] if item['id'] == key_id), None)
+    item = next((item for item in items if item['id'] == key_id), None)
     if action == 'save':
         label = _text(request, 'label', 60)
         key = _text(request, 'key', 2048)
         if not label or (key_id and item is None):
             raise ValueError('請提供名稱並選擇有效金鑰')
-        if key and (not key.startswith('sk-') or any(ch.isspace() for ch in key)):
-            raise ValueError('OpenAI API key 格式無效')
+        if key and (not key.startswith(prefix) or any(ch.isspace() for ch in key)):
+            raise ValueError(format_error)
         if item is None:
-            if not key or len(value['openai_keys']) >= 32:
+            if not key or len(items) >= 32:
                 raise ValueError('新增時須提供 API key；最多 32 組')
             item = {'id': secrets.token_hex(12), 'label': label, 'key': key, 'enabled': True}
-            value['openai_keys'].append(item)
-            if not value['primary_key']:
-                value['primary_key'] = item['id']
+            items.append(item)
+            if not value[primary_field]:
+                value[primary_field] = item['id']
         else:
             item['label'] = label
             if key:
@@ -60,15 +79,15 @@ def edit(data, request):
         if action == 'primary':
             if not item['enabled']:
                 raise ValueError('請先啟用金鑰')
-            value['primary_key'] = item['id']
+            value[primary_field] = item['id']
         elif action == 'delete':
-            if item['enabled'] or value['primary_key'] == item['id']:
+            if item['enabled'] or value[primary_field] == item['id']:
                 raise ValueError('請先停用並取消主要設定')
-            value['openai_keys'].remove(item)
+            items.remove(item)
         else:
             item['enabled'] = action == 'enable'
-            if action == 'disable' and value['primary_key'] == item['id']:
-                value['primary_key'] = ''
+            if action == 'disable' and value[primary_field] == item['id']:
+                value[primary_field] = ''
     else:
         raise ValueError('Invalid key operation')
     return {'ok': True, 'id': item['id']}

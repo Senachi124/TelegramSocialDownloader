@@ -203,7 +203,7 @@ def manage(route, form):
                 raise FormError(str(exc)) from None
             raise
     elif route=='api-key':
-        c.rpc(c.SECRET_SOCKET,'/translation/keys',{k:form.get(k,'') for k in ('id','label','key','action')})
+        c.rpc(c.SECRET_SOCKET,'/translation/keys',{k:form.get(k,'') for k in ('id','label','key','action','provider')})
     elif route=='local-api':
         c.rpc(c.SECRET_SOCKET,'/local-api',{k:form.get(k,'') for k in ('api_id','api_hash')})
     elif route=='subscriptions':

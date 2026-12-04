@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 1.2.5 — 2026-12-04
+
+- Add Gemini API key management (`gemini_keys` supporting both `AIza` and `AQ.` prefixes) in the secret broker and admin `/keys` view.
+- Switch Telegram text and image/album translation to default to Gemini (`gemini-4-hydrogen` with `thinkingLevel: "low"`), falling back to OpenAI (`gpt-6.2-sol`) when Gemini fails or has no configured key.
+
 ## 1.2.4 — 2026-12-03
 
 - Add an optional local Unix-socket Instagram archive bridge (`media_bot.archive_bridge`) exposing Telegram Downloader's Instagram account pool status, shared cooldown, browser-profile execution (`op: archive` via `tsm-profile-op`), and cookie-mode execution (`media_bot.instagram.archive_runner`) for profile scopes (`posts`, `reels`, `stories`, `highlights`, `avatar`) with streaming media transfer and incremental boundary callbacks.

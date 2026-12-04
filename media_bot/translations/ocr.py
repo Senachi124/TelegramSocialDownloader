@@ -38,6 +38,47 @@ def input_text(count, caption=''):
     return instruction
 
 
+def split_data_url(image_url):
+    """Split a base64 image data URL into (mime_type, base64_payload)."""
+    if not isinstance(image_url, str):
+        raise ValueError('Invalid transcription image')
+    header, sep, data = image_url.partition(',')
+    if not sep or not header.startswith('data:') or not header.endswith(';base64') or not data:
+        raise ValueError('Invalid image data URL')
+    mime = header[5:-7]
+    if not mime:
+        raise ValueError('Invalid image data URL')
+    return mime, data
+
+
+def make_gemini_request(image_urls, caption=''):
+    """Build a Gemini generateContent payload for ordered image transcription."""
+    if isinstance(image_urls, (str, bytes)):
+        raise ValueError('Expected a collection of images')
+    urls = tuple(image_urls)
+    parts = [{'text': input_text(len(urls), caption)}]
+    pages = {}
+    page_schema = {
+        'type': 'OBJECT',
+        'properties': {'original': {'type': 'STRING'}, 'translation': {'type': 'STRING'}},
+        'required': ['original', 'translation'],
+    }
+    for ordinal, url in enumerate(urls, 1):
+        mime, data = split_data_url(url)
+        parts.append({'inlineData': {'mimeType': mime, 'data': data}})
+        pages[f'image_{ordinal}'] = page_schema
+    return {
+        'systemInstruction': {'parts': [{'text': INSTRUCTIONS}]},
+        'contents': [{'role': 'user', 'parts': parts}],
+        'generationConfig': {
+            'thinkingConfig': {'thinkingLevel': 'low', 'includeThoughts': False},
+            'responseMimeType': 'application/json',
+            'responseSchema': {'type': 'OBJECT', 'properties': pages, 'required': list(pages)},
+            'maxOutputTokens': 8192 * len(urls),
+        },
+    }
+
+
 def make_request(model, image_urls, caption=''):
     if isinstance(image_urls, (str, bytes)):
         raise ValueError('Expected a collection of images')

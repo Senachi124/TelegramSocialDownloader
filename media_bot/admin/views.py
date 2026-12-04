@@ -591,14 +591,13 @@ def pools(hidden, selected_platform=None, scope=''):
     return workspace + section + _add_accounts(platform, prefix) + '</div>'
 
 
-def keys(hidden):
-    local = c.rpc(c.SECRET_SOCKET, '/local-api/status')['credentials_set']
-    keys = c.rpc(c.SECRET_SOCKET, '/translation/status')['keys']
-    body = '<section id="translation-keys"><h2>Translation API keys</h2>'
-    if not keys:
-        body += '<p>Add an OpenAI key to translate text and images in Telegram.</p>'
-    for item in keys:
-        entry = hidden + hidden_field('id', item['id'])
+def _key_pool_section(hidden, provider, heading, empty_note, key_label, summary_label, items):
+    body = f'<h3>{heading}</h3>'
+    if not items:
+        body += f'<p>{empty_note}</p>'
+    provider_field = hidden_field('provider', provider)
+    for item in items:
+        entry = hidden + provider_field + hidden_field('id', item['id'])
         label = escape(item['label'])
         body += ('<div class="record"><div class="record-info">'
                  + f'<strong>{label}</strong> ' + _credential_state(item['enabled'], item['primary'])
@@ -609,11 +608,26 @@ def keys(hidden):
         body += (f'<details><summary aria-label="Edit key {label}">Edit key</summary>'
                  + form('api-key', entry, controls + button('Save changes', 'save',
                         aria_label=f'Save changes to {item["label"]}')) + '</details>')
-    entry = hidden + hidden_field('id', '')
+    entry = hidden + provider_field + hidden_field('id', '')
     controls = field('label', 'Key name', attrs='required maxlength="60"')
-    controls += field('key', 'OpenAI API key', 'password', attrs='required autocomplete="new-password"')
-    body += ('<details' + ('' if keys else ' open') + '><summary>Add translation key</summary>'
-             + form('api-key', entry, controls + button('Add key', 'save')) + '</details></section>')
+    controls += field('key', key_label, 'password', attrs='required autocomplete="new-password"')
+    return body + ('<details' + ('' if items else ' open') + f'><summary>{summary_label}</summary>'
+                   + form('api-key', entry, controls + button('Add key', 'save')) + '</details>')
+
+
+def keys(hidden):
+    local = c.rpc(c.SECRET_SOCKET, '/local-api/status')['credentials_set']
+    status = c.rpc(c.SECRET_SOCKET, '/translation/status')
+    body = '<section id="translation-keys"><h2>Translation API keys</h2>'
+    body += _key_pool_section(
+        hidden, 'gemini', 'Gemini API keys (Default)',
+        'Add a Gemini key to translate text and images in Telegram (used by default).',
+        'Gemini API key', 'Add Gemini key', status.get('gemini_keys', []))
+    body += _key_pool_section(
+        hidden, 'openai', 'OpenAI API keys (Fallback)',
+        'Add an OpenAI key as a fallback when Gemini is unavailable or fails.',
+        'OpenAI API key', 'Add OpenAI key', status.get('keys', []))
+    body += '</section>'
     state = '<span class="state on">Configured</span>' if local else '<span class="state">Not configured</span>'
     body += ('<section id="local-api"><div class="section-head"><h2>Telegram Local Bot API</h2>'
              + state + '</div><p>Only needed for a self-hosted Telegram Bot API server. '

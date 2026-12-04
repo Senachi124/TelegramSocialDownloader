@@ -173,8 +173,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path=='/local-api/status':return self.reply(local_api_status())
         p=load()
-        if self.path=='/translation/status':return self.reply({'keys':api_keys.summary(p)})
-        if self.path=='/translation/keys':return self.reply({'keys':api_keys.selected(p)})
+        if self.path=='/translation/status':return self.reply({'keys':api_keys.summary(p),'gemini_keys':api_keys.summary(p,'gemini')})
+        if self.path=='/translation/keys':return self.reply({'keys':api_keys.selected(p),'gemini_keys':api_keys.selected(p,'gemini')})
         if self.path=='/telegram':return self.reply({'token':p.get('token','')})
         if self.path=='/worker':
             accounts.sync_legacy(p)

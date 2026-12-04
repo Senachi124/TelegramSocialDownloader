@@ -2,8 +2,6 @@
 
 ## Unreleased
 
-## 1.2.5 — 2026-12-04
-
 - Add Gemini API key management (`gemini_keys` supporting both `AIza` and `AQ.` prefixes) in the secret broker and admin `/keys` view.
 - Switch Telegram text and image/album translation to default to Gemini (`gemini-4-hydrogen` with `thinkingLevel: "low"`), falling back to OpenAI (`gpt-6.2-sol`) when Gemini fails or has no configured key.
 

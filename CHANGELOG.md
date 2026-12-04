@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.2.6 — 2026-12-04
+
 - Redesign the Admin Panel (`media_bot.admin`) around a semantic Neon Blue (`#0057ff`) token system (`docs/admin-ui-guidelines.md`), progressive `<details>` disclosure for secondary controls, and a dedicated segmented Sign-in Method Switch separating 1-click mode switching (`use-imported-cookies`) from raw cookie editing (`save-cookies-only`).
 - Add interactive Admin Panel simulation & health tests for core services: per-account (`account_id`) and Story URL support in `pool_checks` with simulated Telegram reply previews, a simulated Telegram `/translate` key/pipeline tester (`media_bot.admin.service_tests`), and a Local Bot API reachability check.
 - Add Gemini API key management (`gemini_keys` supporting both `AIza` and `AQ.` prefixes) in the secret broker and admin `/keys` view.

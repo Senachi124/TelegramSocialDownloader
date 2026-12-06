@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 
-from . import accounts, core as c, local_socket, login_health, profile_client, profile_protocol as wire
+from . import account_usage, accounts, core as c, local_socket, login_health, profile_client, profile_protocol as wire
 from .instagram import limits as instagram_limits
 from .instagram.archive_common import ARCHIVE_SCOPES, valid_target_handle, valid_username
 from .instagram.limit_messages import describe as instagram_limit_message
@@ -285,6 +285,7 @@ def _handle_archive(request, conn, client_stream):
             )
 
         _report_outcome(credential, result)
+        account_usage.record_capture('instagram', credential, result, source='archive', mode=', '.join(includes))
         failure = result.get('failure') or ''
         message = ''
         if result.get('retry_at'):

@@ -210,6 +210,9 @@ def manage(route, form):
                     or form.get('confirm_label') != item['label']):
                 raise FormError('Disable the account, then type its current name to confirm deletion.')
         result = edit_account(payload)
+        if payload['action'] == 'delete':
+            from .. import account_usage
+            account_usage.purge(payload['platform'], payload['id'])
         if payload['action'] in ('save','enable','primary'):
             resume_accounts(form['platform'],result.get('id',''))
     elif route.startswith('pool-check/'):

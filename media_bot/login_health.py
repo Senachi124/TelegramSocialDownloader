@@ -171,16 +171,27 @@ def _probe(row, diagnostic):
     if profile:
         from . import profile_jobs
         return profile_jobs.probe(row, account, diagnostic)
+    from . import account_usage
     from .youtube_maintenance import run
     counts = run(row['account_id'], row['revision'])
     if counts.get('updated') or counts.get('unchanged'):
+        account_usage.record(platform, account['id'], 'signin_check', 'verified',
+                             mode='cookie_check', method='cookies',
+                             detail='Cookies updated' if counts.get('updated') else 'Session valid')
         return 'verified', 0
     if counts.get('login_required'):
+        account_usage.record(platform, account['id'], 'signin_check', 'login_required',
+                             mode='cookie_check', method='cookies')
         return 'login_required', 0
     if counts.get('rate_limited') or counts.get('deferred'):
+        account_usage.record(platform, account['id'], 'signin_check',
+                             'rate_limited' if counts.get('rate_limited') else 'deferred',
+                             mode='cookie_check', method='cookies')
         return 'deferred', core.platform_cooldown(platform)[0]
     if counts.get('superseded') or not counts:
         return 'cancelled', 0
+    account_usage.record(platform, account['id'], 'signin_check', 'unverified',
+                         mode='cookie_check', method='cookies')
     return 'unverified', 0
 
 

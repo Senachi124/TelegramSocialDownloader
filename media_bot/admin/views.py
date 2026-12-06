@@ -6,7 +6,7 @@ from html import escape
 from importlib.resources import files
 from urllib.parse import urlencode
 
-from .. import accounts, browser_profiles, core as c, error_log, pool_checks
+from .. import __version__, account_usage, accounts, browser_profiles, core as c, error_log, pool_checks
 from ..instagram.limit_messages import describe as instagram_limit_message
 from . import account_maintenance
 from .actions import accounts_path
@@ -30,7 +30,9 @@ def page(title, body, *, signed_in=False, route=None, session_fields='', notice=
         home = c.BASE + ('maintenance/' if maintenance_only else '')
         logout = 'maintenance/logout' if maintenance_only else 'logout'
         signout = form(logout, session_fields, button('Sign out', kind='secondary')) if session_fields else ''
-        rail = (f'<aside class="rail"><a class="product" href="{home}">{product}</a>'
+        version_badge = f'<span class="rail-version" aria-label="Application version">v{escape(__version__)}</span>'
+        rail = (f'<aside class="rail"><div class="rail-brand"><a class="product" href="{home}">{product}</a>'
+                f'{version_badge}</div>'
                 f'<nav aria-label="Service settings">{"".join(links)}</nav>{signout}</aside>')
         feedback = f'<p class="notice" role="status">{escape(notice)}</p>' if notice else ''
         content = ('<a class="skip" href="#main-content">Skip to content</a><div class="shell">' + rail
@@ -107,7 +109,8 @@ def connection(hidden):
     summary = ('<section id="connection-status"><div class="section-head"><h2>Bot status &amp; connectivity</h2>'
                + check + '</div><dl class="metrics"><div><dt>Polling</dt><dd>'
                + poll_badge + '</dd></div><div><dt>Bot token</dt>'
-               + f'<dd>{token_status}</dd></div><div><dt>Telegram API</dt><dd>{escape(health)}</dd></div></dl></section>')
+               + f'<dd>{token_status}</dd></div><div><dt>Telegram API</dt><dd>{escape(health)}</dd></div>'
+               + f'<div><dt>Version</dt><dd class="version-value">v{escape(__version__)}</dd></div></dl></section>')
     options = (f'<label class="check"><input type="checkbox" name="enabled" value="1" {"checked" if enabled else ""}>'
                'Enable Telegram polling and processing</label>'
                f'<label class="check"><input type="checkbox" name="failure_alerts" value="1" {"checked" if alerts else ""}>'
@@ -432,8 +435,65 @@ def _account_summary(platform, item, maintenance):
     return source, ' · '.join(dict.fromkeys(filter(None, (status, result))))
 
 
+def _account_usage_section(usage):
+    summary = usage or {'entries': (), 'total': 0, 'succeeded': 0, 'failed': 0, 'warned': 0, 'media_total': 0}
+    total = int(summary.get('total') or 0)
+    succeeded = int(summary.get('succeeded') or 0)
+    failed = int(summary.get('failed') or 0)
+    warned = int(summary.get('warned') or 0)
+    media_total = int(summary.get('media_total') or 0)
+    entries = summary.get('entries') or ()
+    if total:
+        issues = failed + warned
+        hint = f'{total} recent · {succeeded} ok' + (f' / {issues} issue{"s" if issues != 1 else ""}' if issues else '')
+    else:
+        hint = 'No usage recorded yet'
+    inner = ''
+    if not entries:
+        inner = ('<p class="muted">No usage recorded for this account yet. '
+                 'Downloads, archive jobs, tests, and sign-in checks appear here automatically.</p>')
+    else:
+        inner = (
+            '<dl class="usage-summary">'
+            f'<div><dt>Recorded</dt><dd>{total}</dd></div>'
+            f'<div><dt>Succeeded</dt><dd>{succeeded}</dd></div>'
+            f'<div><dt>Warnings</dt><dd>{warned}</dd></div>'
+            f'<div><dt>Failed</dt><dd>{failed}</dd></div>'
+            f'<div><dt>Media items</dt><dd>{media_total}</dd></div>'
+            '</dl><ol class="usage-log" aria-label="Account usage history">'
+        )
+        rows = []
+        for entry in entries:
+            label, tone = account_usage.OUTCOMES.get(entry.get('outcome', ''), ('Unknown', ''))
+            tone_cls = f' {tone}' if tone else ''
+            source_label = account_usage.SOURCES.get(entry.get('source', ''), str(entry.get('source', '')))
+            mode_label = account_usage.format_mode(entry.get('mode', ''))
+            method_label = account_usage.format_method(entry.get('method', ''))
+            meta_parts = [escape(part) for part in (source_label, mode_label, method_label) if part]
+            ts = account_usage.format_timestamp(entry.get('observed'))
+            if isinstance(ts, tuple):
+                stamp = f'<time datetime="{ts[1]}">{ts[0]}</time>'
+            else:
+                stamp = escape(str(ts))
+            detail_parts = []
+            count = int(entry.get('media_count') or 0)
+            if count:
+                detail_parts.append(f'{count} media item{"s" if count != 1 else ""}')
+            if entry.get('detail'):
+                detail_parts.append(escape(entry['detail']))
+            detail_html = f'<p class="usage-detail">{" · ".join(detail_parts)}</p>' if detail_parts else ''
+            rows.append(
+                '<li><div class="usage-row-head">'
+                f'<span class="state{tone_cls}">{escape(label)}</span>'
+                f'<span class="usage-meta">{" · ".join(meta_parts)}</span>'
+                f'<span class="usage-time">{stamp}</span></div>{detail_html}</li>'
+            )
+        inner += ''.join(rows) + '</ol>'
+    return f'<details class="account-usage"><summary>Usage history <span class="muted">{escape(hint)}</span></summary>{inner}</details>'
+
+
 def _account_record(platform, prefix, item, primary, maintenance=None, *, checks=None, gateway=False, session_fields='',
-                    platform_cooldown=(0, ''), can_simulate=False):
+                    platform_cooldown=(0, ''), can_simulate=False, usage=None):
     from . import maintenance_console
 
     entry = prefix + hidden_field('id', item['id']) + hidden_field('revision', item['revision'])
@@ -456,6 +516,8 @@ def _account_record(platform, prefix, item, primary, maintenance=None, *, checks
         ordinal = slot.partition('-')[2] or '1'
         facts.append(f'<div><dt>Dedicated browser</dt><dd>{accounts.LABELS[platform]} {ordinal}</dd></div>')
     facts.append(f'<div><dt>Latest status</dt><dd>{escape(detail)}</dd></div>')
+    last_used = max(item.get('last_used') or 0, (usage or {}).get('last_observed') or 0)
+    facts.append(f'<div><dt>Last used</dt><dd>{account_maintenance.date(last_used) if last_used else "Never"}</dd></div>')
     if has_browser:
         body += '<div class="account-signin" role="group" aria-label="Download sign-in method">'
         body += _signin_switch(platform, item, entry)
@@ -475,6 +537,7 @@ def _account_record(platform, prefix, item, primary, maintenance=None, *, checks
         body += (f'<details class="cookie-method"><summary>{cookie_summary}</summary>'
                  + _account_edit(platform, entry, item) + '</details></div>')
     body += '<div class="account-details">'
+    body += _account_usage_section(usage)
     if can_simulate and item['enabled']:
         sim_fields = entry + hidden_field('scope', 'accounts')
         sim_controls = (
@@ -687,9 +750,10 @@ def pools(hidden, selected_platform=None, scope=''):
                f'<p>{count}</p></div>' + pause + simulator)
     if items:
         gateway = maintenance_console._can_connect()
+        usage_map = account_usage.by_platform(platform)
         cards = (_account_record(platform, prefix, item, pool['primary'] == item['id'], health.get((platform, item['id'])),
                                  checks=checks, gateway=gateway, session_fields=hidden, platform_cooldown=cooldown,
-                                 can_simulate=bool(polling_on and downloads_on))
+                                 can_simulate=bool(polling_on and downloads_on), usage=usage_map.get(item['id']))
                  for item in items)
         section += '<div class="accounts-list">' + ''.join(cards) + '</div>'
     elif platform in ('threads', 'youtube'):

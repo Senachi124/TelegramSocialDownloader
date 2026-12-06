@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
-from . import accounts, core as c, features, storage, video
+from . import account_usage, accounts, core as c, features, storage, video
 from .instagram.limits import result_reason
 from .instagram.limit_messages import describe as instagram_limit_message
 from .profile_messages import youtube_profile_media_error
@@ -290,9 +290,23 @@ def _run(check):
                                 should_cancel=lambda: frozen() or not c.get_setting('enabled', False),
                                 timeout=CAPTURE_TIMEOUT)
         if result is None:
+            if not public and selected.get('id'):
+                account_usage.record(
+                    platform, selected['id'], 'admin_test', 'interrupted',
+                    mode=capture_mode, method='browser' if selected.get('browser_profile') else 'cookies',
+                    browser_profile=selected.get('browser_profile', ''), detail=FORM_ERRORS['disabled'],
+                )
             return 'interrupted', FORM_ERRORS['disabled']
         state, detail = _outcome(result, root, platform=platform, public=bool(public),
                                  deadline=deadline, mode=capture_mode)
+        if not public and selected.get('id'):
+            account_usage.record(
+                platform, selected['id'], 'admin_test',
+                state if state in account_usage.OUTCOMES else 'failed',
+                mode=capture_mode, method='browser' if selected.get('browser_profile') else 'cookies',
+                browser_profile=selected.get('browser_profile', ''),
+                media_count=len(result.get('files') or ()), detail=detail,
+            )
         if platform == 'youtube' and not public and result.get('youtube_updated_revision') == revision + 1:
             selected = dict(selected, revision=revision + 1)
         try:
@@ -305,9 +319,21 @@ def _run(check):
                                       label=label, method_tag=method_tag, pinned=bool(target_id))
         return state, detail, sim
     except (TimeoutError, worker.CaptureTimeout):
+        if not public and selected.get('id'):
+            account_usage.record(
+                platform, selected['id'], 'admin_test', 'failed',
+                mode=capture_mode, method='browser' if selected.get('browser_profile') else 'cookies',
+                browser_profile=selected.get('browser_profile', ''), detail='Download timed out (2 min limit).',
+            )
         return ('failed', 'The download exceeded the two-minute timeout.',
                 f'Bot → User: ⚠️ 下載逾時（2 分鐘上限） · Account: {label} ({method_tag})')
     except worker.CaptureStorageError:
+        if not public and selected.get('id'):
+            account_usage.record(
+                platform, selected['id'], 'admin_test', 'failed',
+                mode=capture_mode, method='browser' if selected.get('browser_profile') else 'cookies',
+                browser_profile=selected.get('browser_profile', ''), detail='Free space fell below 5 GiB reserve.',
+            )
         return 'failed', 'Free space fell below the 5 GiB reserve during the check.'
     finally:
         _remove_scratch(check['id'])

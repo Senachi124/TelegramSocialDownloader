@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Track bounded per-account usage history (`media_bot.account_usage`, up to 50 recent events per account in `state.sqlite3`) across Telegram downloads, batch downloads, Instagram Archive bridge runs, Admin Panel URL simulations, and sign-in verification checks, with automatic cleanup when an account is deleted and sanitized display inside each account card on `/accounts`.
+- Display the running application version (`media_bot.__version__`) in the authenticated Admin Panel navigation rail and Bot status overview.
+
 ## 1.2.6 — 2026-12-04
 
 - Redesign the Admin Panel (`media_bot.admin`) around a semantic Neon Blue (`#0057ff`) token system (`docs/admin-ui-guidelines.md`), progressive `<details>` disclosure for secondary controls, and a dedicated segmented Sign-in Method Switch separating 1-click mode switching (`use-imported-cookies`) from raw cookie editing (`save-cookies-only`).

@@ -79,11 +79,28 @@ a:hover {
   line-height: 1.35;
   letter-spacing: -.015em;
 }
+.rail-brand {
+  display: flex;
+  flex-direction: column;
+  gap: .15rem;
+}
 .rail .product {
-  padding: .45rem .75rem;
+  padding: .45rem .75rem 0;
   display: flex;
   align-items: center;
   gap: .5rem;
+}
+.rail-version {
+  padding: 0 .75rem .25rem 1.8rem;
+  font-size: .78rem;
+  font-weight: 600;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+.version-value {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
 }
 .rail .product::before {
   content: "";
@@ -516,6 +533,56 @@ summary .muted { font-size: .88rem; font-weight: 450; margin-inline-start: auto 
 .account-checks p { flex-basis: 100% }
 .account-checks :is(form, p) { margin: 0 }
 
+/* Per-account Usage History */
+.usage-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 6.2rem), 1fr));
+  gap: .45rem .75rem;
+  margin: .35rem 0 .7rem;
+  padding: .6rem .8rem;
+  background: var(--bg-subtle);
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+  font-variant-numeric: tabular-nums;
+}
+.usage-summary dt { font-size: .76rem; color: var(--muted) }
+.usage-summary dd { font-size: .95rem; font-weight: 700; margin-top: .1rem }
+.usage-log {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: .55rem;
+  background: var(--bg-surface);
+}
+.usage-log li {
+  margin: 0;
+  padding: .6rem .8rem;
+}
+.usage-log li + li { border-top: 1px solid var(--line) }
+.usage-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .35rem .6rem;
+}
+.usage-meta {
+  font-size: .88rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+.usage-time {
+  margin-inline-start: auto;
+  font-size: .82rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.usage-detail {
+  margin: .3rem 0 0 !important;
+  font-size: .86rem;
+  color: var(--muted);
+}
+
 .account-add-panel, .platform-settings, .service-settings, .sim-panel {
   min-width: 0;
   margin: 1rem 0;
@@ -687,7 +754,9 @@ fieldset { min-width: 0; border: 1px solid var(--line); border-radius: .5rem; ma
     border-bottom: 1px solid var(--line);
     padding: .8rem 1rem;
   }
+  .rail-brand { gap: .1rem }
   .rail .product { max-width: none; padding: 0 }
+  .rail-version { padding: 0 0 0 1.05rem }
   .rail > form { grid-row: 1; grid-column: 2; padding: 0; border: 0; margin: 0 }
   .rail nav {
     grid-column: 1 / -1;

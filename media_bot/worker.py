@@ -15,7 +15,7 @@ import threading
 import time
 from zoneinfo import ZoneInfo
 from . import core as c
-from . import access,tiktok,video,inbox,accounts,twitter,threads,pool_checks
+from . import access,account_usage,tiktok,video,inbox,accounts,twitter,threads,pool_checks
 from . import error_log,features,links,group_download,group_menu,limits,profile_jobs,storage,archive_bridge
 from .instagram import limits as instagram_limits
 from .instagram.limit_messages import describe as instagram_limit_message
@@ -474,6 +474,7 @@ def download(job):
     preferences.record_notice(job['id'],result.get('preference_notice'))
     if _cancel_oversized(job,result):return False
     _report_account(platform, credential, result)
+    account_usage.record_capture(platform, credential, result, source='telegram', mode=job.get('mode', ''))
     if _defer_capture(job, result):return False
     if platform in ('instagram','twitter','threads','youtube') and credential is not None and result['auth_required']:
         transition(job,_login_message(label, credential),state='paused');return False
@@ -607,6 +608,7 @@ def process_batch(job):
         preferences.record_notice(job['id'],result.get('preference_notice'))
         if _cancel_oversized(job,result):return
         _report_account(platform, credential, result)
+        account_usage.record_capture(platform, credential, result, source='telegram_batch', mode=item.get('mode', ''))
         if _defer_capture(job, result):return
         if platform in ('threads','youtube') and credential is not None and result.get('auth_required'):
             transition(job,_login_message(label, credential),state='paused');return

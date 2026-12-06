@@ -1,7 +1,7 @@
 """Owner-requested verification and conditional binding of a service browser profile."""
 import time
 
-from . import browser_profiles, core, login_health, profile_protocol
+from . import account_usage, browser_profiles, core, login_health, profile_protocol
 
 
 def choose_browser(platform, account_id, slot, expected_revision, generation):
@@ -65,16 +65,31 @@ def probe(row, account, diagnostic):
     safe = profile_protocol.capture_diagnostic(outcome.get('profile_diagnostic'))
     diagnostic.update(safe.get('profile_diagnostic', {}))
     state = outcome['state']
+    mode_name = 'browser_bind' if candidate else 'browser_verify'
+
+    def log_check(recorded_state):
+        note = account_usage._diagnostic_note(platform, {'profile_diagnostic': diagnostic}) if recorded_state != 'verified' else ''
+        account_usage.record(
+            platform, account['id'], 'signin_check',
+            recorded_state if recorded_state in account_usage.OUTCOMES else 'unverified',
+            mode=mode_name, method='browser', browser_profile=slot, detail=note, observed=observed,
+        )
+
     if state == 'busy':
+        log_check('busy')
         # A viewer and the verifier need exclusive use of the same profile.
         # Keep the owner's switch request until the viewer closes or the queue TTL expires.
         return ('queued' if candidate else 'deferred'), outcome['retry_at']
     if state == 'rate_limited':
+        log_check('rate_limited')
         return 'deferred', None if platform == 'instagram' else core.platform_cooldown(platform)[0]
     if state == 'verified' and not outcome.get('subject'):
+        log_check('unverified')
         return 'unverified', 0
     if state != 'verified' and not (current and state == 'login_required'):
-        return state if state in ('identity_unavailable', 'forbidden', 'challenge', 'login_required') else 'unverified', 0
+        final_state = state if state in ('identity_unavailable', 'forbidden', 'challenge', 'login_required') else 'unverified'
+        log_check(final_state)
+        return final_state, 0
     # Serialize queue replacement with the broker's per-account revision comparison.
     with core.db() as db:
         db.execute('BEGIN IMMEDIATE')
@@ -94,6 +109,7 @@ def probe(row, account, diagnostic):
                     return 'cancelled', 0
             elif reply.get('reason') == 'identity_mismatch':
                 if not current and (account.get('cookie_set') or account.get('stored_cookie_set')):
+                    log_check('identity_mismatch')
                     return 'identity_mismatch', 0
                 state = 'identity_mismatch'
             else:
@@ -103,6 +119,7 @@ def probe(row, account, diagnostic):
             if not reply['ok']:
                 return 'cancelled', 0
     login_health.record(platform, account['id'], revision, verified=state == 'verified', observed=observed)
+    log_check(state)
     if state == 'verified':
         resume_browser_waits(platform, account['id'])
     return state, 0

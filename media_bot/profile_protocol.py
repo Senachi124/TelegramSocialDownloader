@@ -11,7 +11,7 @@ FAILURES = {'', 'identity_unavailable', 'challenge', 'bot_verification', 'login_
             'network_error', 'unavailable', 'unknown', 'storage_error', 'extractor_error', 'unsupported_media',
             'too_large', 'account_mismatch', 'stale_profile', 'forbidden', 'live_unsupported', 'story_unavailable', 'quota', 'busy',
             'cancelled'}
-EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.gif', '.mp4', '.webm', '.mkv', '.mov', '.m4v'}
+EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.gif', '.heic', '.heif', '.avif', '.mp4', '.webm', '.mkv', '.mov', '.m4v'}
 MAX_FILES = 100
 MAX_TOTAL = 3 * 1024**3
 LINE_LIMIT = 32 * 1024

@@ -29,7 +29,12 @@ MAX_METADATA = 8 * 1024 * 1024
 MAX_ITEMS = 100
 MAX_REQUESTS = 350
 CHANNEL = re.compile(r'UC[A-Za-z0-9_-]{22}')
-EXTENSIONS = {'mp4', 'm4v', 'webm', 'mkv', 'jpg', 'jpeg', 'png', 'gif', 'webp'}
+EXTENSIONS = {'mp4', 'm4v', 'mov', 'webm', 'mkv', 'jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif', 'avif'}
+_MIME_EXTENSIONS = {
+    'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/png': 'png', 'image/webp': 'webp',
+    'image/gif': 'gif', 'image/heic': 'heic', 'image/heif': 'heif', 'image/avif': 'avif',
+    'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm', 'video/x-matroska': 'mkv',
+}
 CHECK_STATES = {'verified', 'login_required', 'challenge', 'rate_limited', 'forbidden', 'identity_unavailable', 'unknown'}
 
 
@@ -715,8 +720,10 @@ def _instagram(result, target, preferences, root, mode):
         images = {pos for pos, (_, item) in enumerate(entries, 1) if not item.get('video_url')}
         result['profile_diagnostic']['stage'] = 'media_transfer'
         for position, (url, item) in enumerate(entries, 1):
-            extension = str(item.get('extension', '')).lower()
-            if extension not in EXTENSIONS:
+            extension = str(item.get('extension', '')).lower().lstrip('.')
+            if extension == 'jfif':
+                extension = 'jpg'
+            if extension and extension not in EXTENSIONS:
                 raise _Stop('unknown', reason='no_matching_format')
             if _endpoint(url, 'instagram') != 'media':
                 raise _Stop('unknown', reason='destination_denied')
@@ -725,8 +732,7 @@ def _instagram(result, target, preferences, root, mode):
                 continue
             _reserve('media', position)
             result['media_attempts'] += 1
-            path = root / f'media_{position:03d}.{extension}'
-            partial = path.with_suffix(path.suffix + '.part')
+            partial = root / f'media_{position:03d}.part'
             with extractor.session.get(url, stream=True, timeout=15) as response:
                 if _endpoint(response.url, 'instagram') != 'media':
                     raise _Stop('unknown', reason='destination_denied')
@@ -736,6 +742,10 @@ def _instagram(result, target, preferences, root, mode):
                 media_type = response.headers.get('Content-Type', '').partition(';')[0].lower()
                 if not media_type.startswith(('image/', 'video/')) and media_type != 'application/octet-stream':
                     raise _Stop('unknown', reason='provider_format_restricted')
+                if not extension:
+                    extension = _MIME_EXTENSIONS.get(media_type, '')
+                if extension not in EXTENSIONS:
+                    raise _Stop('unknown', reason='no_matching_format')
                 _space(root, download_size.declared(response.headers))
                 size = 0
                 with partial.open('xb') as out:
@@ -743,6 +753,7 @@ def _instagram(result, target, preferences, root, mode):
                         size += len(chunk)
                         download_size.check(size)
                         out.write(chunk)
+            path = root / f'media_{position:03d}.{extension}'
             partial.rename(path)
             _register(result, root, path)
             if item.get('video_url'):

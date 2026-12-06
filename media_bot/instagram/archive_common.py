@@ -3,7 +3,7 @@ import re
 from datetime import datetime, timezone
 
 ARCHIVE_SCOPES = ('posts', 'reels', 'stories', 'highlights', 'avatar')
-ALLOWED_EXTENSIONS = {'jpg', 'jpeg', 'png', 'webp', 'gif', 'mp4', 'webm', 'mov', 'm4v'}
+ALLOWED_EXTENSIONS = {'jpg', 'jpeg', 'png', 'webp', 'gif', 'heic', 'heif', 'avif', 'mp4', 'webm', 'mov', 'm4v'}
 METADATA_KEYS = (
     'media_id', 'post_id', 'sidecar_media_id', 'post_shortcode',
     'username', 'owner_username', 'owner_fullname', 'fullname',

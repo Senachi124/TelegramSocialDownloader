@@ -710,12 +710,16 @@ def _instagram(result, target, preferences, root, mode):
                 entries.append((url, item))
                 if len(entries) > MAX_ITEMS:
                     raise _Stop('too_many_items')
+        if not entries:
+            raise _Stop('story_unavailable' if mode == 'stories' else 'unknown', reason='missing_output')
         images = {pos for pos, (_, item) in enumerate(entries, 1) if not item.get('video_url')}
         result['profile_diagnostic']['stage'] = 'media_transfer'
         for position, (url, item) in enumerate(entries, 1):
             extension = str(item.get('extension', '')).lower()
-            if extension not in EXTENSIONS or _endpoint(url, 'instagram') != 'media':
-                raise _Stop('unknown')
+            if extension not in EXTENSIONS:
+                raise _Stop('unknown', reason='no_matching_format')
+            if _endpoint(url, 'instagram') != 'media':
+                raise _Stop('unknown', reason='destination_denied')
             if not media_preferences.include(preferences, position, video=bool(item.get('video_url')),
                                              total=len(entries), has_images=bool(images), image_positions=images, result=result):
                 continue
@@ -724,11 +728,14 @@ def _instagram(result, target, preferences, root, mode):
             path = root / f'media_{position:03d}.{extension}'
             partial = path.with_suffix(path.suffix + '.part')
             with extractor.session.get(url, stream=True, timeout=15) as response:
-                if _endpoint(response.url, 'instagram') != 'media' or response.status_code != 200:
-                    raise _Stop('unknown')
+                if _endpoint(response.url, 'instagram') != 'media':
+                    raise _Stop('unknown', reason='destination_denied')
+                if response.status_code != 200:
+                    result['profile_diagnostic']['http_status'] = response.status_code
+                    raise _Stop('unknown', reason='provider_unavailable')
                 media_type = response.headers.get('Content-Type', '').partition(';')[0].lower()
                 if not media_type.startswith(('image/', 'video/')) and media_type != 'application/octet-stream':
-                    raise _Stop('unknown')
+                    raise _Stop('unknown', reason='provider_format_restricted')
                 _space(root, download_size.declared(response.headers))
                 size = 0
                 with partial.open('xb') as out:

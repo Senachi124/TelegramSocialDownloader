@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Route browser-linked Instagram post lookups (`profile_native`) through the authenticated web GraphQL `doc_id` (`27128499623469141`, with `_optional_post_errors`) whenever web tokens are available, instead of legacy `/api/v1/media/{id}/info/`, and retain `profile_diagnostic` on Instagram capture failures.
+
 - Track bounded per-account usage history (`media_bot.account_usage`, up to 50 recent events per account in `state.sqlite3`) across Telegram downloads, batch downloads, Instagram Archive bridge runs, Admin Panel URL simulations, and sign-in verification checks, with automatic cleanup when an account is deleted and sanitized display inside each account card on `/accounts`.
 - Display the running application version (`media_bot.__version__`) in the authenticated Admin Panel navigation rail and Bot status overview.
 

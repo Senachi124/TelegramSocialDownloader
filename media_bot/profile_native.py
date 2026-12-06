@@ -601,10 +601,22 @@ def _attach_instagram_web_graphql(extractor, tokens, *, enable_profile_feeds=Fal
             seen.add(next_cursor)
             query_vars['after'] = extractor._update_cursor(next_cursor)
 
+    def media(shortcode):
+        payload = ctx.doc_id_graphql_query('27128499623469141', {
+            'shortcode': shortcode,
+            '__relay_internal__pv__PolarisAIGMMediaWebLabelEnabledrelayprovider': False,
+        })
+        items = ((payload.get('data') or {}).get('xdt_api__v1__media__shortcode__web_info') or {}).get('items')
+        if not items or (payload.get('errors') and not _optional_post_errors(payload, items, shortcode)):
+            raise api.exc.AbortExtraction('missing_post_media')
+        return iter(items)
+
     api._user_by_web_impl = by_web
     api._user_by_id_impl = by_id
     api._call_graphql = graphql
     api._pagination_graphql = paginate
+    if tokens.get('fb_dtsg') and tokens.get('lsd') and tokens.get('av'):
+        api.media = media
     if enable_profile_feeds:
         def feed(handle):
             if handle.startswith('id:'):
@@ -638,16 +650,6 @@ def _attach_instagram_web_graphql(extractor, tokens, *, enable_profile_feeds=Fal
             except ReelsError as exc:
                 raise api.exc.AbortExtraction(str(exc)) from None
 
-        def media(shortcode):
-            payload = ctx.doc_id_graphql_query('27128499623469141', {
-                'shortcode': shortcode,
-                '__relay_internal__pv__PolarisAIGMMediaWebLabelEnabledrelayprovider': False,
-            })
-            items = ((payload.get('data') or {}).get('xdt_api__v1__media__shortcode__web_info') or {}).get('items')
-            if not items or (payload.get('errors') and not _optional_post_errors(payload, items, shortcode)):
-                raise api.exc.AbortExtraction('missing_post_media')
-            return iter(items)
-
         api.user_feed = feed
         api.user_reels = reels
         api.media = media
@@ -680,6 +682,7 @@ def _instagram(result, target, preferences, root, mode):
         if root is None:
             return
         result['profile_diagnostic'].pop('http_status', None)
+        result['profile_diagnostic']['stage'] = 'provider_extraction'
         _attach_instagram_web_graphql(extractor, web_tokens)
 
         if mode == 'stories' and '/stories/' not in urlsplit(target).path:
@@ -708,6 +711,7 @@ def _instagram(result, target, preferences, root, mode):
                 if len(entries) > MAX_ITEMS:
                     raise _Stop('too_many_items')
         images = {pos for pos, (_, item) in enumerate(entries, 1) if not item.get('video_url')}
+        result['profile_diagnostic']['stage'] = 'media_transfer'
         for position, (url, item) in enumerate(entries, 1):
             extension = str(item.get('extension', '')).lower()
             if extension not in EXTENSIONS or _endpoint(url, 'instagram') != 'media':
@@ -1133,7 +1137,7 @@ def _run(platform, target=None, mode=None, preferences=None, root=None):
     state = result['failure'] if result['code'] else 'verified'
     result['state'] = state if state in CHECK_STATES else 'unknown'
     if not ((platform == 'youtube' and target is not None) or
-            (platform == 'instagram' and target is None and result['code'])):
+            (platform == 'instagram' and result['code'])):
         result.pop('profile_diagnostic')
     return result
 

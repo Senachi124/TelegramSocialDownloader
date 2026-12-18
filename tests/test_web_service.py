@@ -26,6 +26,7 @@ class WebServiceTests(unittest.TestCase):
             'MEDIA_BOT_ADMIN_PASSWORD_HASH':verifier, 'MEDIA_BOT_DATA':str(data),
             'MEDIA_BOT_ORIGIN':'https://service.example', 'MEDIA_BOT_BASE':'/bot/',
             'MEDIA_BOT_SECRET_DIR':str(self.root/'private'), 'MEDIA_BOT_OWNER_ID':'90001',
+            'MEDIA_BOT_MAINTENANCE_PROFILES':str(self.root/'no-profiles.json'),
             'TMPDIR':str(data/'tmp')
         }, clear=True))
         from media_bot import core, broker, web

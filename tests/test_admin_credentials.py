@@ -12,6 +12,9 @@ with TemporaryDirectory() as bootstrap, patch.dict(os.environ, {'MEDIA_BOT_DATA'
 
 
 class CredentialViewTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, {'MEDIA_BOT_MAINTENANCE_PROFILES': '/nonexistent-profiles.json'}))
+
     def test_sign_in_controls_match_the_download_method(self):
         from media_bot.admin.maintenance_console import account_checks
 

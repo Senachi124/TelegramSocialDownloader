@@ -16,6 +16,7 @@ with tempfile.TemporaryDirectory() as bootstrap, patch.dict(os.environ, {'MEDIA_
 class AccountMaintenanceTests(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {'MEDIA_BOT_MAINTENANCE_PROFILES': str(Path(directory) / 'no-profiles.json')}))
         self.enterContext(patch.object(core, 'DATA', Path(directory)))
         core.initialize()
         self.provider_time = 1_700_000_000
@@ -87,7 +88,9 @@ class AccountMaintenanceTests(unittest.TestCase):
         self.assertEqual(edit('bind-profile', id=key, browser_profile='instagram-32', revision=3,
                               compare_only=True), {'ok': False, 'reason': 'superseded'})
         self.assertEqual(self.private['instagram_cookies'], {})
-        self.assertNotIn('synthetic-secret', json.dumps(self.private))
+        self.assertEqual(accounts.pool(self.private, 'instagram')['items'][0]['cookies'], {})
+        self.assertEqual(accounts.pool(self.private, 'instagram')['items'][0]['cookie_backup'], {'example': 'synthetic-secret'})
+        self.assertNotIn('synthetic-secret', json.dumps(accounts.public_summary(self.private)))
         pending = edit('add-pending-profile', label='New')['id']
         row, = [entry for entry in accounts.public_summary(self.private)['instagram']['items'] if entry['id'] == pending]
         self.assertFalse(row['enabled'] or row['cookie_set'])

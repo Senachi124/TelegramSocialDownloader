@@ -107,7 +107,8 @@ class FirstPartyCookieTests(unittest.TestCase):
 
     def test_broker_revalidates_scope_flags_and_auth_continuity(self):
         data = {}
-        accounts.update_primary(data, 'youtube', self.original)
+        with patch.dict(os.environ, {'MEDIA_BOT_MAINTENANCE_PROFILES': '/nonexistent-profiles.json'}):
+            accounts.update_primary(data, 'youtube', self.original)
         account = accounts.pool(data, 'youtube')['items'][0]
         row = yc.refresh_snapshot(data, {'id': account['id']})
         for field, value, i in (('secure', False, 0), ('http_only', False, 0),
@@ -128,7 +129,8 @@ class FirstPartyCookieTests(unittest.TestCase):
 class BrokerRefreshTests(unittest.TestCase):
     def test_serialized_broker_writes_only_changed_current_account(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
-                'MEDIA_BOT_DATA': directory, 'MEDIA_BOT_SECRET_DIR': str(Path(directory)/'private')}):
+                'MEDIA_BOT_DATA': directory, 'MEDIA_BOT_SECRET_DIR': str(Path(directory)/'private'),
+                'MEDIA_BOT_MAINTENANCE_PROFILES': str(Path(directory)/'no-profiles.json')}):
             from media_bot import broker, core
             key = 'fixture-account'
             data = {}

@@ -155,12 +155,18 @@ def run_ask_test(form):
             or any(ord(ch) < 32 and ch not in ('\n', '\r', '\t') for ch in sample + quote_sample)):
         raise FormError('Enter sample text and optional quote up to 500 characters each.')
     target = (form.get('target') or 'default').strip()
+    cfg = ask.load_settings()
+    model = cfg['model']
+    level = cfg['effective_thinking_level']
+    web_search = cfg['web_search']
+    search_tag = 'web search on' if web_search else 'web search off'
+    base_provider = f'Gemini ({model} · {level} · {search_tag})'
     started = time.monotonic()
 
     if target == 'default':
         bundle = c.rpc(c.SECRET_SOCKET, '/translation/keys')
         gkeys = bundle.get('gemini_keys', [])
-        provider_title = f'Gemini ({ask.GEMINI_MODEL} · {ask.THINKING_LEVEL})'
+        provider_title = base_provider
         if not gkeys:
             return {
                 'ok': False,
@@ -179,17 +185,36 @@ def run_ask_test(form):
             entry = c.rpc(c.SECRET_SOCKET, '/translation/select-key', {'provider': 'gemini', 'id': match[1]})
         except ValueError:
             raise FormError('Selected Gemini API key was not found. Reload API credentials.') from None
-        provider_title = f'Gemini ({ask.GEMINI_MODEL} · {ask.THINKING_LEVEL}) · {entry["label"]}'
+        provider_title = f'{base_provider} · {entry["label"]}'
         keys_to_use = [entry['key']]
 
     try:
-        out = ask.ask_gemini(keys_to_use, user_text=sample, quoted_text=quote_sample, read_timeout=45)
+        out, meta = ask.ask_gemini(
+            keys_to_use,
+            user_text=sample,
+            quoted_text=quote_sample,
+            model=model,
+            thinking_level=cfg['thinking_level'],
+            web_search=web_search,
+            read_timeout=45,
+            with_meta=True,
+        )
         return {
             'ok': True,
             'provider': provider_title,
             'input': sample,
             'quote': quote_sample,
             'reply': out[:800],
+            'search_queries': meta.get('search_queries', []),
+            'latency_ms': int((time.monotonic() - started) * 1000),
+        }
+    except ask.GeminiQuotaError:
+        return {
+            'ok': False,
+            'provider': provider_title,
+            'input': sample,
+            'quote': quote_sample,
+            'reply': ask.QUOTA_EXCEEDED,
             'latency_ms': int((time.monotonic() - started) * 1000),
         }
     except Exception as exc:

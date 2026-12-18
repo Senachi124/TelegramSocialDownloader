@@ -1,7 +1,9 @@
 """Publish translation commands while preserving inherited Telegram menus."""
 from functools import lru_cache
+import hashlib
+import json
 
-from . import bot_ui
+from . import bot_ui, core as c
 
 
 @lru_cache(maxsize=128)
@@ -66,4 +68,33 @@ def _append_translate(scopes, send):
             send('setMyCommands',{**target,'commands':commands})
         if send('getMyCommands',target) != commands:
             raise RuntimeError('Telegram menu readback mismatch')
+    return True
+
+
+def sync_all(send):
+    """Synchronize Telegram setMyCommands when commands, approved users, or groups change."""
+    if not c.get_setting('enabled', False):
+        return False
+    owner = bot_ui.owner_id()
+    if not owner:
+        return False
+    with c.db() as db:
+        approved = sorted(r[0] for r in db.execute("SELECT id FROM bot_users WHERE state='approved'"))
+    groups = sorted(g for g in c.get_setting('translation_groups', []) if type(g) is int and g < 0)
+    payload = json.dumps({
+        'public': bot_ui.COMMANDS,
+        'owner_cmds': bot_ui.OWNER_COMMANDS,
+        'owner': owner,
+        'approved': approved,
+        'groups': groups,
+    }, sort_keys=True, ensure_ascii=False)
+    digest = hashlib.sha256(payload.encode('utf-8')).hexdigest()
+    if c.get_setting('telegram_commands_digest', '') == digest:
+        return False
+    bot_ui.publish_profile(send)
+    for uid in approved:
+        publish_chat(uid, send)
+    for gid in groups:
+        publish_chat(gid, send)
+    c.setting('telegram_commands_digest', digest)
     return True

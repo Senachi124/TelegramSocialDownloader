@@ -794,7 +794,8 @@ def maintenance(workers):
     _ensure_workers(workers)
     for name,action in (('media cleanup',c.cleanup),('inbox cleanup',inbox.cleanup),
                         ('pool test cleanup',pool_checks.cleanup_pending),
-                        ('browser verification waits',profile_jobs.reconcile_browser_waits)):
+                        ('browser verification waits',profile_jobs.reconcile_browser_waits),
+                        ('telegram command menu sync',partial(group_menu.sync_all,telegram))):
         try:action()
         except Exception as error:
             logging.getLogger(__name__).warning('%s failed (%s); retry next pass',name,type(error).__name__)

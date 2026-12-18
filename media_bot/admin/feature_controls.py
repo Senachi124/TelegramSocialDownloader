@@ -65,8 +65,11 @@ def panel(hidden):
         enabled = flags[key]
         downloads.append(_row(hidden, key, features.LABELS[key],
                               'Enabled' if enabled else 'Paused', not enabled))
+    from .. import ask
     translation = flags['translation']
     ask_enabled = flags['ask']
+    ask_cfg = ask.load_settings()
+    search_text = 'Web search on' if ask_cfg['web_search'] else 'Web search off'
     bot_status = ''
     if not core.get_setting('enabled', False):
         bot_status = f'<p class="callout">Telegram polling is paused. <a href="{core.BASE}#bot-operation">Manage the bot connection</a>.</p>'
@@ -76,7 +79,13 @@ def panel(hidden):
             + _row(hidden, 'translation', features.LABELS['translation'], 'Enabled' if translation else 'Paused',
                    not translation, '<p>Translate text and read text from images in chats.</p>')
             + _row(hidden, 'ask', features.LABELS['ask'], 'Enabled' if ask_enabled else 'Paused',
-                   not ask_enabled, '<p>Answer /ask prompts with quoted context and media using Gemini 4 Carbon (medium reasoning).</p>')
+                   not ask_enabled,
+                   f'<p>Active: <strong>{escape(ask_cfg["model_label"])}</strong> · '
+                   f'{escape(ask_cfg["effective_thinking_level"])} reasoning · {search_text}.</p>')
+            + '<details><summary>/ask model &amp; web search settings '
+            + f'<span class="muted">{escape(ask_cfg["model"])} · {search_text}</span></summary>'
+            + views.ask_settings_controls(hidden, post_route='features', action_name='ask-settings')
+            + '</details>'
             + '</section><section><h2>Subscription services</h2>'
             + _fanclub_row(hidden) + '</section>')
 

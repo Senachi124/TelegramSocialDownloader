@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add Admin Panel model, reasoning level, and Google Search web grounding controls for `/ask` on `/keys` and `/features`, enable Google Search grounding (`tools: [{"googleSearch": {}}]`) by default, surface explicit HTTP 429 Gemini quota guidance, and auto-synchronize Telegram `setMyCommands` menus (`group_menu.sync_all`) when commands, approved users, or groups change.
 - Add `/ask` Telegram command (`media_bot.ask`) backed by `gemini-4-carbon` with `thinkingLevel: "medium"`, accepting user prompts, quoted messages/captions, quoted media attachments (labeled under `[Quote content]` / `[Quote media]`), and user-uploaded media or albums (labeled under `[User prompt]` / `[User media]`, up to 20 MB total across images, PDFs, UTF-8 text/code files, videos, and audio via Local or Cloud Bot API), plus a `/features` switch (`ask`) and an interactive Admin Panel `/ask` simulator on `/keys`.
 
 ## 1.2.7 — 2026-12-18

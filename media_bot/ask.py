@@ -5,6 +5,7 @@ import json
 import logging
 from pathlib import PurePath
 import re
+import sqlite3
 import threading
 import time
 
@@ -16,9 +17,28 @@ from .translations.replies import reply_chunks
 from .translations.sources import actor as _actor
 
 
-GEMINI_MODEL = 'gemini-4-carbon'
+GEMINI_MODEL = DEFAULT_MODEL = 'gemini-4-carbon'
 GEMINI_ENDPOINT = f'https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent'
-THINKING_LEVEL = 'medium'
+THINKING_LEVEL = DEFAULT_THINKING_LEVEL = 'medium'
+DEFAULT_WEB_SEARCH = True
+
+ASK_MODELS = OrderedDict([
+    ('gemini-4-carbon', {'label': 'Gemini 4 Carbon', 'levels': ('low', 'medium', 'high')}),
+    ('gemini-4-hydrogen', {'label': 'Gemini 4 Hydrogen', 'levels': ('low', 'medium', 'high', 'xhigh')}),
+    ('gemini-4-neon', {'label': 'Gemini 4 Neon', 'levels': ('low', 'medium', 'high', 'xhigh')}),
+    ('gemini-3.8-flash', {'label': 'Gemini 3.8 Flash', 'levels': ('low', 'medium', 'high')}),
+    ('gemini-3.5-flash', {'label': 'Gemini 3.5 Flash', 'levels': ('low', 'medium', 'high')}),
+    ('gemini-3.5-flash-lite', {'label': 'Gemini 3.5 Flash-Lite', 'levels': ('low', 'medium', 'high')}),
+    ('gemini-3.1-pro-preview', {'label': 'Gemini 3.1 Pro Preview', 'levels': ('low', 'medium', 'high')}),
+    ('gemini-3-flash-preview', {'label': 'Gemini 3 Flash Preview', 'levels': ('low', 'medium', 'high')}),
+])
+THINKING_LEVELS = OrderedDict([
+    ('low', 'Low'),
+    ('medium', 'Medium'),
+    ('high', 'High'),
+    ('xhigh', 'Extra High (Hydrogen / Neon)'),
+])
+
 READ_TIMEOUT = 120
 MAX_MEDIA_BYTES = media_cache.MAX_ASK_MEDIA_BYTES
 MAX_ATTACHMENTS_PER_SECTION = 5
@@ -35,6 +55,7 @@ INSTRUCTIONS = (
     '請結合引文上下文與使用者輸入作答；除非使用者指定語言，否則以使用者提問所使用的語言回覆（若無文字則預設使用繁體中文）。'
     '回覆將直接顯示於純文字 Telegram 對話框，請保持排版清晰易讀。'
 )
+WEB_SEARCH_NOTE = '如問題涉及即時資訊、最新動態、外部事實或需要查證，請主動運用 Google Search 連網搜尋以確保資訊準確最新。'
 
 _COMMAND = re.compile(r'^(?ai:/ask(?:@([a-z0-9_]{1,32}))?)(?=\s|$)')
 _CLOUD_MEDIA_FILE = re.compile(
@@ -48,6 +69,7 @@ EXPIRED = '這則提問提示已失效，請重新輸入 /ask。'
 DISABLED = '管理員目前已停用 /ask AI 問答功能。'
 BUSY = 'AI 問答忙碌中，請稍後再試。'
 NO_KEY = '尚未設定可用的 Gemini API 金鑰，請管理員在後台新增或啟用。'
+QUOTA_EXCEEDED = '目前所選 Gemini 模型配額不足或速率受限（HTTP 429）。請管理員在後台切換 /ask 模型（例如 Gemini 4 Hydrogen），或更換已啟用計費配額的金鑰。'
 TOO_LARGE = '媒體檔案超過 20 MB 上限（單次連同引文媒體合共上限 20 MB），請傳送較小的檔案。'
 UNSUPPORTED_MEDIA = '不支援這個媒體檔案格式；請傳送圖片、PDF、純文字檔、影片或音訊。'
 MEDIA_READ_FAILED = '無法讀取附加或引用的媒體檔案，請重新傳送後再試。'
@@ -98,6 +120,71 @@ class UnsupportedMedia(ValueError):
 
 class MediaReadError(ValueError):
     pass
+
+
+class GeminiQuotaError(ValueError):
+    pass
+
+
+def gemini_endpoint(model=DEFAULT_MODEL):
+    if model not in ASK_MODELS:
+        raise ValueError('Unsupported Gemini model')
+    return f'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent'
+
+
+def effective_thinking_level(model, level):
+    supported = ASK_MODELS.get(model, ASK_MODELS[DEFAULT_MODEL])['levels']
+    if level in supported:
+        return level
+    if level == 'xhigh' and 'high' in supported:
+        return 'high'
+    return DEFAULT_THINKING_LEVEL if DEFAULT_THINKING_LEVEL in supported else supported[0]
+
+
+def load_settings(db=None):
+    if db is None:
+        try:
+            with c.db() as connection:
+                return load_settings(connection)
+        except sqlite3.OperationalError:
+            rows = {}
+        else:
+            rows = {}
+    else:
+        try:
+            rows = dict(db.execute(
+                "SELECT key, value FROM settings WHERE key IN ('ask_model', 'ask_thinking_level', 'ask_web_search')"
+            ).fetchall())
+        except sqlite3.OperationalError:
+            rows = {}
+    raw_model = json.loads(rows['ask_model']) if 'ask_model' in rows else DEFAULT_MODEL
+    model = raw_model if raw_model in ASK_MODELS else DEFAULT_MODEL
+    raw_level = json.loads(rows['ask_thinking_level']) if 'ask_thinking_level' in rows else DEFAULT_THINKING_LEVEL
+    stored_level = raw_level if raw_level in THINKING_LEVELS else DEFAULT_THINKING_LEVEL
+    web_search = json.loads(rows['ask_web_search']) if 'ask_web_search' in rows else DEFAULT_WEB_SEARCH
+    if type(web_search) is not bool:
+        web_search = DEFAULT_WEB_SEARCH
+    return {
+        'model': model,
+        'model_label': ASK_MODELS[model]['label'],
+        'thinking_level': stored_level,
+        'effective_thinking_level': effective_thinking_level(model, stored_level),
+        'web_search': web_search,
+    }
+
+
+def save_settings(*, model, thinking_level, web_search):
+    if model not in ASK_MODELS:
+        raise ValueError('Unknown Gemini model')
+    if thinking_level not in THINKING_LEVELS:
+        raise ValueError('Unknown reasoning level')
+    if type(web_search) is not bool:
+        raise ValueError('Invalid web search flag')
+    c.setting_many({
+        'ask_model': model,
+        'ask_thinking_level': thinking_level,
+        'ask_web_search': web_search,
+    })
 
 
 def command(message):
@@ -513,30 +600,42 @@ def build_parts(*, user_text='', user_media=(), quoted_text='', quoted_media=())
     return [{'text': user_text}]
 
 
-def gemini_payload(parts, *, instructions=INSTRUCTIONS):
+def gemini_payload(parts, *, instructions=INSTRUCTIONS, thinking_level=DEFAULT_THINKING_LEVEL,
+                   web_search=DEFAULT_WEB_SEARCH, model=DEFAULT_MODEL):
     if not isinstance(parts, list) or not parts:
         raise ValueError('Gemini parts required')
-    return {
-        'systemInstruction': {'parts': [{'text': instructions}]},
+    level = effective_thinking_level(model, thinking_level)
+    system_text = instructions + (WEB_SEARCH_NOTE if web_search else '')
+    body = {
+        'systemInstruction': {'parts': [{'text': system_text}]},
         'contents': [{'role': 'user', 'parts': parts}],
         'generationConfig': {
-            'thinkingConfig': {'thinkingLevel': THINKING_LEVEL, 'includeThoughts': False},
+            'thinkingConfig': {'thinkingLevel': level, 'includeThoughts': False},
             'maxOutputTokens': 8192,
         },
     }
+    if web_search:
+        body['tools'] = [{'googleSearch': {}}]
+    return body
 
 
-def request_gemini_answer(gemini_keys, payload, *, read_timeout=READ_TIMEOUT):
+def request_gemini_answer_with_meta(gemini_keys, payload, *, model=DEFAULT_MODEL, read_timeout=READ_TIMEOUT):
     if not gemini_keys:
         raise ValueError('No available Gemini API key')
-    result = translation_commands._post_with_keys(
-        GEMINI_ENDPOINT,
-        gemini_keys,
-        payload,
-        lambda key: {'x-goog-api-key': key},
-        'Gemini',
-        read_timeout=read_timeout,
-    )
+    endpoint = gemini_endpoint(model)
+    try:
+        result = translation_commands._post_with_keys(
+            endpoint,
+            gemini_keys,
+            payload,
+            lambda key: {'x-goog-api-key': key},
+            'Gemini',
+            read_timeout=read_timeout,
+        )
+    except ValueError as exc:
+        if str(exc) == 'No available Gemini translation key':
+            raise GeminiQuotaError('Gemini quota or rate limit exceeded') from None
+        raise
     candidates = result.get('candidates')
     if not isinstance(candidates, list) or not candidates:
         raise ValueError('Gemini response incomplete')
@@ -554,18 +653,38 @@ def request_gemini_answer(gemini_keys, payload, *, read_timeout=READ_TIMEOUT):
     output = ''.join(chunks).strip()
     if not output:
         raise ValueError('Gemini response empty')
+    grounding = candidate.get('groundingMetadata') if isinstance(candidate.get('groundingMetadata'), dict) else {}
+    queries = [q for q in (grounding.get('webSearchQueries') or []) if isinstance(q, str) and q.strip()]
+    return output, {'search_queries': queries[:5], 'source_count': len(grounding.get('groundingChunks') or [])}
+
+
+def request_gemini_answer(gemini_keys, payload, *, model=DEFAULT_MODEL, read_timeout=READ_TIMEOUT):
+    output, _ = request_gemini_answer_with_meta(gemini_keys, payload, model=model, read_timeout=read_timeout)
     return output
 
 
 def ask_gemini(gemini_keys, *, user_text='', user_media=(), quoted_text='', quoted_media=(),
-               read_timeout=READ_TIMEOUT):
+               model=None, thinking_level=None, web_search=None, read_timeout=READ_TIMEOUT,
+               with_meta=False):
+    cfg = load_settings()
+    chosen_model = model if model is not None else cfg['model']
+    chosen_level = thinking_level if thinking_level is not None else cfg['thinking_level']
+    chosen_search = cfg['web_search'] if web_search is None else bool(web_search)
     parts = build_parts(
         user_text=user_text,
         user_media=user_media,
         quoted_text=quoted_text,
         quoted_media=quoted_media,
     )
-    return request_gemini_answer(gemini_keys, gemini_payload(parts), read_timeout=read_timeout)
+    payload = gemini_payload(
+        parts,
+        thinking_level=chosen_level,
+        web_search=chosen_search,
+        model=chosen_model,
+    )
+    if with_meta:
+        return request_gemini_answer_with_meta(gemini_keys, payload, model=chosen_model, read_timeout=read_timeout)
+    return request_gemini_answer(gemini_keys, payload, model=chosen_model, read_timeout=read_timeout)
 
 
 def _send_result(result, telegram, reply, status_id):
@@ -699,6 +818,8 @@ def handle(message, telegram, token, reply, *, bot_username=None, admitted=True,
         result = UNSUPPORTED_MEDIA
     except MediaReadError:
         result = MEDIA_READ_FAILED
+    except GeminiQuotaError:
+        result = QUOTA_EXCEEDED
     except Exception:
         logging.getLogger(__name__).warning('Telegram /ask Gemini request failed')
         result = FAILED

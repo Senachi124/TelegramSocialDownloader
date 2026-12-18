@@ -59,6 +59,7 @@ ACTIONS = {
     'pool-check': ('accounts', '', 'Download check queued.'),
     'api-key': ('keys', 'translation-keys', 'Translation keys updated.'),
     'translation-test': ('keys', 'translation-test', 'Translation test complete.'),
+    'ask-settings': ('keys', 'ask-settings', 'Gemini /ask settings saved.'),
     'ask-test': ('keys', 'ask-test', 'Gemini /ask test complete.'),
     'local-api': ('keys', 'local-api', 'Local API credentials saved.'),
     'local-api-test': ('keys', 'local-api', 'Local API check complete.'),
@@ -88,6 +89,8 @@ def destination(route, form):
         return 'subscriptions#fanclub-connection'
     if route == 'translation-test':
         return 'keys#translation-test'
+    if route == 'ask-settings':
+        return 'keys#ask-settings'
     if route == 'ask-test':
         return 'keys#ask-test'
     if route == 'local-api-test':
@@ -131,11 +134,27 @@ def edit_account(payload):
         raise
 
 
+def save_ask_settings_form(form):
+    from .. import ask
+    model = (form.get('model') or '').strip()
+    level = (form.get('thinking_level') or '').strip()
+    if model not in ask.ASK_MODELS:
+        raise FormError('Choose a supported Gemini model for /ask.')
+    if level not in ask.THINKING_LEVELS:
+        raise FormError('Choose a valid reasoning level for /ask.')
+    ask.save_settings(model=model, thinking_level=level, web_search=(form.get('web_search') == '1'))
+
+
 def manage(route, form):
     """Apply an authenticated administrative change and return its redirect route."""
     if route=='features':
+        if form.get('action') == 'ask-settings':
+            save_ask_settings_form(form)
+            return 'features#ask'
         from . import feature_controls
         feature_controls.update(form)
+    elif route == 'ask-settings':
+        save_ask_settings_form(form)
     elif route in ('settings', 'bot-options', 'media-limits', 'bot-token'):
         changes = _media_limits(form) if route in ('settings', 'media-limits') else {}
         if route in ('settings', 'bot-options'):

@@ -12,8 +12,8 @@ import unittest
 from unittest.mock import patch
 
 from test_runtime import _TEST_ROOT
-from media_bot import access, api_keys, ask, broker, core, features, inbox, limits, worker
-from media_bot.admin import service_tests, views
+from media_bot import access, api_keys, ask, broker, core, features, group_menu, inbox, limits, worker
+from media_bot.admin import actions, feature_controls, service_tests, views
 from media_bot.translations import image_cache
 
 
@@ -116,6 +116,8 @@ class AskCommandTests(unittest.TestCase):
             payload['generationConfig']['thinkingConfig'],
             {'thinkingLevel': 'medium', 'includeThoughts': False},
         )
+        self.assertEqual(payload.get('tools'), [{'googleSearch': {}}])
+        self.assertIn('Google Search', payload['systemInstruction']['parts'][0]['text'])
         self.assertEqual(payload['contents'][0]['parts'], [{'text': 'Explain CAP theorem concisely.'}])
         self.assertEqual(self.tg_calls[0][0], 'sendMessage')
         self.assertEqual(self.tg_calls[0][1]['text'], ask.PROCESSING)
@@ -422,8 +424,111 @@ class AskCommandTests(unittest.TestCase):
         with patch.object(views.c, 'rpc', side_effect=fake_rpc):
             html = views.keys('', ask_test=res)
         self.assertIn('Simulate Telegram /ask', html)
+        self.assertIn('/ask model &amp; web search', html)
         self.assertIn('Window is 03:00–05:00 HKT.', html)
         self.assertNotIn('AIzaSuperSecretCarbonKey', html)
+
+    def test_admin_panel_model_switching_web_search_toggle_quota_notice_and_menu_sync(self):
+        cfg = ask.load_settings()
+        self.assertEqual(cfg['model'], 'gemini-4-carbon')
+        self.assertEqual(cfg['effective_thinking_level'], 'medium')
+        self.assertTrue(cfg['web_search'])
+
+        # Switch to Gemini 4 Hydrogen + xhigh reasoning with web search turned off via /keys form
+        actions.manage('ask-settings', {
+            'model': 'gemini-4-hydrogen',
+            'thinking_level': 'xhigh',
+            'web_search': '0',
+        })
+        cfg2 = ask.load_settings()
+        self.assertEqual(cfg2['model'], 'gemini-4-hydrogen')
+        self.assertEqual(cfg2['effective_thinking_level'], 'xhigh')
+        self.assertFalse(cfg2['web_search'])
+
+        # Switch to Gemini 4 Carbon while keeping xhigh selected -> effective level clamps safely to high
+        dest = actions.manage('features', {
+            'action': 'ask-settings',
+            'model': 'gemini-4-carbon',
+            'thinking_level': 'xhigh',
+            'web_search': '1',
+        })
+        self.assertEqual(dest, 'features#ask')
+        cfg3 = ask.load_settings()
+        self.assertEqual(cfg3['model'], 'gemini-4-carbon')
+        self.assertEqual(cfg3['thinking_level'], 'xhigh')
+        self.assertEqual(cfg3['effective_thinking_level'], 'high')
+        self.assertTrue(cfg3['web_search'])
+
+        features_html = feature_controls.panel('')
+        self.assertIn('/ask model &amp; web search settings', features_html)
+        self.assertIn('Gemini 4 Carbon', features_html)
+
+        # Verify switched model endpoint & web_search=False omits tools
+        actions.manage('ask-settings', {
+            'model': 'gemini-4-hydrogen',
+            'thinking_level': 'medium',
+            'web_search': '0',
+        })
+        calls = []
+
+        def fake_post(session, url, json=None, headers=None, **kwargs):
+            calls.append((url, json))
+            return _FakeHTTPResponse(200, {
+                'candidates': [{'finishReason': 'STOP', 'content': {'parts': [{'text': 'Hydrogen reply.'}]}}],
+            })
+
+        msg = {'chat': {'type': 'private', 'id': 123}, 'from': {'id': 123}, 'message_id': 77, 'text': '/ask Hi'}
+        worker._admit_ask(msg)
+        with patch('requests.Session.post', fake_post):
+            self.dispatch()
+        self.assertEqual(calls[0][0], 'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent')
+        self.assertNotIn('tools', calls[0][1])
+        self.assertEqual(self.tg_calls[-1][1]['text'], 'Hydrogen reply.')
+
+        # HTTP 429 surfaces explicit quota guidance
+        self.queue.reset_mock()
+        self.tg_calls.clear()
+        worker._admit_ask(msg)
+        with patch('requests.Session.post', return_value=_FakeHTTPResponse(429, {})):
+            self.dispatch()
+        self.assertEqual(self.tg_calls[-1][1]['text'], ask.QUOTA_EXCEEDED)
+
+        # group_menu.sync_all synchronizes once per state digest
+        menu_store = {}
+        short_store = {}
+        desc_store = {}
+
+        def fake_menu_send(method, payload):
+            lang = payload.get('language_code', '')
+            if method == 'setMyShortDescription':
+                short_store[lang] = payload['short_description']
+                return {'ok': True}
+            if method == 'getMyShortDescription':
+                return {'short_description': short_store[lang]}
+            if method == 'setMyDescription':
+                desc_store[lang] = payload['description']
+                return {'ok': True}
+            if method == 'getMyDescription':
+                return {'description': desc_store[lang]}
+            if method == 'setChatMenuButton':
+                return {'ok': True}
+            if method == 'getChatMenuButton':
+                return {'type': 'commands'}
+            key = (json.dumps(payload['scope'], sort_keys=True), lang)
+            if method == 'setMyCommands':
+                menu_store[key] = payload['commands']
+                return {'ok': True}
+            if method == 'getMyCommands':
+                return menu_store.get(key, [])
+            raise AssertionError(method)
+
+        access.observe({'id': 555, 'is_bot': False, 'first_name': 'ApprovedUser'})
+        access.decide(555, 'approve')
+        self.assertTrue(group_menu.sync_all(fake_menu_send))
+        # Second call with unchanged users/groups/commands is a no-op
+        self.assertFalse(group_menu.sync_all(lambda *a: self.fail('Should be cached by digest')))
+        approved_cmds = menu_store[(json.dumps({'type': 'chat', 'chat_id': 555}, sort_keys=True), '')]
+        self.assertIn('ask', [c['command'] for c in approved_cmds])
 
 
 if __name__ == '__main__':

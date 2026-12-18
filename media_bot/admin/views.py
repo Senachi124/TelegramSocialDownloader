@@ -830,10 +830,39 @@ def _translation_simulator(hidden, gemini_items, openai_items, result):
             + preview + form('translation-test', hidden, controls) + '</section>')
 
 
+def ask_settings_controls(hidden, *, post_route='ask-settings', action_name=''):
+    from .. import ask
+
+    cfg = ask.load_settings()
+    model_opts = []
+    for slug, meta in ask.ASK_MODELS.items():
+        selected = ' selected' if slug == cfg['model'] else ''
+        model_opts.append(f'<option value="{escape(slug, quote=True)}"{selected}>{escape(meta["label"])} ({escape(slug)})</option>')
+    level_opts = []
+    for lvl, title in ask.THINKING_LEVELS.items():
+        selected = ' selected' if lvl == cfg['thinking_level'] else ''
+        level_opts.append(f'<option value="{escape(lvl, quote=True)}"{selected}>{escape(title)}</option>')
+    search_checked = 'checked' if cfg['web_search'] else ''
+    controls = (
+        '<div class="field-grid">'
+        + f'<label>Gemini model<select name="model">{"".join(model_opts)}</select></label>'
+        + f'<label>Reasoning level<select name="thinking_level">{"".join(level_opts)}</select></label>'
+        + '</div>'
+        + f'<label class="check"><input type="checkbox" name="web_search" value="1" {search_checked}>'
+        + 'Enable Google Search web grounding (online search)</label>'
+        + button('Save /ask settings', action_name, kind='secondary' if post_route == 'features' else '')
+    )
+    return form(post_route, hidden, controls)
+
+
 def _ask_simulator(hidden, gemini_items, result):
+    from .. import ask
     from .service_tests import DEFAULT_ASK_QUOTE, DEFAULT_ASK_SAMPLE
 
-    options = ['<option value="default">Default Gemini pool (gemini-4-carbon · medium)</option>']
+    cfg = ask.load_settings()
+    search_badge = ('<span class="state on">Web search on</span>'
+                    if cfg['web_search'] else '<span class="state">Web search off</span>')
+    options = [f'<option value="default">Default Gemini pool ({escape(cfg["model"])} · {escape(cfg["effective_thinking_level"])})</option>']
     for item in gemini_items:
         state_note = '' if item['enabled'] else ' (Disabled)'
         options.append(f'<option value="gemini:{escape(item["id"], quote=True)}">'
@@ -850,11 +879,15 @@ def _ask_simulator(hidden, gemini_items, result):
         sample_val = str(result.get('input') or DEFAULT_ASK_SAMPLE)
         quote_val = str(result.get('quote', ''))
         quote_line = f'<p><strong>Quote content:</strong> <code>{escape(quote_val)}</code></p>' if quote_val else ''
+        queries = [str(q) for q in (result.get('search_queries') or []) if str(q).strip()]
+        search_line = (f'<p class="muted"><strong>Google Search queries:</strong> {escape(" · ".join(queries))}</p>'
+                       if queries else '')
         preview = (f'<div class="tg-preview{tone}" role="status">'
                    f'<div class="tg-preview-meta">{badge}{latency} · {provider_info}</div>'
                    + quote_line
                    + f'<p><strong>User:</strong> <code>/ask {escape(sample_val)}</code></p>'
-                   f'<p><strong>Bot:</strong> {escape(str(result.get("reply", "")))}</p></div>')
+                   f'<p><strong>Bot:</strong> {escape(str(result.get("reply", "")))}</p>'
+                   + search_line + '</div>')
     controls = (
         '<div class="sim-controls">'
         + f'<label class="compact-select">Gemini key<select name="target">{"".join(options)}</select></label>'
@@ -865,9 +898,18 @@ def _ask_simulator(hidden, gemini_items, result):
         + button('Simulate /ask')
         + '</div>'
     )
-    return ('<section class="sim-panel" id="ask-test">'
+    settings_panel = (
+        '<section id="ask-settings"><div class="section-head"><h2>/ask model &amp; web search</h2>'
+        f'<div class="actions"><span class="state on">{escape(cfg["model_label"])} · {escape(cfg["effective_thinking_level"])}</span>'
+        f'{search_badge}</div></div>'
+        '<p>Choose the active Gemini model, reasoning depth, and Google Search grounding for Telegram <code>/ask</code>.</p>'
+        + ask_settings_controls(hidden)
+        + '</section>'
+    )
+    return (settings_panel
+            + '<section class="sim-panel" id="ask-test">'
             '<div class="section-head"><h2>Simulate Telegram /ask</h2>'
-            '<span class="muted">Gemini 4 Carbon · medium reasoning</span></div>'
+            f'<span class="muted">{escape(cfg["model_label"])} · {escape(cfg["effective_thinking_level"])} reasoning</span></div>'
             + preview + form('ask-test', hidden, controls) + '</section>')
 
 

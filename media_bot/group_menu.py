@@ -31,8 +31,21 @@ def publish_chat(chat, send):
                               {'type':inherited}, {'type':'default'}], send)
 
 
+@lru_cache(maxsize=8)
+def publish_owner(owner, send):
+    if not bot_ui.is_owner(owner):
+        return False
+    scope = {'type': 'chat', 'chat_id': owner}
+    for lang in ('zh', ''):
+        target = {'scope': scope, 'language_code': lang}
+        if send('getMyCommands', target) != bot_ui.OWNER_COMMANDS:
+            send('setMyCommands', {**target, 'commands': bot_ui.OWNER_COMMANDS})
+    return True
+
+
 def _append_translate(scopes, send):
-    command = next(row for row in bot_ui.OWNER_COMMANDS if row['command'] == 'translate')
+    extras = [row for row in bot_ui.OWNER_COMMANDS if row['command'] in ('translate', 'ask')]
+    extra_names = {row['command'] for row in extras}
     # Resolve the effective menu before writing either language override.
     menus = {}
     for lang in ('','zh'):
@@ -44,7 +57,7 @@ def _append_translate(scopes, send):
                     break
             if commands:
                 break
-        menus[lang] = [r for r in commands if r['command'] != 'translate'] + [command]
+        menus[lang] = [r for r in commands if r['command'] not in extra_names] + extras
     # Write Chinese first so a retry cannot shadow an inherited Chinese menu.
     for lang in ('zh',''):
         commands = menus[lang]

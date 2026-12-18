@@ -13,7 +13,10 @@ from .forms import FormError
 
 
 DEFAULT_SAMPLE = 'Good morning! Testing Telegram /translate response. ☀️'
+DEFAULT_ASK_SAMPLE = 'Summarize the quoted note in one short sentence.'
+DEFAULT_ASK_QUOTE = 'Server maintenance window is scheduled for 03:00–05:00 HKT.'
 _TARGET_KEY = re.compile(r'^(gemini|openai):([0-9a-f]{1,64})$')
+_GEMINI_TARGET_KEY = re.compile(r'^gemini:([0-9a-f]{1,64})$')
 
 
 def encode_result(payload, csrf):
@@ -139,6 +142,67 @@ def run_translation_test(form):
             'provider': provider_title,
             'input': sample,
             'reply': f'此金鑰測試失敗（{reason}）。',
+            'latency_ms': int((time.monotonic() - started) * 1000),
+        }
+
+
+def run_ask_test(form):
+    from .. import ask
+
+    sample = (form.get('text') or '').strip() or DEFAULT_ASK_SAMPLE
+    quote_sample = (form.get('quote') or '').strip()
+    if (len(sample) > 500 or len(quote_sample) > 500
+            or any(ord(ch) < 32 and ch not in ('\n', '\r', '\t') for ch in sample + quote_sample)):
+        raise FormError('Enter sample text and optional quote up to 500 characters each.')
+    target = (form.get('target') or 'default').strip()
+    started = time.monotonic()
+
+    if target == 'default':
+        bundle = c.rpc(c.SECRET_SOCKET, '/translation/keys')
+        gkeys = bundle.get('gemini_keys', [])
+        provider_title = f'Gemini ({ask.GEMINI_MODEL} · {ask.THINKING_LEVEL})'
+        if not gkeys:
+            return {
+                'ok': False,
+                'provider': provider_title,
+                'input': sample,
+                'quote': quote_sample,
+                'reply': ask.NO_KEY,
+                'latency_ms': 0,
+            }
+        keys_to_use = gkeys
+    else:
+        match = _GEMINI_TARGET_KEY.fullmatch(target)
+        if not match:
+            raise FormError('Choose a valid Gemini API key or the default Gemini pool.')
+        try:
+            entry = c.rpc(c.SECRET_SOCKET, '/translation/select-key', {'provider': 'gemini', 'id': match[1]})
+        except ValueError:
+            raise FormError('Selected Gemini API key was not found. Reload API credentials.') from None
+        provider_title = f'Gemini ({ask.GEMINI_MODEL} · {ask.THINKING_LEVEL}) · {entry["label"]}'
+        keys_to_use = [entry['key']]
+
+    try:
+        out = ask.ask_gemini(keys_to_use, user_text=sample, quoted_text=quote_sample, read_timeout=45)
+        return {
+            'ok': True,
+            'provider': provider_title,
+            'input': sample,
+            'quote': quote_sample,
+            'reply': out[:800],
+            'latency_ms': int((time.monotonic() - started) * 1000),
+        }
+    except Exception as exc:
+        reason = str(exc) if str(exc) in (
+            'Gemini request failed', 'No available Gemini translation key',
+            'Gemini response incomplete', 'Gemini response empty',
+        ) else 'Upstream API rejected or timed out'
+        return {
+            'ok': False,
+            'provider': provider_title,
+            'input': sample,
+            'quote': quote_sample,
+            'reply': f'/ask 金鑰測試失敗（{reason}）。',
             'latency_ms': int((time.monotonic() - started) * 1000),
         }
 

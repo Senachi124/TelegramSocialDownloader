@@ -15,7 +15,7 @@ import threading
 import time
 from zoneinfo import ZoneInfo
 from . import core as c
-from . import access,account_usage,tiktok,video,inbox,accounts,twitter,threads,pool_checks
+from . import access,account_usage,ask,tiktok,video,inbox,accounts,twitter,threads,pool_checks
 from . import error_log,features,links,group_download,group_menu,limits,profile_jobs,storage,archive_bridge
 from .instagram import limits as instagram_limits
 from .instagram.limit_messages import describe as instagram_limit_message
@@ -208,20 +208,44 @@ def _admit_translation(message):
             _TRANSLATION_BUSY.put_nowait((notice,reply,admitted))
 
 
+def _admit_ask(message):
+    match=ask.command(message)
+    if not match and not ask.prompt_reply(message):return
+    if not ask.authorized(message,match,bot_username):return
+    thread=message.get('message_thread_id') if message.get('is_topic_message') else None
+    reply=group_reply(message['chat']['id'],message['message_id'],thread)
+    admitted = features.enabled('ask')
+    notice = {'_kind': 'ask', 'chat': {'id': reply['chat_id'], 'type': message['chat']['type']},
+              'from': {'id': message['from']['id']}, 'text': match[0] if match else ''}
+    if match and match[1] is None and message['chat'].get('type') in ('group','supergroup'):
+        notice['entities'] = [{'type': 'bot_command', 'offset': 0, 'length': len(match[0])}]
+    try:_TRANSLATIONS.put_nowait((message if admitted else notice,reply,admitted))
+    except Full:
+        with contextlib.suppress(Full):
+            _TRANSLATION_BUSY.put_nowait((notice,reply,admitted))
+
+
 def _translation_loop():
     while True:
         message,reply,admitted=_TRANSLATIONS.get()
         try:
-            handled=translation.handle(message,telegram,lambda: _transport.token,reply,
-                                       bot_username=bot_username,admitted=admitted)
-            match=translation.command(message)
-            if handled and match and match[1] and not translation.prompt_reply(message) and message['chat']['type'] in ('group','supergroup'):
+            if ask.is_ask_item(message):
+                handled=ask.handle(message,telegram,lambda: _transport.token,reply,
+                                   bot_username=bot_username,admitted=admitted)
+                match=ask.command(message)
+                is_prompt_reply=ask.prompt_reply(message)
+            else:
+                handled=translation.handle(message,telegram,lambda: _transport.token,reply,
+                                           bot_username=bot_username,admitted=admitted)
+                match=translation.command(message)
+                is_prompt_reply=translation.prompt_reply(message)
+            if handled and match and match[1] and not is_prompt_reply and message['chat']['type'] in ('group','supergroup'):
                 try:
                     group_menu.publish(message['from']['id'],message['chat']['id'],telegram)
                 except Exception:
                     logging.getLogger(__name__).warning('Owner group menu registration unavailable')
         except Exception:
-            logging.getLogger(__name__).warning('Telegram translation reply unavailable')
+            logging.getLogger(__name__).warning('Telegram command reply unavailable')
         finally:
             _TRANSLATIONS.task_done()
             del message,reply
@@ -230,10 +254,11 @@ def _translation_loop():
         except Empty:
             continue
         try:
-            translation.handle(notice,telegram,lambda: _transport.token,busy_reply,
-                               bot_username=bot_username,admitted=admitted,busy=True)
+            handler = ask.handle if ask.is_ask_item(notice) else translation.handle
+            handler(notice,telegram,lambda: _transport.token,busy_reply,
+                    bot_username=bot_username,admitted=admitted,busy=True)
         except Exception:
-            logging.getLogger(__name__).warning('Translation busy notice unavailable')
+            logging.getLogger(__name__).warning('Command busy notice unavailable')
         finally:
             _TRANSLATION_BUSY.task_done()
 
@@ -257,9 +282,13 @@ def poll(stop=None):
             # Translation runs in memory only after the durable offset advances.
             for update in updates:
                 if update['update_id']<offset:continue
-                try:_admit_translation(update.get('message',{}))
+                msg = update.get('message',{})
+                try:_admit_translation(msg)
                 except Exception:
                     logging.getLogger(__name__).warning('Telegram translation admission unavailable')
+                try:_admit_ask(msg)
+                except Exception:
+                    logging.getLogger(__name__).warning('Telegram /ask admission unavailable')
             c.setting_many({'telegram_health':'已連線','telegram_last_poll':time.time()})
         except TelegramError as error:
             _report_worker_error('Telegram polling',error,'Token／Webhook 設定需檢查' if error.code in (401,409) else 'Telegram 暫時不可用')

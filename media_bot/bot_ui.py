@@ -37,12 +37,17 @@ HELP = ('直接貼上連結，我會下載並傳回圖片或影片。\n'
     '下載連結與已完成交付的連結檔案保留 2 小時，請及時保存。\n'
     'MB 以 1,000,000 bytes 計算。\n\n'
     '<b>常用指令</b>\n'
-    '/help — 查看使用說明\n/settings — 我的下載偏好\n\n'
+    '/help — 查看使用說明\n/settings — 我的下載偏好\n'
+    '/ask — 向 Gemini 提問（支援回覆引文、引文媒體及上傳媒體）\n\n'
     '限時動態只包含目前可存取的內容。')
 COMMANDS = [{'command': key, 'description': label} for key, label in (
     ('help','查看使用說明'),('settings','我的下載偏好'))]
 ADMIN_COMMAND = {'command':'admin', 'description':'管理使用者與服務狀態'}
-OWNER_COMMANDS = COMMANDS + [ADMIN_COMMAND, {'command':'translate', 'description':'翻譯文字或圖片成繁體中文'}]
+OWNER_COMMANDS = COMMANDS + [
+    ADMIN_COMMAND,
+    {'command':'translate', 'description':'翻譯文字或圖片成繁體中文'},
+    {'command':'ask', 'description':'向 Gemini 提問（支援引文與附加媒體）'},
+]
 STATES = {'choice':'等待選擇','queued':'排隊中','running':'下載中','cooldown':'冷卻中',
     'sending':'傳送中','paused':'已暫停','partial':'部分完成／需要檢查',
     'completed':'已完成','failed':'失敗','cancelled':'已取消'}

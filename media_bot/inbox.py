@@ -1,8 +1,9 @@
 """Durable reception, with concurrent handling across chats and ordering within one chat."""
+import contextlib
 import json
 import threading
 import time
-from . import access, core as c, group_download
+from . import access, ask, core as c, group_download
 from .translations import albums as translation_albums, commands as translation
 
 READY=threading.Event()
@@ -52,8 +53,11 @@ def store(updates, bot_username=None):
             if incoming.get('media_group_id') and u['update_id'] >= previous_offset:
                 if not c.update_album_index(db, translation_albums.observe, incoming, now):
                     c.update_album_index(db, translation_albums.invalidate, incoming, now)
-            if translation.command(incoming) or translation.prompt_reply(incoming):
-                continue  # Advance the offset without storing translation content.
+                with contextlib.suppress(Exception):
+                    ask.observe_album(db, incoming, now)
+            if (translation.command(incoming) or translation.prompt_reply(incoming)
+                    or ask.command(incoming) or ask.prompt_reply(incoming)):
+                continue  # Advance the offset without storing transient prompt content.
             callback=u.get('callback_query')
             message=callback.get('message',{}) if callback else u.get('message',{})
             chat=message.get('chat',{})
@@ -115,6 +119,7 @@ def cleanup():
     with c.db() as db:
         db.execute("DELETE FROM telegram_inbox WHERE state NOT IN ('pending','working') AND finished<?",(now-86400,))
         c.update_album_index(db, translation_albums.cleanup, now)
+    ask.cleanup_albums(now)
 
 
 def run_one(handler):

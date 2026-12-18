@@ -66,6 +66,7 @@ def panel(hidden):
         downloads.append(_row(hidden, key, features.LABELS[key],
                               'Enabled' if enabled else 'Paused', not enabled))
     translation = flags['translation']
+    ask_enabled = flags['ask']
     bot_status = ''
     if not core.get_setting('enabled', False):
         bot_status = f'<p class="callout">Telegram polling is paused. <a href="{core.BASE}#bot-operation">Manage the bot connection</a>.</p>'
@@ -74,6 +75,8 @@ def panel(hidden):
             + ''.join(downloads) + '</section><section><h2>Telegram tools</h2>'
             + _row(hidden, 'translation', features.LABELS['translation'], 'Enabled' if translation else 'Paused',
                    not translation, '<p>Translate text and read text from images in chats.</p>')
+            + _row(hidden, 'ask', features.LABELS['ask'], 'Enabled' if ask_enabled else 'Paused',
+                   not ask_enabled, '<p>Answer /ask prompts with quoted context and media using Gemini 4 Carbon (medium reasoning).</p>')
             + '</section><section><h2>Subscription services</h2>'
             + _fanclub_row(hidden) + '</section>')
 

@@ -59,6 +59,7 @@ ACTIONS = {
     'pool-check': ('accounts', '', 'Download check queued.'),
     'api-key': ('keys', 'translation-keys', 'Translation keys updated.'),
     'translation-test': ('keys', 'translation-test', 'Translation test complete.'),
+    'ask-test': ('keys', 'ask-test', 'Gemini /ask test complete.'),
     'local-api': ('keys', 'local-api', 'Local API credentials saved.'),
     'local-api-test': ('keys', 'local-api', 'Local API check complete.'),
     'subscriptions': ('subscriptions', '', 'Subscription settings saved.'),
@@ -87,6 +88,8 @@ def destination(route, form):
         return 'subscriptions#fanclub-connection'
     if route == 'translation-test':
         return 'keys#translation-test'
+    if route == 'ask-test':
+        return 'keys#ask-test'
     if route == 'local-api-test':
         return 'keys#local-api'
     if action in ('account', 'pool-check') or route in ('maintenance/add-profile-account', 'maintenance/use-profile',

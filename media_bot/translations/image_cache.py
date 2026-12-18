@@ -9,6 +9,11 @@ from .. import core as c
 
 
 MAX_IMAGE_BYTES = 5_000_000
+MAX_ASK_MEDIA_BYTES = 20_000_000
+ASK_CACHE_DIRS = frozenset({
+    'photos', 'documents', 'videos', 'video_notes', 'animations',
+    'music', 'voice', 'stickers', 'thumbnails',
+})
 CACHE = c.DATA / 'local-api-files'
 _TOKEN = re.compile(r'[0-9]+:[A-Za-z0-9_-]+')
 
@@ -25,15 +30,18 @@ def image_type(raw):
     return None
 
 
-def read_image(token, path, kind, size):
-    if (not _TOKEN.fullmatch(token) or kind not in ('photos', 'documents')
-            or type(size) is not int or not 0 < size <= MAX_IMAGE_BYTES
+def _read_cached_file(token, path, allowed_kinds, expected_kind, size, max_bytes):
+    if (not _TOKEN.fullmatch(token)
+            or (expected_kind is not None and expected_kind not in allowed_kinds)
+            or type(size) is not int or not 0 < size <= max_bytes
             or not isinstance(path, str)):
         raise ValueError('Invalid Telegram file')
     relative = Path(path).relative_to(CACHE)
     parts = relative.parts
     if (len(parts) != 3 or parts[0] not in (token, token.replace(':', '~'))
-            or parts[1] != kind or parts[2] == '..'):
+            or parts[1] not in allowed_kinds
+            or (expected_kind is not None and parts[1] != expected_kind)
+            or parts[2] in ('', '.', '..')):
         raise ValueError('Invalid Telegram file')
 
     # Open each component relative to a pinned parent. Symlinks and writable
@@ -57,3 +65,11 @@ def read_image(token, path, kind, size):
     if len(data) != size:
         raise ValueError('Invalid Telegram file size')
     return data
+
+
+def read_image(token, path, kind, size):
+    return _read_cached_file(token, path, ('photos', 'documents'), kind, size, MAX_IMAGE_BYTES)
+
+
+def read_media(token, path, size):
+    return _read_cached_file(token, path, ASK_CACHE_DIRS, None, size, MAX_ASK_MEDIA_BYTES)

@@ -830,16 +830,58 @@ def _translation_simulator(hidden, gemini_items, openai_items, result):
             + preview + form('translation-test', hidden, controls) + '</section>')
 
 
-def keys(hidden, *, translation_test=None, local_api_test=None):
+def _ask_simulator(hidden, gemini_items, result):
+    from .service_tests import DEFAULT_ASK_QUOTE, DEFAULT_ASK_SAMPLE
+
+    options = ['<option value="default">Default Gemini pool (gemini-4-carbon · medium)</option>']
+    for item in gemini_items:
+        state_note = '' if item['enabled'] else ' (Disabled)'
+        options.append(f'<option value="gemini:{escape(item["id"], quote=True)}">'
+                       f'Gemini · {escape(item["label"])}{state_note}</option>')
+    preview = ''
+    sample_val = DEFAULT_ASK_SAMPLE
+    quote_val = DEFAULT_ASK_QUOTE
+    if result:
+        ok = bool(result.get('ok'))
+        tone = ' is-ok' if ok else ' is-err'
+        badge = '<span class="state on">Passed</span>' if ok else '<span class="state err">Failed</span>'
+        latency = f' · {int(result.get("latency_ms", 0))} ms' if result.get('latency_ms') else ''
+        provider_info = escape(str(result.get('provider', '')))
+        sample_val = str(result.get('input') or DEFAULT_ASK_SAMPLE)
+        quote_val = str(result.get('quote', ''))
+        quote_line = f'<p><strong>Quote content:</strong> <code>{escape(quote_val)}</code></p>' if quote_val else ''
+        preview = (f'<div class="tg-preview{tone}" role="status">'
+                   f'<div class="tg-preview-meta">{badge}{latency} · {provider_info}</div>'
+                   + quote_line
+                   + f'<p><strong>User:</strong> <code>/ask {escape(sample_val)}</code></p>'
+                   f'<p><strong>Bot:</strong> {escape(str(result.get("reply", "")))}</p></div>')
+    controls = (
+        '<div class="sim-controls">'
+        + f'<label class="compact-select">Gemini key<select name="target">{"".join(options)}</select></label>'
+        + field('quote', 'Simulated quoted message (optional)', value=quote_val,
+                attrs='maxlength="500" autocomplete="off"')
+        + field('text', 'Simulated /ask prompt', value=sample_val,
+                attrs='maxlength="500" required autocomplete="off"')
+        + button('Simulate /ask')
+        + '</div>'
+    )
+    return ('<section class="sim-panel" id="ask-test">'
+            '<div class="section-head"><h2>Simulate Telegram /ask</h2>'
+            '<span class="muted">Gemini 4 Carbon · medium reasoning</span></div>'
+            + preview + form('ask-test', hidden, controls) + '</section>')
+
+
+def keys(hidden, *, translation_test=None, ask_test=None, local_api_test=None):
     local = c.rpc(c.SECRET_SOCKET, '/local-api/status')['credentials_set']
     status = c.rpc(c.SECRET_SOCKET, '/translation/status')
     gemini_items = status.get('gemini_keys', [])
     openai_items = status.get('keys', [])
     body = _translation_simulator(hidden, gemini_items, openai_items, translation_test)
+    body += _ask_simulator(hidden, gemini_items, ask_test)
     body += '<section id="translation-keys"><h2>Translation API keys</h2>'
     body += _key_pool_section(
         hidden, 'gemini', 'Gemini API keys (Default)',
-        'Add a Gemini key to translate text and images in Telegram (used by default).',
+        'Add a Gemini key to power /ask (Gemini 4 Carbon · medium) and /translate (used by default).',
         'Gemini API key', 'Add Gemini key', gemini_items)
     body += _key_pool_section(
         hidden, 'openai', 'OpenAI API keys (Fallback)',

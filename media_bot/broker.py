@@ -197,9 +197,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header('Content-Length',str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+    def ask_media(self):
+        try:
+            size=int(self.headers.get('Content-Length','0'))
+            if not 0<size<=4096:raise ValueError('Invalid request')
+            request=json.loads(self.rfile.read(size))
+            if set(request) != {'path', 'size'}:
+                raise ValueError('Invalid request')
+            data=translation_cache.read_media(load().get('token',''), path=request['path'], size=request['size'])
+        except (OSError,TypeError,ValueError):
+            return self.reply({'error':'無法載入媒體'},400)
+        self.send_response(200)
+        self.send_header('Content-Type','application/octet-stream')
+        self.send_header('Content-Length',str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
     def do_POST(self):
         if self.path=='/translation/image':
             try:self.translation_image()
+            except OSError:pass  # Client disconnected. Do not log cache paths.
+            return
+        if self.path=='/ask/media':
+            try:self.ask_media()
             except OSError:pass  # Client disconnected. Do not log cache paths.
             return
         try:

@@ -5,6 +5,7 @@ from . import accounts, core
 LABELS = {f'download_{platform}': f'{accounts.LABELS[platform]} downloads'
           for platform in accounts.DOWNLOAD_PLATFORMS}
 LABELS['translation'] = 'Translation and OCR'
+LABELS['ask'] = 'Gemini /ask assistant'
 
 
 def _key(feature_id):

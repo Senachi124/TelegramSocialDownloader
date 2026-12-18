@@ -118,8 +118,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                     scope=query.get('scope', [''])[0])
             elif route=='keys':
                 tr_result = service_tests.decode_result(cookies.get('mb_tr_test', ''), signed_in['csrf'])
+                ask_result = service_tests.decode_result(cookies.get('mb_ask_test', ''), signed_in['csrf'])
                 la_result = service_tests.decode_result(cookies.get('mb_la_test', ''), signed_in['csrf'])
-                body = layout.keys(hidden, translation_test=tr_result, local_api_test=la_result)
+                body = layout.keys(hidden, translation_test=tr_result, ask_test=ask_result, local_api_test=la_result)
             else:
                 body = layout.connection(hidden)
             saved = ACTIONS.get(cookies.get('mb_update'))
@@ -129,6 +130,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 headers.append(self.cookie('mb_fc_test', '', 0))
             if route == 'keys' and 'mb_tr_test' in cookies:
                 headers.append(self.cookie('mb_tr_test', '', 0))
+            if route == 'keys' and 'mb_ask_test' in cookies:
+                headers.append(self.cookie('mb_ask_test', '', 0))
             if route == 'keys' and 'mb_la_test' in cookies:
                 headers.append(self.cookie('mb_la_test', '', 0))
             return self.respond(200,layout.page(layout.PAGES[route], body, signed_in=True,
@@ -213,6 +216,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 feedback = service_tests.encode_result(result, signed_in['csrf'])
                 return self.redirect(c.BASE+'keys#translation-test', [
                     self.cookie('mb_tr_test', feedback, 60), self.cookie('mb_update', 'translation-test', 45)])
+            if route=='ask-test':
+                result = service_tests.run_ask_test(form)
+                feedback = service_tests.encode_result(result, signed_in['csrf'])
+                return self.redirect(c.BASE+'keys#ask-test', [
+                    self.cookie('mb_ask_test', feedback, 60), self.cookie('mb_update', 'ask-test', 45)])
             if route=='local-api-test':
                 result = service_tests.run_local_api_test()
                 feedback = service_tests.encode_result(result, signed_in['csrf'])

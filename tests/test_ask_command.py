@@ -8,6 +8,7 @@ from queue import Queue
 import socketserver
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -122,7 +123,7 @@ class AskCommandTests(unittest.TestCase):
         self.assertEqual(self.tg_calls[0][0], 'sendMessage')
         self.assertEqual(self.tg_calls[0][1]['text'], ask.PROCESSING)
         self.assertEqual(self.tg_calls[1][0], 'editMessageText')
-        self.assertEqual(self.tg_calls[1][1]['text'], 'Carbon medium answer.')
+        self.assertRegex(self.tg_calls[1][1]['text'], r'^Carbon medium answer\.\n\n<session id: [0-9a-f]{8}>$')
 
     def test_quoted_user_message_with_media_plus_user_uploaded_media_and_prompt(self):
         """User B quotes User A's message+media and uploads User B's own media+prompt."""
@@ -218,7 +219,10 @@ class AskCommandTests(unittest.TestCase):
             }
         })
         self.assertEqual(self.tg_calls[-1][0], 'editMessageText')
-        self.assertEqual(self.tg_calls[-1][1]['text'], 'Comparison of quoted chart vs your diagram.')
+        self.assertRegex(
+            self.tg_calls[-1][1]['text'],
+            r'^Comparison of quoted chart vs your diagram\.\n\n<session id: [0-9a-f]{8}>$',
+        )
 
     def test_manual_text_quote_overrides_full_parent_text_while_retaining_parent_media(self):
         parts = ask.build_parts(
@@ -352,7 +356,7 @@ class AskCommandTests(unittest.TestCase):
             self.dispatch()
             sent_parts = post_mock.call_args.kwargs['json']['contents'][0]['parts']
             self.assertEqual(sent_parts, [{'text': 'What is 6 * 7?'}])
-        self.assertEqual(self.tg_calls[-1][1]['text'], '42')
+        self.assertRegex(self.tg_calls[-1][1]['text'], r'^42\n\n<session id: [0-9a-f]{8}>$')
 
         # Disabling feature:ask rejects admission without forwarding media or calling Gemini.
         features.set_enabled('ask', False)
@@ -483,7 +487,7 @@ class AskCommandTests(unittest.TestCase):
             self.dispatch()
         self.assertEqual(calls[0][0], 'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent')
         self.assertNotIn('tools', calls[0][1])
-        self.assertEqual(self.tg_calls[-1][1]['text'], 'Hydrogen reply.')
+        self.assertRegex(self.tg_calls[-1][1]['text'], r'^Hydrogen reply\.\n\n<session id: [0-9a-f]{8}>$')
 
         # HTTP 429 surfaces explicit quota guidance
         self.queue.reset_mock()
@@ -559,6 +563,7 @@ class AskCommandTests(unittest.TestCase):
             })
 
         # Turn 1: initial /ask -> bot edits status message 501
+        self.assertEqual(ask.SESSION_TTL, 6 * 60 * 60)
         turn1 = {
             'chat': {'type': 'private', 'id': 123},
             'from': {'id': 123, 'is_bot': False},
@@ -568,14 +573,18 @@ class AskCommandTests(unittest.TestCase):
         worker._admit_ask(turn1)
         with patch('requests.Session.post', fake_post):
             self.dispatch()
+        turn1_rendered = self.tg_calls[-1][1]['text']
+        sid_1 = ask.extract_session_id(turn1_rendered)
+        self.assertRegex(sid_1, r'^[0-9a-f]{8}$')
+        self.assertEqual(turn1_rendered, f'Stored code ALPHA-7.\n\n<session id: {sid_1}>')
         bot_msg_1 = {
             'message_id': 501,
             'chat': {'type': 'private', 'id': 123},
             'from': {'id': 777, 'is_bot': True, 'username': 'fixture_bot'},
-            'text': 'Stored code ALPHA-7.',
+            'text': turn1_rendered,
         }
 
-        # Turn 2: quote bot_msg_1 WITH /ask -> bot edits status message 502
+        # Turn 2: quote bot_msg_1 WITH /ask -> bot edits status message 502 (same session_id!)
         self.queue.reset_mock()
         turn2 = {
             'chat': {'type': 'private', 'id': 123},
@@ -587,11 +596,13 @@ class AskCommandTests(unittest.TestCase):
         worker._admit_ask(turn2)
         with patch('requests.Session.post', fake_post):
             self.dispatch()
+        turn2_rendered = self.tg_calls[-1][1]['text']
+        self.assertEqual(turn2_rendered, f'Your code is ALPHA-7.\n\n<session id: {sid_1}>')
         bot_msg_2 = {
             'message_id': 502,
             'chat': {'type': 'private', 'id': 123},
             'from': {'id': 777, 'is_bot': True, 'username': 'fixture_bot'},
-            'text': 'Your code is ALPHA-7.',
+            'text': turn2_rendered,
         }
         self.assertEqual(gemini_histories[1], [
             {'role': 'user', 'parts': [{'text': 'Remember code ALPHA-7'}]},
@@ -599,7 +610,7 @@ class AskCommandTests(unittest.TestCase):
             {'role': 'user', 'parts': [{'text': 'What code did I tell you?'}]},
         ])
 
-        # Turn 3: quote bot_msg_2 WITHOUT typing /ask (direct continuation reply)
+        # Turn 3: quote bot_msg_2 WITHOUT typing /ask (direct continuation reply, same session_id!)
         turn3 = {
             'chat': {'type': 'private', 'id': 123},
             'from': {'id': 123, 'is_bot': False},
@@ -617,6 +628,7 @@ class AskCommandTests(unittest.TestCase):
         worker._admit_ask(turn3)
         with patch('requests.Session.post', fake_post):
             self.dispatch()
+        self.assertEqual(self.tg_calls[-1][1]['text'], f'7 * 3 = 21.\n\n<session id: {sid_1}>')
         self.assertEqual(gemini_histories[2], [
             {'role': 'user', 'parts': [{'text': 'Remember code ALPHA-7'}]},
             {'role': 'model', 'parts': [{'text': 'Stored code ALPHA-7.'}]},
@@ -668,6 +680,58 @@ class AskCommandTests(unittest.TestCase):
         # Other slash commands or bare download URLs replying to bot_msg_1 are never hijacked
         self.assertFalse(ask.session_reply({**turn3, 'text': '/translate Hello'}))
         self.assertFalse(ask.session_reply({**turn3, 'text': 'https://www.instagram.com/p/C1234567890/'}))
+
+        # Independent /ask without quoting starts a brand-new session with a distinct session_id;
+        # after 6h TTL expiry, cleanup_sessions reclaims the old session and quoting old bot_msg_1 gets a new session_id.
+        replies2 = iter(['Fresh topic reply.', 'Post-expiry seeded reply.'])
+
+        def fake_post2(session, url, json=None, headers=None, **kwargs):
+            gemini_histories.append(json['contents'])
+            return _FakeHTTPResponse(200, {
+                'candidates': [{'finishReason': 'STOP', 'content': {'parts': [{'text': next(replies2)}]}}],
+            })
+
+        self.queue.reset_mock()
+        fresh_msg = {
+            'chat': {'type': 'private', 'id': 123},
+            'from': {'id': 123, 'is_bot': False},
+            'message_id': 200,
+            'text': '/ask Completely separate topic',
+        }
+        worker._admit_ask(fresh_msg)
+        with patch('requests.Session.post', fake_post2):
+            self.dispatch()
+        sid_2 = ask.extract_session_id(self.tg_calls[-1][1]['text'])
+        self.assertRegex(sid_2, r'^[0-9a-f]{8}$')
+        self.assertNotEqual(sid_2, sid_1)
+
+        future_now = time.time() + ask.SESSION_TTL + 5
+        self.assertIsNone(ask.session_turn_id(123, 0, 501, now=future_now))
+        ask.cleanup_sessions(now=future_now)
+        with core.db() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM ask_turns').fetchone()[0], 0)
+            self.assertEqual(db.execute('SELECT count(*) FROM ask_bot_messages').fetchone()[0], 0)
+
+        self.queue.reset_mock()
+        post_expiry = {
+            'chat': {'type': 'private', 'id': 123},
+            'from': {'id': 123, 'is_bot': False},
+            'message_id': 201,
+            'text': '/ask Follow up after 6h expiry',
+            'reply_to_message': bot_msg_1,
+        }
+        worker._admit_ask(post_expiry)
+        with patch('requests.Session.post', fake_post2):
+            self.dispatch()
+        sid_3 = ask.extract_session_id(self.tg_calls[-1][1]['text'])
+        self.assertRegex(sid_3, r'^[0-9a-f]{8}$')
+        self.assertNotEqual(sid_3, sid_1)
+        # Seeded model text in Gemini history must never include the old <session id: ...> footer
+        self.assertEqual(gemini_histories[-1], [
+            {'role': 'user', 'parts': [{'text': '(Earlier prompt)'}]},
+            {'role': 'model', 'parts': [{'text': 'Stored code ALPHA-7.'}]},
+            {'role': 'user', 'parts': [{'text': 'Follow up after 6h expiry'}]},
+        ])
 
 
 if __name__ == '__main__':

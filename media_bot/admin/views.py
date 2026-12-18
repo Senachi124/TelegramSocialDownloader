@@ -923,7 +923,7 @@ def keys(hidden, *, translation_test=None, ask_test=None, local_api_test=None):
     body += '<section id="translation-keys"><h2>Translation API keys</h2>'
     body += _key_pool_section(
         hidden, 'gemini', 'Gemini API keys (Default)',
-        'Add a Gemini key to power /ask (Gemini 4 Carbon · medium) and /translate (used by default).',
+        'Add a Gemini key to power /ask, /translate, and Takaneko translation (Gemini 4 Carbon · medium by default).',
         'Gemini API key', 'Add Gemini key', gemini_items)
     body += _key_pool_section(
         hidden, 'openai', 'OpenAI API keys (Fallback)',

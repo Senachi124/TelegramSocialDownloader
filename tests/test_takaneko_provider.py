@@ -319,3 +319,87 @@ class ProviderLoginReplacementTests(unittest.TestCase):
         self.assertEqual(snapshot(), before)
         self.assertEqual(self.broker('get')['openai_keys'], keys)
         self.assertEqual(json.loads(secrets.FILE.read_text())['primary_key'], 'key-a')
+
+    def test_takaneko_article_translation_uses_gemini_4_carbon_medium_and_falls_back_to_openai(self):
+        from takaneko_telegram import takaneko_content as content
+
+        detail = {
+            'id': 'blog:1',
+            'title': 'お知らせ',
+            'author_name': '高嶺のなでしこ',
+            'published': 1700000000,
+            'html': '<p>こんにちは！</p><b>ライブでお会いしましょう。</b>',
+        }
+        calls = []
+
+        def gemini_ok(url, json=None, headers=None, **kwargs):
+            calls.append((url, json, headers))
+            seg_input = __import__('json').loads(json['contents'][0]['parts'][0]['text'])['segments']
+            mapping = {'こんにちは！': '大家好！', 'ライブでお会いしましょう。': '演唱會見。'}
+            out_items = [{'id': item['id'], 'text': mapping.get(item['text'], '譯：' + item['text'])} for item in seg_input]
+            resp = Mock(status_code=200)
+            resp.json.return_value = {
+                'candidates': [{
+                    'finishReason': 'STOP',
+                    'content': {'parts': [
+                        {'text': 'hidden reasoning', 'thought': True},
+                        {'text': __import__('json').dumps({'translations': out_items}, ensure_ascii=False)},
+                    ]},
+                }],
+            }
+            return resp
+
+        creds = {
+            'gemini_keys': [{'id': 'g1', 'key': 'AIzaCarbonKey', 'enabled': True}],
+            'openai_keys': [{'id': 'o1', 'key': 'sk-fallback', 'enabled': True}],
+        }
+        blocks = content.article_blocks(detail, creds, request=gemini_ok)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], 'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-carbon:generateContent')
+        self.assertEqual(calls[0][2]['x-goog-api-key'], 'AIzaCarbonKey')
+        self.assertEqual(
+            calls[0][1]['generationConfig']['thinkingConfig'],
+            {'thinkingLevel': 'medium', 'includeThoughts': False},
+        )
+        self.assertIn('大家好！', blocks[0]['html'])
+        self.assertIn('演唱會見。', blocks[0]['html'])
+
+        # Fallback to OpenAI when Gemini returns 429
+        fallback_calls = []
+
+        def gemini_429_then_openai(url, json=None, headers=None, **kwargs):
+            fallback_calls.append((url, headers))
+            if 'generativelanguage.googleapis.com' in url:
+                return Mock(status_code=429)
+            seg_input = __import__('json').loads(json['input'][0]['content'][0]['text'])['segments']
+            out_items = [{'id': item['id'], 'text': f'備援{idx}'} for idx, item in enumerate(seg_input, 1)]
+            resp = Mock(status_code=200)
+            resp.json.return_value = {
+                'status': 'completed',
+                'output': [{
+                    'type': 'message',
+                    'status': 'completed',
+                    'content': [{'type': 'output_text', 'text': __import__('json').dumps({'translations': out_items}, ensure_ascii=False)}],
+                }],
+            }
+            return resp
+
+        blocks_fb = content.article_blocks(detail, creds, request=gemini_429_then_openai)
+        self.assertEqual([c[0] for c in fallback_calls], [content.GEMINI_ENDPOINT, content.ENDPOINT])
+        self.assertIn('備援1', blocks_fb[0]['html'])
+
+        # Broker accepts gemini_keys + primary_gemini_key in credentials.json
+        keys = [{'id': 'key-a', 'enabled': True, 'key': 'fixture-key'}]
+        payload = {
+            'session': {'refreshToken': 'tk-refresh'},
+            'gemini_keys': [
+                {'id': 'g-sub', 'key': 'AIzaSub', 'enabled': True},
+                {'id': 'g-main', 'key': 'AIzaMain', 'enabled': True},
+            ],
+            'primary_gemini_key': 'g-main',
+            'openai_keys': keys,
+            'primary_key': 'key-a',
+        }
+        self.assertEqual(secrets.request(0, {'op': 'replace', 'credentials': payload}, None), {'ok': True})
+        got = self.broker('get')
+        self.assertEqual([k['id'] for k in got['gemini_keys']], ['g-main', 'g-sub'])

@@ -5,6 +5,7 @@ import json
 import logging
 from pathlib import PurePath
 import re
+import secrets
 import sqlite3
 import threading
 import time
@@ -48,11 +49,12 @@ ALBUM_MAX_WAIT_SECONDS = 4.5
 ALBUM_MAX_GROUPS = 512
 ALBUM_MAX_MEMBERS = 10
 
-SESSION_TTL = 7 * 24 * 60 * 60
+SESSION_TTL = 6 * 60 * 60
 MAX_SESSION_TURNS = 12
 MAX_STORED_TURNS = 2000
 MAX_HISTORY_INLINE_B64 = 700_000
 MAX_TOTAL_HISTORY_B64 = 2_000_000
+_SESSION_FOOTER_RE = re.compile(r'(?:\s*<session id:\s*([A-Za-z0-9_-]{1,32})>)+\s*\Z', re.IGNORECASE)
 
 INSTRUCTIONS = (
     '你是 Telegram 內的 Gemini AI 助理。請根據使用者提供的訊息、引文內容（Quote content）與附加媒體，準確、清楚地回答使用者的問題或完成指令。'
@@ -199,10 +201,14 @@ def initialize(db):
         chat INTEGER NOT NULL,
         topic INTEGER NOT NULL,
         parent_turn INTEGER REFERENCES ask_turns(id) ON DELETE SET NULL,
+        session_id TEXT NOT NULL DEFAULT '',
         user_parts TEXT NOT NULL,
         model_text TEXT NOT NULL,
         created REAL NOT NULL
     )''')
+    cols = {row[1] for row in db.execute('PRAGMA table_info(ask_turns)').fetchall()}
+    if 'session_id' not in cols:
+        db.execute("ALTER TABLE ask_turns ADD COLUMN session_id TEXT NOT NULL DEFAULT ''")
     db.execute('''CREATE TABLE IF NOT EXISTS ask_bot_messages (
         chat INTEGER NOT NULL,
         message_id INTEGER NOT NULL,
@@ -211,6 +217,34 @@ def initialize(db):
         PRIMARY KEY (chat, message_id)
     )''')
     db.execute('CREATE INDEX IF NOT EXISTS ask_turns_created ON ask_turns(created)')
+
+
+def new_session_id(exclude=''):
+    for _ in range(8):
+        candidate = secrets.token_hex(4)
+        if candidate != exclude:
+            return candidate
+    return secrets.token_hex(5)
+
+
+def extract_session_id(text):
+    if not isinstance(text, str):
+        return ''
+    match = _SESSION_FOOTER_RE.search(text)
+    return match.group(1) if match else ''
+
+
+def strip_session_footer(text):
+    if not isinstance(text, str):
+        return ''
+    return _SESSION_FOOTER_RE.sub('', text).strip()
+
+
+def append_session_footer(text, session_id):
+    clean = strip_session_footer(text)
+    if not session_id:
+        return clean
+    return f'{clean}\n\n<session id: {session_id}>'
 
 
 def command(message):
@@ -693,20 +727,24 @@ def _compact_parts_for_storage(parts):
     return compacted or [{'text': '(Attachment)'}]
 
 
-def load_session_history(chat_id, topic, leaf_turn_id, *, now=None):
+def load_session_history(chat_id, topic, leaf_turn_id, *, now=None, include_session_id=False):
     """Reconstruct ordered Gemini contents [{'role': 'user', ...}, {'role': 'model', ...}] up to leaf_turn_id."""
+    empty = ([], '') if include_session_id else []
     if not _positive_int(leaf_turn_id):
-        return []
+        return empty
     now = time.time() if now is None else now
     cutoff = now - SESSION_TTL
     turns = []
     current_id = leaf_turn_id
     seen = set()
+    resolved_session_id = ''
+    oldest_turn_id = leaf_turn_id
     try:
         with c.db() as db:
+            initialize(db)
             while current_id and current_id not in seen and len(turns) < MAX_SESSION_TURNS:
                 seen.add(current_id)
-                row = db.execute('''SELECT id, parent_turn, user_parts, model_text, created
+                row = db.execute('''SELECT id, parent_turn, session_id, user_parts, model_text, created
                                     FROM ask_turns WHERE id = ? AND chat = ? AND topic = ?''',
                                  (current_id, chat_id, topic)).fetchone()
                 if not row or row['created'] <= cutoff:
@@ -717,13 +755,19 @@ def load_session_history(chat_id, topic, leaf_turn_id, *, now=None):
                     break
                 if not isinstance(uparts, list) or not uparts or not isinstance(row['model_text'], str):
                     break
-                turns.append((uparts, row['model_text']))
+                oldest_turn_id = row['id']
+                if not resolved_session_id and isinstance(row['session_id'], str) and row['session_id']:
+                    resolved_session_id = row['session_id']
+                turns.append((uparts, strip_session_footer(row['model_text']) or row['model_text']))
                 current_id = row['parent_turn']
     except sqlite3.OperationalError:
-        return []
+        return empty
 
     if not turns:
-        return []
+        return empty
+
+    if not resolved_session_id:
+        resolved_session_id = f'{oldest_turn_id:08x}'
 
     # Budget inline base64 newest-first so the most recent turns retain full visual memory.
     remaining_b64 = MAX_TOTAL_HISTORY_B64
@@ -747,15 +791,17 @@ def load_session_history(chat_id, topic, leaf_turn_id, *, now=None):
     for uparts, mtext in reversed(processed_newest_first):
         contents.append({'role': 'user', 'parts': uparts})
         contents.append({'role': 'model', 'parts': [{'text': mtext}]})
-    return contents
+    return (contents, resolved_session_id) if include_session_id else contents
 
 
 def record_turn(chat_id, topic, parent_turn_id, user_parts, model_text, bot_message_ids, *,
-                seed_turn=None, seed_message_id=None):
+                session_id='', seed_turn=None, seed_message_id=None):
     valid_ids = [mid for mid in (bot_message_ids or ()) if _positive_int(mid)]
-    if type(chat_id) is not int or topic is None or not model_text or not valid_ids:
+    clean_model_text = strip_session_footer(model_text)
+    if type(chat_id) is not int or topic is None or not clean_model_text or not valid_ids:
         return None
     stored_parts = json.dumps(_compact_parts_for_storage(user_parts), ensure_ascii=False)
+    sid = session_id or new_session_id()
     now = time.time()
 
     def write(db):
@@ -763,9 +809,10 @@ def record_turn(chat_id, topic, parent_turn_id, user_parts, model_text, bot_mess
         actual_parent = parent_turn_id
         if actual_parent is None and seed_turn is not None:
             seed_user, seed_model = seed_turn
+            clean_seed_model = strip_session_footer(seed_model) or seed_model
             cur = db.execute(
-                'INSERT INTO ask_turns(chat, topic, parent_turn, user_parts, model_text, created) VALUES (?,?,?,?,?,?)',
-                (chat_id, topic, None, json.dumps([{'text': seed_user}], ensure_ascii=False), seed_model[:32000], now - 1),
+                'INSERT INTO ask_turns(chat, topic, parent_turn, session_id, user_parts, model_text, created) VALUES (?,?,?,?,?,?,?)',
+                (chat_id, topic, None, sid, json.dumps([{'text': seed_user}], ensure_ascii=False), clean_seed_model[:32000], now - 1),
             )
             actual_parent = cur.lastrowid
             if _positive_int(seed_message_id):
@@ -774,8 +821,8 @@ def record_turn(chat_id, topic, parent_turn_id, user_parts, model_text, bot_mess
                     (chat_id, seed_message_id, actual_parent, now - 1),
                 )
         cur = db.execute(
-            'INSERT INTO ask_turns(chat, topic, parent_turn, user_parts, model_text, created) VALUES (?,?,?,?,?,?)',
-            (chat_id, topic, actual_parent, stored_parts, model_text[:64000], now),
+            'INSERT INTO ask_turns(chat, topic, parent_turn, session_id, user_parts, model_text, created) VALUES (?,?,?,?,?,?,?)',
+            (chat_id, topic, actual_parent, sid, stored_parts, clean_model_text[:64000], now),
         )
         turn_id = cur.lastrowid
         db.executemany(
@@ -988,15 +1035,21 @@ def handle(message, telegram, token, reply, *, bot_username=None, admitted=True,
     seed_turn = None
     seed_message_id = None
     continuing_session = False
+    active_session_id = ''
+    expired_session_id = ''
 
     if parent:
         parent_mid = parent.get('message_id')
         parent_turn_id = session_turn_id(chat_id, topic, parent_mid)
         if parent_turn_id is not None:
-            history_contents = load_session_history(chat_id, topic, parent_turn_id)
+            history_contents, active_session_id = load_session_history(
+                chat_id, topic, parent_turn_id, include_session_id=True
+            )
             continuing_session = bool(history_contents)
         elif match and _is_own_bot_reply(parent, bot_username):
-            prior_bot_text = (parent.get('text') or parent.get('caption') or '').strip()
+            raw_prior = (parent.get('text') or parent.get('caption') or '').strip()
+            expired_session_id = extract_session_id(raw_prior)
+            prior_bot_text = strip_session_footer(raw_prior)
             if prior_bot_text:
                 seed_turn = ('(Earlier prompt)', prior_bot_text)
                 seed_message_id = parent_mid
@@ -1009,13 +1062,14 @@ def handle(message, telegram, token, reply, *, bot_username=None, admitted=True,
     if continuing_session:
         # The full assistant message is already in history_contents; only pass a quoted excerpt if manually highlighted.
         if is_manual_quote and q_text:
-            quoted_text = q_text
+            quoted_text = strip_session_footer(q_text) or q_text
     else:
         if parent:
-            p_text = (parent.get('text') or parent.get('caption') or '').strip()
-            quoted_text = q_text if (is_manual_quote and q_text) else (p_text or q_text)
+            p_text = strip_session_footer((parent.get('text') or parent.get('caption') or '').strip())
+            clean_q = strip_session_footer(q_text) or q_text
+            quoted_text = clean_q if (is_manual_quote and clean_q) else (p_text or clean_q)
         elif q_text:
-            quoted_text = q_text
+            quoted_text = strip_session_footer(q_text) or q_text
 
     try:
         quoted_specs = [] if continuing_session else (_resolve_attachments(parent) if parent else [])
@@ -1094,15 +1148,19 @@ def handle(message, telegram, token, reply, *, bot_username=None, admitted=True,
         logging.getLogger(__name__).warning('Telegram /ask Gemini request failed')
         result = FAILED
 
-    sent_ids = _send_result(result, telegram, reply, status_id)
+    session_id = active_session_id or (new_session_id(exclude=expired_session_id) if succeeded else '')
+    clean_answer = strip_session_footer(result) if succeeded else result
+    rendered = append_session_footer(clean_answer, session_id) if succeeded else result
+    sent_ids = _send_result(rendered, telegram, reply, status_id)
     if succeeded and current_user_parts and sent_ids:
         record_turn(
             chat_id,
             topic,
             parent_turn_id,
             current_user_parts,
-            result,
+            clean_answer,
             sent_ids,
+            session_id=session_id,
             seed_turn=seed_turn,
             seed_message_id=seed_message_id,
         )

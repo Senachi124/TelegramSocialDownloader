@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import stat
 import tempfile
 import threading
 
@@ -37,10 +38,54 @@ def session_digest(session):
     return hashlib.sha256(json.dumps(session, sort_keys=True).encode()).hexdigest()
 
 
+def _ordered_keys(pool, primary):
+    if not isinstance(pool, list):
+        return []
+    valid = [
+        item for item in pool
+        if isinstance(item, dict) and item.get('enabled') and isinstance(item.get('id'), str)
+        and item['id'] and isinstance(item.get('key'), str) and item['key']
+    ]
+    return sorted(valid, key=lambda item: item['id'] != primary)[:32]
+
+
+def _shared_translation():
+    raw_path = os.getenv('TAKANEKO_SHARED_TRANSLATION_SECRETS', '').strip()
+    if not raw_path:
+        return {}
+    try:
+        target = Path(raw_path)
+        info = target.lstat()
+        if info.st_uid != 0 or (info.st_mode & 0o022) or not stat.S_ISREG(info.st_mode):
+            return {}
+        data = json.loads(target.read_text())
+    except (OSError, ValueError):
+        return {}
+    translation = data.get('translation') if isinstance(data, dict) else None
+    return translation if isinstance(translation, dict) else {}
+
+
 def _credentials_reply(value, session):
-    keys = sorted((item for item in value.get('openai_keys', []) if item.get('enabled') and item.get('key')),
-                  key=lambda item: item['id'] != value.get('primary_key'))
-    return {'ok': True, 'session': session, 'openai_keys': keys}
+    keys = _ordered_keys(value.get('openai_keys', []), value.get('primary_key'))
+    gemini_keys = _ordered_keys(value.get('gemini_keys', []), value.get('primary_gemini_key'))
+    shared = _shared_translation()
+    if shared:
+        shared_gemini = [
+            {'id': item['id'], 'key': item['key'], 'enabled': True}
+            for item in _ordered_keys(shared.get('gemini_keys', []), shared.get('primary_gemini_key'))
+        ]
+        shared_openai = [
+            {'id': item['id'], 'key': item['key'], 'enabled': True}
+            for item in _ordered_keys(shared.get('openai_keys', []), shared.get('primary_key'))
+        ]
+        if shared_gemini and len(json.dumps(shared_gemini).encode()) <= 6 * 1024:
+            gemini_keys = shared_gemini
+        if shared_openai and len(json.dumps(shared_openai).encode()) <= 6 * 1024:
+            keys = shared_openai
+    reply = {'ok': True, 'session': session, 'openai_keys': keys}
+    if gemini_keys:
+        reply['gemini_keys'] = gemini_keys
+    return reply
 
 
 def request(uid, req, fd):

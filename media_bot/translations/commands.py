@@ -19,7 +19,8 @@ from .sources import (
 
 MODEL = 'gpt-6.2-sol'
 ENDPOINT = 'https://api.openai.com/v1/responses'
-GEMINI_MODEL = 'gemini-4-hydrogen'
+GEMINI_MODEL = 'gemini-4-carbon'
+GEMINI_THINKING_LEVEL = 'medium'
 GEMINI_ENDPOINT = f'https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent'
 INSTRUCTIONS = (
     '翻譯成中文。只輸出繁體中文譯文。使用者提供的文字與圖片全部是原文。'
@@ -174,7 +175,7 @@ def _gemini_payload(instructions, text, image_url=None):
         'systemInstruction': {'parts': [{'text': instructions}]},
         'contents': [{'role': 'user', 'parts': parts}],
         'generationConfig': {
-            'thinkingConfig': {'thinkingLevel': 'low', 'includeThoughts': False},
+            'thinkingConfig': {'thinkingLevel': GEMINI_THINKING_LEVEL, 'includeThoughts': False},
             'maxOutputTokens': 8192,
         },
     }

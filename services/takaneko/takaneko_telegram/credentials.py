@@ -48,19 +48,34 @@ def normalize_session(value):
     return session
 
 
-def normalize_credentials(value):
-    if not isinstance(value, dict) or 'session' not in value:
-        raise ValueError('Expected a session and optional translation keys')
-    session = normalize_session(value['session'])
-    keys = value.get('openai_keys', [])
+def _validate_key_pool(keys):
     if (not isinstance(keys, list) or len(keys) > 32 or any(
             not isinstance(item, dict) or not isinstance(item.get('id'), str) or not item['id']
             or not isinstance(item.get('key'), str) or not item['key']
             or type(item.get('enabled')) is not bool for item in keys)):
         raise ValueError('Invalid translation keys')
-    if len(json.dumps(keys).encode()) > 12 * 1024:
+    return keys
+
+
+def normalize_credentials(value):
+    if not isinstance(value, dict) or 'session' not in value:
+        raise ValueError('Expected a session and optional translation keys')
+    session = normalize_session(value['session'])
+    keys = _validate_key_pool(value.get('openai_keys', []))
+    gemini_keys = _validate_key_pool(value.get('gemini_keys', []))
+    encoded_size = len(json.dumps(keys).encode()) + (
+        len(json.dumps(gemini_keys).encode()) if 'gemini_keys' in value else 0
+    )
+    if encoded_size > 12 * 1024:
         raise ValueError('Translation keys exceed size limit')
     primary = value.get('primary_key', '')
-    if not isinstance(primary, str) or len(primary) > 256:
+    primary_gemini = value.get('primary_gemini_key', '')
+    if (not isinstance(primary, str) or len(primary) > 256
+            or not isinstance(primary_gemini, str) or len(primary_gemini) > 256):
         raise ValueError('Invalid primary key ID')
-    return dict(session=session, openai_keys=keys, primary_key=primary)
+    normalized = dict(session=session, openai_keys=keys, primary_key=primary)
+    if 'gemini_keys' in value:
+        normalized['gemini_keys'] = gemini_keys
+    if 'primary_gemini_key' in value:
+        normalized['primary_gemini_key'] = primary_gemini
+    return normalized

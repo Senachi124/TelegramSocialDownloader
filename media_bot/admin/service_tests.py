@@ -69,7 +69,7 @@ def run_translation_test(form):
                 )
                 return {
                     'ok': True,
-                    'provider': f'Gemini ({commands.GEMINI_MODEL} · low)',
+                    'provider': f'Gemini ({commands.GEMINI_MODEL} · {commands.GEMINI_THINKING_LEVEL})',
                     'input': sample,
                     'reply': out[:800],
                     'latency_ms': int((time.monotonic() - started) * 1000),
@@ -78,7 +78,7 @@ def run_translation_test(form):
                 if not okeys:
                     return {
                         'ok': False,
-                        'provider': f'Gemini ({commands.GEMINI_MODEL} · low)',
+                        'provider': f'Gemini ({commands.GEMINI_MODEL} · {commands.GEMINI_THINKING_LEVEL})',
                         'input': sample,
                         'reply': 'Gemini 請求失敗，且未設定 OpenAI 備援金鑰。請檢查金鑰有效性或配額。',
                         'latency_ms': int((time.monotonic() - started) * 1000),
@@ -113,7 +113,7 @@ def run_translation_test(form):
     except ValueError:
         raise FormError('Selected API key was not found. Reload API credentials.') from None
 
-    provider_title = (f'Gemini ({commands.GEMINI_MODEL} · low) · {entry["label"]}'
+    provider_title = (f'Gemini ({commands.GEMINI_MODEL} · {commands.GEMINI_THINKING_LEVEL}) · {entry["label"]}'
                       if provider == 'gemini' else f'OpenAI ({commands.MODEL}) · {entry["label"]}')
     try:
         if provider == 'gemini':

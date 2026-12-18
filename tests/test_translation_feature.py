@@ -195,7 +195,7 @@ class GeminiTranslationTests(unittest.TestCase):
         self.assertIn('name="provider" value="gemini"', html)
         self.assertIn('name="provider" value="openai"', html)
 
-    def test_translate_defaults_to_gemini_hydrogen_low_and_skips_thoughts(self):
+    def test_translate_defaults_to_gemini_carbon_medium_and_skips_thoughts(self):
         calls = []
 
         def fake_post(self, url, json=None, headers=None, **kwargs):
@@ -216,9 +216,9 @@ class GeminiTranslationTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         url, payload, headers = calls[0]
         self.assertEqual(url, commands.GEMINI_ENDPOINT)
-        self.assertIn('gemini-4-hydrogen', url)
+        self.assertIn('gemini-4-carbon', url)
         self.assertEqual(headers['x-goog-api-key'], 'AIzaTestKey')
-        self.assertEqual(payload['generationConfig']['thinkingConfig'], {'thinkingLevel': 'low', 'includeThoughts': False})
+        self.assertEqual(payload['generationConfig']['thinkingConfig'], {'thinkingLevel': 'medium', 'includeThoughts': False})
         self.assertEqual(payload['contents'][0]['parts'][1], {'inlineData': {'mimeType': 'image/png', 'data': 'AAAA'}})
 
     def test_translate_falls_back_to_openai_when_gemini_fails(self):
@@ -267,7 +267,7 @@ class GeminiTranslationTests(unittest.TestCase):
         self.assertEqual(first, ['嗨'])
         self.assertEqual(second, ['再見'])
         self.assertEqual(calls[0][0], commands.GEMINI_ENDPOINT)
-        self.assertEqual(calls[0][1]['generationConfig']['thinkingConfig'], {'thinkingLevel': 'low', 'includeThoughts': False})
+        self.assertEqual(calls[0][1]['generationConfig']['thinkingConfig'], {'thinkingLevel': 'medium', 'includeThoughts': False})
         self.assertEqual(calls[0][1]['generationConfig']['responseMimeType'], 'application/json')
         self.assertEqual(calls[1][0], commands.GEMINI_ENDPOINT)
         self.assertEqual(calls[2][0], commands.ENDPOINT)

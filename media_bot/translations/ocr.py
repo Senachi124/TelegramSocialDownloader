@@ -71,7 +71,7 @@ def make_gemini_request(image_urls, caption=''):
         'systemInstruction': {'parts': [{'text': INSTRUCTIONS}]},
         'contents': [{'role': 'user', 'parts': parts}],
         'generationConfig': {
-            'thinkingConfig': {'thinkingLevel': 'low', 'includeThoughts': False},
+            'thinkingConfig': {'thinkingLevel': 'medium', 'includeThoughts': False},
             'responseMimeType': 'application/json',
             'responseSchema': {'type': 'OBJECT', 'properties': pages, 'required': list(pages)},
             'maxOutputTokens': 8192 * len(urls),

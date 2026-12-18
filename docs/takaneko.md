@@ -37,12 +37,14 @@ In **Users & groups**, approve each Telegram user who should receive updates. In
 
 Choose **Pause** in **Features** to suspend polling and delivery while keeping the Fanclub session, subscriptions and pending deliveries. Choose **Enable** to resume. To remove one recipient, choose **Unsubscribe** in **Takaneko subscriptions**. This cancels eligible outstanding deliveries and revokes the user's download links.
 
-The provider sends original text by default. To enable translation, import the full provider credential object using a private JSON file. An example schema is shown below. Use your own session and key. An import replaces the provider credentials, including the active Fanclub session and translation-key list.
+The provider sends original text by default. To enable automatic Traditional Chinese translation (defaulting to Gemini `gemini-4-carbon` with `medium` reasoning, falling back to OpenAI when configured), supply `gemini_keys` and/or `openai_keys` in the provider credential object (or point `TAKANEKO_SHARED_TRANSLATION_SECRETS` at the root-owned bot `secrets.json` file). An example schema is shown below. Use your own session and keys. An import replaces the provider credentials, including the active Fanclub session and translation-key lists.
 
 ```json
 {
   "session": {"refreshToken": "<your Fanclub refresh token>"},
-  "openai_keys": [{"id": "primary", "key": "<your OpenAI API key>", "enabled": true}],
+  "gemini_keys": [{"id": "g-primary", "key": "<your Gemini API key>", "enabled": true}],
+  "primary_gemini_key": "g-primary",
+  "openai_keys": [{"id": "primary", "key": "<your OpenAI fallback API key>", "enabled": true}],
   "primary_key": "primary"
 }
 ```

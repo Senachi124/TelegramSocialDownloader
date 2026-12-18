@@ -103,7 +103,7 @@ def update_album_index(db, operation, *args):
     return True
 
 def initialize():
-    from . import account_usage, pool_checks, access, maintenance_incidents
+    from . import account_usage, ask, pool_checks, access, maintenance_incidents
 
     if not DATA.is_dir():raise ValueError('Configured data directory is unavailable')
     (DATA/'media').mkdir(exist_ok=True)
@@ -182,6 +182,7 @@ def initialize():
         maintenance_access.initialize(c)
         pool_checks.initialize(c)
         account_usage.initialize(c)
+        ask.initialize(c)
         maintenance_incidents.initialize(c)
     if os.environ.get('MEDIA_BOT_ALLOWED_USERS'):
         with db() as connection:

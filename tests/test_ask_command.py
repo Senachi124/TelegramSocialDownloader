@@ -530,6 +530,145 @@ class AskCommandTests(unittest.TestCase):
         approved_cmds = menu_store[(json.dumps({'type': 'chat', 'chat_id': 555}, sort_keys=True), '')]
         self.assertIn('ask', [c['command'] for c in approved_cmds])
 
+    def test_quoting_bot_response_continues_multi_turn_session_with_branching_and_direct_reply(self):
+        next_mid = [500]
+
+        def fake_telegram(method, data=None, files=None):
+            self.tg_calls.append((method, data, files))
+            if method == 'sendMessage':
+                next_mid[0] += 1
+                return {'message_id': next_mid[0]}
+            if method == 'getMe':
+                return {'is_bot': True, 'id': 777, 'username': 'fixture_bot'}
+            return {'ok': True}
+
+        self.telegram.side_effect = fake_telegram
+        gemini_histories = []
+        replies = iter([
+            'Stored code ALPHA-7.',
+            'Your code is ALPHA-7.',
+            '7 * 3 = 21.',
+            'Branching directly off turn 1.',
+            'Explaining highlighted ALPHA-7.',
+        ])
+
+        def fake_post(session, url, json=None, headers=None, **kwargs):
+            gemini_histories.append(json['contents'])
+            return _FakeHTTPResponse(200, {
+                'candidates': [{'finishReason': 'STOP', 'content': {'parts': [{'text': next(replies)}]}}],
+            })
+
+        # Turn 1: initial /ask -> bot edits status message 501
+        turn1 = {
+            'chat': {'type': 'private', 'id': 123},
+            'from': {'id': 123, 'is_bot': False},
+            'message_id': 101,
+            'text': '/ask Remember code ALPHA-7',
+        }
+        worker._admit_ask(turn1)
+        with patch('requests.Session.post', fake_post):
+            self.dispatch()
+        bot_msg_1 = {
+            'message_id': 501,
+            'chat': {'type': 'private', 'id': 123},
+            'from': {'id': 777, 'is_bot': True, 'username': 'fixture_bot'},
+            'text': 'Stored code ALPHA-7.',
+        }
+
+        # Turn 2: quote bot_msg_1 WITH /ask -> bot edits status message 502
+        self.queue.reset_mock()
+        turn2 = {
+            'chat': {'type': 'private', 'id': 123},
+            'from': {'id': 123, 'is_bot': False},
+            'message_id': 102,
+            'text': '/ask What code did I tell you?',
+            'reply_to_message': bot_msg_1,
+        }
+        worker._admit_ask(turn2)
+        with patch('requests.Session.post', fake_post):
+            self.dispatch()
+        bot_msg_2 = {
+            'message_id': 502,
+            'chat': {'type': 'private', 'id': 123},
+            'from': {'id': 777, 'is_bot': True, 'username': 'fixture_bot'},
+            'text': 'Your code is ALPHA-7.',
+        }
+        self.assertEqual(gemini_histories[1], [
+            {'role': 'user', 'parts': [{'text': 'Remember code ALPHA-7'}]},
+            {'role': 'model', 'parts': [{'text': 'Stored code ALPHA-7.'}]},
+            {'role': 'user', 'parts': [{'text': 'What code did I tell you?'}]},
+        ])
+
+        # Turn 3: quote bot_msg_2 WITHOUT typing /ask (direct continuation reply)
+        turn3 = {
+            'chat': {'type': 'private', 'id': 123},
+            'from': {'id': 123, 'is_bot': False},
+            'message_id': 103,
+            'text': 'Multiply its number by 3',
+            'reply_to_message': bot_msg_2,
+        }
+        self.assertTrue(ask.session_reply(turn3))
+        # Ensure inbox.store skips storing direct session replies in telegram_inbox
+        inbox.store([{'update_id': 900, 'message': turn3}])
+        with core.db() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM telegram_inbox').fetchone()[0], 0)
+
+        self.queue.reset_mock()
+        worker._admit_ask(turn3)
+        with patch('requests.Session.post', fake_post):
+            self.dispatch()
+        self.assertEqual(gemini_histories[2], [
+            {'role': 'user', 'parts': [{'text': 'Remember code ALPHA-7'}]},
+            {'role': 'model', 'parts': [{'text': 'Stored code ALPHA-7.'}]},
+            {'role': 'user', 'parts': [{'text': 'What code did I tell you?'}]},
+            {'role': 'model', 'parts': [{'text': 'Your code is ALPHA-7.'}]},
+            {'role': 'user', 'parts': [{'text': 'Multiply its number by 3'}]},
+        ])
+
+        # Branching: quoting bot_msg_1 again does NOT include turn 2 or turn 3
+        self.queue.reset_mock()
+        branch = {
+            'chat': {'type': 'private', 'id': 123},
+            'from': {'id': 123, 'is_bot': False},
+            'message_id': 104,
+            'text': 'Now branch from turn 1',
+            'reply_to_message': bot_msg_1,
+        }
+        worker._admit_ask(branch)
+        with patch('requests.Session.post', fake_post):
+            self.dispatch()
+        self.assertEqual(gemini_histories[3], [
+            {'role': 'user', 'parts': [{'text': 'Remember code ALPHA-7'}]},
+            {'role': 'model', 'parts': [{'text': 'Stored code ALPHA-7.'}]},
+            {'role': 'user', 'parts': [{'text': 'Now branch from turn 1'}]},
+        ])
+
+        # Manual partial TextQuote on bot_msg_1 keeps history AND passes highlighted excerpt
+        self.queue.reset_mock()
+        partial_quote = {
+            'chat': {'type': 'private', 'id': 123},
+            'from': {'id': 123, 'is_bot': False},
+            'message_id': 105,
+            'text': '/ask Explain this exact token',
+            'reply_to_message': bot_msg_1,
+            'quote': {'text': 'ALPHA-7', 'position': 12, 'is_manual': True},
+        }
+        worker._admit_ask(partial_quote)
+        with patch('requests.Session.post', fake_post):
+            self.dispatch()
+        self.assertEqual(gemini_histories[4], [
+            {'role': 'user', 'parts': [{'text': 'Remember code ALPHA-7'}]},
+            {'role': 'model', 'parts': [{'text': 'Stored code ALPHA-7.'}]},
+            {'role': 'user', 'parts': [
+                {'text': '[Quote content]\nQuoted message:\nALPHA-7'},
+                {'text': '[User prompt]\nExplain this exact token'},
+            ]},
+        ])
+
+        # Other slash commands or bare download URLs replying to bot_msg_1 are never hijacked
+        self.assertFalse(ask.session_reply({**turn3, 'text': '/translate Hello'}))
+        self.assertFalse(ask.session_reply({**turn3, 'text': 'https://www.instagram.com/p/C1234567890/'}))
+
 
 if __name__ == '__main__':
     unittest.main()

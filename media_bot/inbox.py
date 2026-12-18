@@ -56,7 +56,8 @@ def store(updates, bot_username=None):
                 with contextlib.suppress(Exception):
                     ask.observe_album(db, incoming, now)
             if (translation.command(incoming) or translation.prompt_reply(incoming)
-                    or ask.command(incoming) or ask.prompt_reply(incoming)):
+                    or ask.command(incoming) or ask.prompt_reply(incoming)
+                    or ask.session_reply(incoming, db)):
                 continue  # Advance the offset without storing transient prompt content.
             callback=u.get('callback_query')
             message=callback.get('message',{}) if callback else u.get('message',{})
@@ -120,6 +121,7 @@ def cleanup():
         db.execute("DELETE FROM telegram_inbox WHERE state NOT IN ('pending','working') AND finished<?",(now-86400,))
         c.update_album_index(db, translation_albums.cleanup, now)
     ask.cleanup_albums(now)
+    ask.cleanup_sessions(now)
 
 
 def run_one(handler):

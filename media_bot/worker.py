@@ -210,7 +210,7 @@ def _admit_translation(message):
 
 def _admit_ask(message):
     match=ask.command(message)
-    if not match and not ask.prompt_reply(message):return
+    if not match and not ask.prompt_reply(message) and not ask.session_reply(message):return
     if not ask.authorized(message,match,bot_username):return
     thread=message.get('message_thread_id') if message.get('is_topic_message') else None
     reply=group_reply(message['chat']['id'],message['message_id'],thread)

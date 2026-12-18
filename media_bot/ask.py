@@ -48,6 +48,12 @@ ALBUM_MAX_WAIT_SECONDS = 4.5
 ALBUM_MAX_GROUPS = 512
 ALBUM_MAX_MEMBERS = 10
 
+SESSION_TTL = 7 * 24 * 60 * 60
+MAX_SESSION_TURNS = 12
+MAX_STORED_TURNS = 2000
+MAX_HISTORY_INLINE_B64 = 700_000
+MAX_TOTAL_HISTORY_B64 = 2_000_000
+
 INSTRUCTIONS = (
     '你是 Telegram 內的 Gemini AI 助理。請根據使用者提供的訊息、引文內容（Quote content）與附加媒體，準確、清楚地回答使用者的問題或完成指令。'
     '若輸入包含標記為 [Quote content] 的段落或引文媒體（Quote media），那些是使用者的引用上下文；'
@@ -187,8 +193,78 @@ def save_settings(*, model, thinking_level, web_search):
     })
 
 
+def initialize(db):
+    db.execute('''CREATE TABLE IF NOT EXISTS ask_turns (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        chat INTEGER NOT NULL,
+        topic INTEGER NOT NULL,
+        parent_turn INTEGER REFERENCES ask_turns(id) ON DELETE SET NULL,
+        user_parts TEXT NOT NULL,
+        model_text TEXT NOT NULL,
+        created REAL NOT NULL
+    )''')
+    db.execute('''CREATE TABLE IF NOT EXISTS ask_bot_messages (
+        chat INTEGER NOT NULL,
+        message_id INTEGER NOT NULL,
+        turn_id INTEGER NOT NULL REFERENCES ask_turns(id) ON DELETE CASCADE,
+        created REAL NOT NULL,
+        PRIMARY KEY (chat, message_id)
+    )''')
+    db.execute('CREATE INDEX IF NOT EXISTS ask_turns_created ON ask_turns(created)')
+
+
 def command(message):
     return _COMMAND.match(message.get('text') or message.get('caption') or '')
+
+
+def session_turn_id(chat_id, topic, message_id, db=None, *, now=None):
+    if type(chat_id) is not int or topic is None or not _positive_int(message_id):
+        return None
+    now = time.time() if now is None else now
+    if db is None:
+        try:
+            with c.db() as connection:
+                return session_turn_id(chat_id, topic, message_id, connection, now=now)
+        except sqlite3.OperationalError:
+            return None
+    try:
+        row = db.execute('''SELECT t.id FROM ask_bot_messages m
+                            JOIN ask_turns t ON t.id = m.turn_id
+                            WHERE m.chat = ? AND m.message_id = ? AND t.topic = ? AND t.created > ?''',
+                         (chat_id, message_id, topic, now - SESSION_TTL)).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    return row[0] if row else None
+
+
+def session_reply(message, db=None):
+    """Return True when message directly replies to/quotes a recorded /ask bot reply without another command."""
+    if not isinstance(message, dict) or message.get('forward_origin'):
+        return False
+    if command(message) or prompt_reply(message):
+        return False
+    if translation_commands.command(message) or translation_commands.prompt_reply(message):
+        return False
+    raw = (message.get('text') or message.get('caption') or '').strip()
+    if raw.startswith('/'):
+        return False
+    download = group_download.command(message)
+    if download and group_download.command_urls(message, download):
+        return False
+    if raw and not has_media_field(message):
+        urls = c.extract_message_urls(message)
+        if len(urls) == 1 and raw == urls[0]:
+            return False
+    parent = _safe_reply_parent(message)
+    if not parent or parent.get('from', {}).get('is_bot') is not True or parent.get('forward_origin'):
+        return False
+    if parent.get('text') in (PROMPT, translation_commands.PROMPT):
+        return False
+    if not raw and not has_media_field(message):
+        return False
+    chat_id = message.get('chat', {}).get('id')
+    topic = _topic_id(message)
+    return session_turn_id(chat_id, topic, parent.get('message_id'), db=db) is not None
 
 
 def prompt_reply(message):
@@ -207,7 +283,7 @@ def prompt_reply(message):
 
 
 def is_ask_item(message):
-    return bool(message.get('_kind') == 'ask' or command(message) or prompt_reply(message))
+    return bool(message.get('_kind') == 'ask' or command(message) or prompt_reply(message) or session_reply(message))
 
 
 def eligible(message):
@@ -218,8 +294,9 @@ def authorized(message, match, username):
     if not eligible(message):
         return False
     chat = message['chat']
-    if prompt_reply(message):
-        return message['reply_to_message']['from'].get('username', '').lower() == username().lower()
+    if prompt_reply(message) or session_reply(message):
+        sender_username = message['reply_to_message'].get('from', {}).get('username', '')
+        return not sender_username or sender_username.lower() == username().lower()
     if not match:
         return False
     target = match[1]
@@ -600,15 +677,143 @@ def build_parts(*, user_text='', user_media=(), quoted_text='', quoted_media=())
     return [{'text': user_text}]
 
 
+def _compact_parts_for_storage(parts):
+    compacted = []
+    for part in parts:
+        if 'inlineData' in part:
+            inline = part['inlineData']
+            data = inline.get('data', '')
+            mime = inline.get('mimeType', 'application/octet-stream')
+            if isinstance(data, str) and 0 < len(data) <= MAX_HISTORY_INLINE_B64:
+                compacted.append({'inlineData': {'mimeType': mime, 'data': data}})
+            else:
+                compacted.append({'text': f'[Previously attached media ({mime}) omitted from history due to size]'})
+        elif isinstance(part.get('text'), str):
+            compacted.append({'text': part['text'][:32000]})
+    return compacted or [{'text': '(Attachment)'}]
+
+
+def load_session_history(chat_id, topic, leaf_turn_id, *, now=None):
+    """Reconstruct ordered Gemini contents [{'role': 'user', ...}, {'role': 'model', ...}] up to leaf_turn_id."""
+    if not _positive_int(leaf_turn_id):
+        return []
+    now = time.time() if now is None else now
+    cutoff = now - SESSION_TTL
+    turns = []
+    current_id = leaf_turn_id
+    seen = set()
+    try:
+        with c.db() as db:
+            while current_id and current_id not in seen and len(turns) < MAX_SESSION_TURNS:
+                seen.add(current_id)
+                row = db.execute('''SELECT id, parent_turn, user_parts, model_text, created
+                                    FROM ask_turns WHERE id = ? AND chat = ? AND topic = ?''',
+                                 (current_id, chat_id, topic)).fetchone()
+                if not row or row['created'] <= cutoff:
+                    break
+                try:
+                    uparts = json.loads(row['user_parts'])
+                except ValueError:
+                    break
+                if not isinstance(uparts, list) or not uparts or not isinstance(row['model_text'], str):
+                    break
+                turns.append((uparts, row['model_text']))
+                current_id = row['parent_turn']
+    except sqlite3.OperationalError:
+        return []
+
+    if not turns:
+        return []
+
+    # Budget inline base64 newest-first so the most recent turns retain full visual memory.
+    remaining_b64 = MAX_TOTAL_HISTORY_B64
+    processed_newest_first = []
+    for uparts, mtext in turns:
+        cleaned_parts = []
+        for part in uparts:
+            if 'inlineData' in part and isinstance(part['inlineData'], dict):
+                b64 = part['inlineData'].get('data', '')
+                mime = part['inlineData'].get('mimeType', 'application/octet-stream')
+                if isinstance(b64, str) and len(b64) <= remaining_b64:
+                    remaining_b64 -= len(b64)
+                    cleaned_parts.append({'inlineData': {'mimeType': mime, 'data': b64}})
+                else:
+                    cleaned_parts.append({'text': f'[Earlier attached media ({mime})]' })
+            elif isinstance(part.get('text'), str):
+                cleaned_parts.append({'text': part['text']})
+        processed_newest_first.append((cleaned_parts or [{'text': '(Message)'}], mtext))
+
+    contents = []
+    for uparts, mtext in reversed(processed_newest_first):
+        contents.append({'role': 'user', 'parts': uparts})
+        contents.append({'role': 'model', 'parts': [{'text': mtext}]})
+    return contents
+
+
+def record_turn(chat_id, topic, parent_turn_id, user_parts, model_text, bot_message_ids, *,
+                seed_turn=None, seed_message_id=None):
+    valid_ids = [mid for mid in (bot_message_ids or ()) if _positive_int(mid)]
+    if type(chat_id) is not int or topic is None or not model_text or not valid_ids:
+        return None
+    stored_parts = json.dumps(_compact_parts_for_storage(user_parts), ensure_ascii=False)
+    now = time.time()
+
+    def write(db):
+        initialize(db)
+        actual_parent = parent_turn_id
+        if actual_parent is None and seed_turn is not None:
+            seed_user, seed_model = seed_turn
+            cur = db.execute(
+                'INSERT INTO ask_turns(chat, topic, parent_turn, user_parts, model_text, created) VALUES (?,?,?,?,?,?)',
+                (chat_id, topic, None, json.dumps([{'text': seed_user}], ensure_ascii=False), seed_model[:32000], now - 1),
+            )
+            actual_parent = cur.lastrowid
+            if _positive_int(seed_message_id):
+                db.execute(
+                    'INSERT OR REPLACE INTO ask_bot_messages(chat, message_id, turn_id, created) VALUES (?,?,?,?)',
+                    (chat_id, seed_message_id, actual_parent, now - 1),
+                )
+        cur = db.execute(
+            'INSERT INTO ask_turns(chat, topic, parent_turn, user_parts, model_text, created) VALUES (?,?,?,?,?,?)',
+            (chat_id, topic, actual_parent, stored_parts, model_text[:64000], now),
+        )
+        turn_id = cur.lastrowid
+        db.executemany(
+            'INSERT OR REPLACE INTO ask_bot_messages(chat, message_id, turn_id, created) VALUES (?,?,?,?)',
+            [(chat_id, mid, turn_id, now) for mid in valid_ids],
+        )
+        return turn_id
+
+    try:
+        return c.retry_write(write)
+    except Exception:
+        logging.getLogger(__name__).warning('Could not persist /ask conversation turn')
+        return None
+
+
+def cleanup_sessions(now=None):
+    now = time.time() if now is None else now
+    cutoff = now - SESSION_TTL
+    try:
+        with c.db() as db:
+            initialize(db)
+            db.execute('DELETE FROM ask_turns WHERE created <= ?', (cutoff,))
+            db.execute('''DELETE FROM ask_turns WHERE id IN (
+                SELECT id FROM ask_turns ORDER BY id DESC LIMIT -1 OFFSET ?
+            )''', (MAX_STORED_TURNS,))
+    except sqlite3.OperationalError:
+        pass
+
+
 def gemini_payload(parts, *, instructions=INSTRUCTIONS, thinking_level=DEFAULT_THINKING_LEVEL,
-                   web_search=DEFAULT_WEB_SEARCH, model=DEFAULT_MODEL):
+                   web_search=DEFAULT_WEB_SEARCH, model=DEFAULT_MODEL, history_contents=()):
     if not isinstance(parts, list) or not parts:
         raise ValueError('Gemini parts required')
     level = effective_thinking_level(model, thinking_level)
     system_text = instructions + (WEB_SEARCH_NOTE if web_search else '')
     body = {
         'systemInstruction': {'parts': [{'text': system_text}]},
-        'contents': [{'role': 'user', 'parts': parts}],
+        'contents': [*list(history_contents), {'role': 'user', 'parts': parts}],
         'generationConfig': {
             'thinkingConfig': {'thinkingLevel': level, 'includeThoughts': False},
             'maxOutputTokens': 8192,
@@ -664,8 +869,8 @@ def request_gemini_answer(gemini_keys, payload, *, model=DEFAULT_MODEL, read_tim
 
 
 def ask_gemini(gemini_keys, *, user_text='', user_media=(), quoted_text='', quoted_media=(),
-               model=None, thinking_level=None, web_search=None, read_timeout=READ_TIMEOUT,
-               with_meta=False):
+               history_contents=(), model=None, thinking_level=None, web_search=None,
+               read_timeout=READ_TIMEOUT, with_meta=False, return_parts=False):
     cfg = load_settings()
     chosen_model = model if model is not None else cfg['model']
     chosen_level = thinking_level if thinking_level is not None else cfg['thinking_level']
@@ -681,17 +886,23 @@ def ask_gemini(gemini_keys, *, user_text='', user_media=(), quoted_text='', quot
         thinking_level=chosen_level,
         web_search=chosen_search,
         model=chosen_model,
+        history_contents=history_contents,
     )
     if with_meta:
-        return request_gemini_answer_with_meta(gemini_keys, payload, model=chosen_model, read_timeout=read_timeout)
-    return request_gemini_answer(gemini_keys, payload, model=chosen_model, read_timeout=read_timeout)
+        out, meta = request_gemini_answer_with_meta(gemini_keys, payload, model=chosen_model, read_timeout=read_timeout)
+        return (out, meta, parts) if return_parts else (out, meta)
+    out = request_gemini_answer(gemini_keys, payload, model=chosen_model, read_timeout=read_timeout)
+    return (out, parts) if return_parts else out
 
 
 def _send_result(result, telegram, reply, status_id):
+    sent_ids = []
     for chunk in reply_chunks(result):
         output = {'text': chunk, 'link_preview_options': {'is_disabled': True}}
         if status_id is None:
-            telegram('sendMessage', {**reply, **output})
+            sent = telegram('sendMessage', {**reply, **output})
+            if isinstance(sent, dict) and _positive_int(sent.get('message_id')):
+                sent_ids.append(sent['message_id'])
         else:
             if chunk != PROCESSING:
                 try:
@@ -699,8 +910,14 @@ def _send_result(result, telegram, reply, status_id):
                 except Exception as error:
                     if getattr(error, 'code', None) != 400:
                         raise
-                    telegram('sendMessage', {**reply, **output})
+                    sent = telegram('sendMessage', {**reply, **output})
+                    if isinstance(sent, dict) and _positive_int(sent.get('message_id')):
+                        sent_ids.append(sent['message_id'])
+                else:
+                    if _positive_int(status_id):
+                        sent_ids.append(status_id)
             status_id = None
+    return sent_ids
 
 
 def _group_bare_command_allowed(message, telegram):
@@ -714,12 +931,27 @@ def _group_bare_command_allowed(message, telegram):
     return any(item.get('command') in ('ask', 'translate') for item in commands)
 
 
+def _is_own_bot_reply(parent, bot_username):
+    if not parent or parent.get('from', {}).get('is_bot') is not True or parent.get('forward_origin'):
+        return False
+    if parent.get('text') in (PROMPT, translation_commands.PROMPT):
+        return False
+    sender_name = parent.get('from', {}).get('username', '')
+    if not sender_name:
+        return True
+    if bot_username is None:
+        return True
+    expected = bot_username() if callable(bot_username) else bot_username
+    return isinstance(expected, str) and expected.lower() == sender_name.lower()
+
+
 def handle(message, telegram, token, reply, *, bot_username=None, admitted=True, busy=False):
     if not c.get_setting('enabled', False) or not eligible(message):
         return False
     match = command(message)
     responding = prompt_reply(message)
-    if not match and not responding and message.get('_kind') != 'ask':
+    continuing_direct = False if (match or responding) else session_reply(message)
+    if not match and not responding and not continuing_direct and message.get('_kind') != 'ask':
         return False
     if match and message['chat']['type'] in ('group', 'supergroup') and match[1] is None:
         if not _group_bare_command_allowed(message, telegram):
@@ -740,20 +972,53 @@ def handle(message, telegram, token, reply, *, bot_username=None, admitted=True,
     raw_user = message.get('text') or message.get('caption') or ''
     user_text = raw_user[match.end():].strip() if match else raw_user.strip()
 
+    chat_id = message['chat']['id']
+    topic = _topic_id(message)
+    if topic is None:
+        topic = 0
+
     quoted_text = ''
     parent = {} if responding else _safe_reply_parent(message)
     quote = {} if responding else message.get('quote')
     q_text = command_reply.quote_text(quote).strip() if isinstance(quote, dict) else ''
     is_manual_quote = isinstance(quote, dict) and quote.get('is_manual') is True
 
+    parent_turn_id = None
+    history_contents = []
+    seed_turn = None
+    seed_message_id = None
+    continuing_session = False
+
     if parent:
-        p_text = (parent.get('text') or parent.get('caption') or '').strip()
-        quoted_text = q_text if (is_manual_quote and q_text) else (p_text or q_text)
-    elif q_text:
-        quoted_text = q_text
+        parent_mid = parent.get('message_id')
+        parent_turn_id = session_turn_id(chat_id, topic, parent_mid)
+        if parent_turn_id is not None:
+            history_contents = load_session_history(chat_id, topic, parent_turn_id)
+            continuing_session = bool(history_contents)
+        elif match and _is_own_bot_reply(parent, bot_username):
+            prior_bot_text = (parent.get('text') or parent.get('caption') or '').strip()
+            if prior_bot_text:
+                seed_turn = ('(Earlier prompt)', prior_bot_text)
+                seed_message_id = parent_mid
+                history_contents = [
+                    {'role': 'user', 'parts': [{'text': '(Earlier prompt)'}]},
+                    {'role': 'model', 'parts': [{'text': prior_bot_text}]},
+                ]
+                continuing_session = True
+
+    if continuing_session:
+        # The full assistant message is already in history_contents; only pass a quoted excerpt if manually highlighted.
+        if is_manual_quote and q_text:
+            quoted_text = q_text
+    else:
+        if parent:
+            p_text = (parent.get('text') or parent.get('caption') or '').strip()
+            quoted_text = q_text if (is_manual_quote and q_text) else (p_text or q_text)
+        elif q_text:
+            quoted_text = q_text
 
     try:
-        quoted_specs = _resolve_attachments(parent) if parent else []
+        quoted_specs = [] if continuing_session else (_resolve_attachments(parent) if parent else [])
         user_specs = _resolve_attachments(message)
     except UnsupportedMedia:
         telegram('sendMessage', {**reply, 'text': UNSUPPORTED_MEDIA})
@@ -766,9 +1031,9 @@ def handle(message, telegram, token, reply, *, bot_username=None, admitted=True,
         return True
 
     if not user_text and not user_specs and not quoted_text and not quoted_specs:
-        if (not responding and not message.get('reply_to_message') and 'quote' not in message
-                and not message.get('external_reply') and not has_media_field(message)
-                and message.get('text')):
+        if (not responding and not continuing_session and not message.get('reply_to_message')
+                and 'quote' not in message and not message.get('external_reply')
+                and not has_media_field(message) and message.get('text')):
             sent = telegram('sendMessage', {**reply, 'text': PROMPT, 'reply_markup': {
                 'force_reply': True, 'selective': True, 'input_field_placeholder': '輸入問題或附上媒體'}})
             _prompts[_receipt(message, sent['message_id'])] = time.monotonic() + 600
@@ -784,6 +1049,8 @@ def handle(message, telegram, token, reply, *, bot_username=None, admitted=True,
             return True
 
     status_id = telegram('sendMessage', {**reply, 'text': PROCESSING})['message_id']
+    succeeded = False
+    current_user_parts = None
     try:
         key_bundle = c.rpc(c.SECRET_SOCKET, '/translation/keys')
         gemini_keys = key_bundle.get('gemini_keys', [])
@@ -805,13 +1072,16 @@ def handle(message, telegram, token, reply, *, bot_username=None, admitted=True,
                 loaded = fetch_media(spec, telegram, token, budget_remaining=budget)
                 budget -= loaded['size']
                 user_media.append(loaded)
-            result = ask_gemini(
+            result, current_user_parts = ask_gemini(
                 gemini_keys,
                 user_text=user_text,
                 user_media=user_media,
                 quoted_text=quoted_text,
                 quoted_media=quoted_media,
+                history_contents=history_contents,
+                return_parts=True,
             )
+            succeeded = True
     except MediaTooLarge:
         result = TOO_LARGE
     except UnsupportedMedia:
@@ -824,5 +1094,16 @@ def handle(message, telegram, token, reply, *, bot_username=None, admitted=True,
         logging.getLogger(__name__).warning('Telegram /ask Gemini request failed')
         result = FAILED
 
-    _send_result(result, telegram, reply, status_id)
+    sent_ids = _send_result(result, telegram, reply, status_id)
+    if succeeded and current_user_parts and sent_ids:
+        record_turn(
+            chat_id,
+            topic,
+            parent_turn_id,
+            current_user_parts,
+            result,
+            sent_ids,
+            seed_turn=seed_turn,
+            seed_message_id=seed_message_id,
+        )
     return True

@@ -403,3 +403,68 @@ class ProviderLoginReplacementTests(unittest.TestCase):
         self.assertEqual(secrets.request(0, {'op': 'replace', 'credentials': payload}, None), {'ok': True})
         got = self.broker('get')
         self.assertEqual([k['id'] for k in got['gemini_keys']], ['g-main', 'g-sub'])
+
+    def test_takaneko_multiline_wysiwyg_translation_preserves_exact_line_and_paragraph_breaks(self):
+        from takaneko_telegram import takaneko_content as content
+
+        # Mirrors Fanclub WYSIWYG <p>/<p>&nbsp;</p>/<hr>/<span> posts without inline <b> tags
+        # where multi-line plain text previously collapsed into a single JSON segment n0.
+        wysiwyg_html = (
+            '<div class="body-section body-wysiwyg">'
+            '<p>{{nickname}} へ！！！</p>'
+            '<p>&nbsp;</p>'
+            '<p><span class="s1">今日ね早く目が覚めたから</span></p>'
+            '<p><span class="s1">朝マック食べたよ🍔</span></p>'
+            '<p>&nbsp;</p>'
+            '<hr>'
+            '<p>&nbsp;</p>'
+            '<p>またあしたね！<b>おやすみ</b>！！</p>'
+            '</div>'
+        )
+        detail = {
+            'id': 'notification:linebreak-fixture',
+            'title': 'やぽ🎤',
+            'author_name': '松本ももな',
+            'published': 1700000000,
+            'html': wysiwyg_html,
+        }
+        seen_segments = []
+
+        def gemini_structured(url, json=None, headers=None, **kwargs):
+            segs = __import__('json').loads(json['contents'][0]['parts'][0]['text'])['segments']
+            seen_segments.extend(segs)
+            table = {
+                '{{nickname}} へ！！！': '給 {{nickname}} ！！！',
+                '今日ね早く目が覚めたから': '今天呀，因為很早就醒了\\n',
+                '朝マック食べたよ🍔': '所以吃了麥當勞早餐唷🍔\n',
+                'またあしたね！': '明天見囉！',
+                'おやすみ': '晚安',
+                '！！': '！！',
+            }
+            out = [{'id': item['id'], 'text': table[item['text']]} for item in segs]
+            resp = Mock(status_code=200)
+            resp.json.return_value = {
+                'candidates': [{
+                    'finishReason': 'STOP',
+                    'content': {'parts': [{'text': __import__('json').dumps({'translations': out}, ensure_ascii=False)}]},
+                }],
+            }
+            return resp
+
+        creds = {'gemini_keys': [{'id': 'g1', 'key': 'AIzaCarbonKey', 'enabled': True}]}
+        blocks = content.article_blocks(detail, creds, request=gemini_structured)
+        self.assertEqual(
+            [seg['text'] for seg in seen_segments],
+            ['{{nickname}} へ！！！', '今日ね早く目が覚めたから', '朝マック食べたよ🍔', 'またあしたね！', 'おやすみ', '！！'],
+        )
+        self.assertTrue(all('\n' not in seg['text'] for seg in seen_segments))
+
+        rendered = blocks[0]['html']
+        jp_body = rendered.split('\n日文：\n', 1)[1].split('\n\n----------\n中文：\n', 1)[0]
+        zh_body = rendered.split('\n\n----------\n中文：\n', 1)[1]
+        self.assertNotIn('\\n', zh_body)
+        self.assertEqual(jp_body.count('\n'), zh_body.count('\n'))
+        self.assertEqual(
+            zh_body,
+            '給 {{nickname}} ！！！\n \n今天呀，因為很早就醒了\n所以吃了麥當勞早餐唷🍔\n \n \n明天見囉！<b>晚安</b>！！',
+        )

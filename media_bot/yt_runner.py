@@ -86,6 +86,7 @@ def run(payload):
     stream_bytes={}
     reserved=False
     allow_cdn_failover=False
+    bili_risk={'cookies': bilibili.cached_risk_cookies() if bili else None}
     result={'engine':'yt-dlp','code':1,'retry_at':0,'auth_required':False,
             'files':[],'failure':'','http_errors':[],'cookie_used':bool(cookies),
             'started':time.time(),'requests':0,'media_attempts':0,'sleep_seconds':0,'wait_reason':''}
@@ -142,7 +143,13 @@ def run(payload):
             return super().process_info(info)
         def urlopen(self,request):
             result['requests']+=1
-            try:response=bilibili.open_request(request,cookies) if bili else super().urlopen(request)
+            try:
+                if bili:
+                    response=(bilibili.open_request(request,cookies,risk_cookies=bili_risk['cookies'])
+                              if bili_risk['cookies'] is not None
+                              else bilibili.open_request(request,cookies))
+                else:
+                    response=super().urlopen(request)
             except HTTPError as error:
                 record_http(error.response);raise
             record_http(response)
@@ -261,7 +268,9 @@ def run(payload):
                         result['failure']='network_error'
                         raise StopCapture()
                     result['login_verified']=True
-                downloader.add_info_extractor(bilibili.extractor(result['login_verified'],page))
+                downloader.add_info_extractor(
+                    bilibili.extractor(result['login_verified'],page,cookies=cookies,risk_state=bili_risk)
+                )
                 raw=downloader.extract_info(url,download=False,process=False,ie_key='BiliBili')
                 video_id=bilibili.validate_info(raw,requested,page)
                 bilibili.mark_resolution(raw['formats'])

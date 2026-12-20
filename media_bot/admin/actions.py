@@ -56,6 +56,7 @@ ACTIONS = {
     'account': ('accounts', '', 'Account pool updated.'),
     'instagram-pause': ('accounts', 'instagram', 'Instagram pause updated.'),
     'instagram-cancel-cooldown': ('accounts', 'instagram', 'Instagram cooldown cancelled.'),
+    'bilibili-cancel-cooldown': ('accounts', 'bilibili', 'Bilibili cooldown cancelled.'),
     'pool-check': ('accounts', '', 'Download check queued.'),
     'api-key': ('keys', 'translation-keys', 'Translation keys updated.'),
     'translation-test': ('keys', 'translation-test', 'Translation test complete.'),
@@ -82,6 +83,8 @@ def destination(route, form):
     page, anchor, _ = ACTIONS.get(action, ('', '', ''))
     if route in ('instagram-pause', 'instagram-cancel-cooldown'):
         return accounts_path('instagram', general=True)
+    if route == 'bilibili-cancel-cooldown':
+        return accounts_path('bilibili', general=True)
     if route in ('maintenance/approve', 'maintenance/revoke'):
         platform = form.get('platform')
         return accounts_path(platform if platform in accounts.PLATFORMS else 'instagram', general=True)
@@ -193,6 +196,14 @@ def manage(route, form):
             raise FormError('Reload Instagram settings to get the current cooldown.') from None
         if not cleared:
             raise FormConflict('The cooldown changed. Return to Instagram settings to see its current status.')
+    elif route=='bilibili-cancel-cooldown':
+        from .. import bilibili
+        try:
+            cleared = bilibili.clear_cooldown(form.get('until', ''))
+        except ValueError:
+            raise FormError('Reload Bilibili settings to get the current cooldown.') from None
+        if not cleared:
+            raise FormConflict('The cooldown changed. Return to Bilibili settings to see its current status.')
     elif route=='account':
         if form.get('action') not in (
             'save', 'import-cookies', 'save-cookies-only', 'restore-cookies', 'use-imported-cookies',
@@ -238,6 +249,9 @@ def manage(route, form):
             from .. import account_usage
             account_usage.purge(payload['platform'], payload['id'])
         if payload['action'] in ('save','enable','primary'):
+            if form.get('platform') == 'bilibili' and payload['action'] in ('save', 'enable'):
+                from .. import bilibili
+                bilibili.clear_cooldown()
             resume_accounts(form['platform'],result.get('id',''))
     elif route.startswith('pool-check/'):
         platform = route[len('pool-check/'):]

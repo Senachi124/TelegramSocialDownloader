@@ -240,8 +240,9 @@ def _account_edit(platform, entry, item=None):
     if platform == 'youtube':
         hint = 'Paste a Netscape cookies.txt export or upload the file below.'
     elif platform == 'bilibili':
-        hint = ('Paste a Bilibili Cookie header or upload a secure .bilibili.com cookies.txt export. '
-                'Only SESSDATA is used. Test a video URL to verify sign-in.')
+        hint = ('Paste a Bilibili Cookie header or upload a .bilibili.com cookies.txt export '
+                '(SESSDATA plus optional browser risk cookies such as buvid3/buvid4/bili_ticket). '
+                'Test a video URL to verify sign-in.')
     elif platform == 'instagram':
         hint = 'Paste a Cookie header or select a Netscape cookies.txt file.'
     elif platform == 'twitter':
@@ -679,6 +680,22 @@ def _instagram_status(items, hidden, cooldown, health, checks):
     return section
 
 
+def _bilibili_status(hidden, cooldown):
+    until, _ = cooldown
+    refresh = escape(c.BASE + accounts_path('bilibili', general=True, refresh=True), quote=True)
+    section = '<h3>Request cooldown</h3>'
+    actions = f'<a class="refresh-link" href="{refresh}">Refresh now</a>'
+    if until > time.time():
+        section += ('<p class="callout">Bilibili requests are paused until at least '
+                    + account_maintenance.date(until) + '.</p>')
+        actions += form('bilibili-cancel-cooldown', hidden + hidden_field('until', until),
+                        button('Cancel cooldown', kind='secondary'))
+    else:
+        section += '<p>No active Bilibili cooldown.</p>'
+    section += f'<div class="actions">{actions}</div>'
+    return section
+
+
 def _platform_settings(platform, pool, hidden, prefix, status):
     from .. import features
     from . import maintenance_console
@@ -729,20 +746,26 @@ def pools(hidden, selected_platform=None, scope=''):
                  f'<nav class="account-tabs" aria-label="Account platforms">{platform_tabs}</nav>')
     pause = ''
     cooldown = (0, '')
-    if platform == 'instagram':
+    if platform in ('instagram', 'bilibili'):
         cooldown = c.platform_cooldown(platform)
         until, _ = cooldown
         if not general and until > time.time():
             url = escape(c.BASE + accounts_path(platform, general=True), quote=True)
-            pause = ('<p class="callout">Instagram requests are paused until at least ' + account_maintenance.date(until)
-                     + f'. <a href="{url}">View Instagram settings</a></p>')
+            label_name = accounts.LABELS[platform]
+            pause = (f'<p class="callout">{label_name} requests are paused until at least ' + account_maintenance.date(until)
+                     + f'. <a href="{url}">View {label_name} settings</a></p>')
     items = pool['items']
     health, checks = {}, {}
     if items and (not general or platform == 'instagram'):
         health = {(row['platform'], row['id']): row for row in account_maintenance.list_accounts(data)}
         checks = login_health.check_requests()
     if general:
-        status = _instagram_status(items, hidden, cooldown, health, checks) if platform == 'instagram' else ''
+        if platform == 'instagram':
+            status = _instagram_status(items, hidden, cooldown, health, checks)
+        elif platform == 'bilibili':
+            status = _bilibili_status(hidden, cooldown)
+        else:
+            status = ''
         return workspace + _platform_settings(platform, pool, hidden, prefix, status) + '</div>'
 
     from .. import features

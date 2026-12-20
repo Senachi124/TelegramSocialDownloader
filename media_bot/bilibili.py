@@ -1,19 +1,53 @@
 """Single-video Bilibili policy. Login material stays out of yt-dlp's cookie jar."""
 import gzip
+import hashlib
+import hmac
 import http.client
 import io
 import json
 import math
+import os
 import re
+import secrets
 import time
+import uuid
 import zlib
-from urllib.parse import parse_qs, urljoin, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urljoin, urlsplit
 
 BV = r'BV[0-9A-Za-z]{10}'
 VIDEO = re.compile(r'/video/(' + BV + r'|av[1-9][0-9]{0,18})/?')
 SHARE_VIDEO = re.compile(r'/(?:s/)?video/(' + BV + r'|av[1-9][0-9]{0,18})/?')
 SHORT_HOSTS = frozenset({'b23.tv', 'bili2233.cn'})
 NAV = 'https://api.bilibili.com/x/web-interface/nav'
+WBI_VIEW = 'https://api.bilibili.com/x/web-interface/wbi/view'
+FINGER_SPI = 'https://api.bilibili.com/x/frontend/finger/spi'
+GEN_TICKET = 'https://api.bilibili.com/bapis/bilibili.api.ticket.v1.Ticket/GenWebTicket'
+EXCLIMB = 'https://api.bilibili.com/x/internal/gaia-gateway/ExClimbWuzhi'
+DEFAULT_UA = (
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+    'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
+)
+# Public Bilibili web-client constant used to sign anonymous GenWebTicket timestamps.
+_TICKET_HMAC_KEY = b'XgwSnGZ1p'
+WBI_TTL = 30 * 60
+TICKET_TTL = 3 * 24 * 3600
+_WBI_MIXIN_TAB = (
+    46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35,
+    27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13,
+    37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4,
+    22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52,
+)
+AUX_COOKIES = frozenset({
+    'bili_jct', 'DedeUserID', 'DedeUserID__ckMd5', 'sid',
+    'buvid3', 'buvid4', 'buvid_fp', 'b_nut', 'b_lsid', '_uuid',
+    'bili_ticket', 'bili_ticket_expires', 'CURRENT_FNVAL', 'CURRENT_QUALITY',
+})
+ALLOWED_COOKIES = frozenset({'SESSDATA'}) | AUX_COOKIES
+_COOKIE_ORDER = (
+    'SESSDATA', 'bili_jct', 'DedeUserID', 'DedeUserID__ckMd5', 'sid',
+    '_uuid', 'b_lsid', 'b_nut', 'buvid_fp', 'buvid3', 'buvid4',
+    'bili_ticket', 'bili_ticket_expires', 'CURRENT_FNVAL', 'CURRENT_QUALITY',
+)
 CDN_SUFFIXES = ('.bilivideo.com', '.bilivideo.cn', '.hdslb.com')
 MAX_METADATA = 8 * 1024 * 1024
 COOKIE_ERROR = '請提供有效的 Bilibili 登入 Cookie。'
@@ -44,15 +78,27 @@ def canonical(parts):
     return 'https://www.bilibili.com/video/' + match[1] + suffix
 
 
+def _valid_cookie_value(name, value):
+    if not isinstance(value, str) or re.search(r'%(?![A-Fa-f0-9]{2})', value):
+        return False
+    if name == 'SESSDATA':
+        return bool(re.fullmatch(r'[A-Za-z0-9._~%*+=/-]{1,4096}', value))
+    if name in AUX_COOKIES:
+        return bool(re.fullmatch(r'[A-Za-z0-9._~%*+=/:-]{1,4096}', value))
+    return False
+
+
 def _session(cookies):
-    # This read-only extractor never needs a CSRF token, user ID or tracking ID.
-    if not isinstance(cookies, dict) or set(cookies) - {'SESSDATA', 'expires'}:
+    # Require a valid SESSDATA while permitting scoped .bilibili.com risk/browser cookies.
+    if not isinstance(cookies, dict) or set(cookies) - (ALLOWED_COOKIES | {'expires'}):
         raise LoginExpired(COOKIE_ERROR)
     value, expiry = cookies.get('SESSDATA'), cookies.get('expires', 0)
-    if (not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9._~%+=/-]{1,4096}', value)
-            or re.search(r'%(?![A-Fa-f0-9]{2})', value)
+    if (not _valid_cookie_value('SESSDATA', value)
             or type(expiry) is not int or (expiry and expiry <= time.time())):
         raise LoginExpired(COOKIE_ERROR)
+    for name, item in cookies.items():
+        if name not in ('SESSDATA', 'expires') and not _valid_cookie_value(name, item):
+            raise LoginExpired(COOKIE_ERROR)
     return value
 
 
@@ -60,8 +106,9 @@ def parse_cookies(text):
     if not isinstance(text, str) or len(text) > 131072 or '\x00' in text:
         raise ValueError(COOKIE_ERROR)
     cookies = {}
+    aux = {}
 
-    def add(value, expiry=0):
+    def add_sessdata(value, expiry=0):
         item = {'SESSDATA': value}
         if expiry:
             item['expires'] = expiry
@@ -70,7 +117,15 @@ def parse_cookies(text):
             raise ValueError(COOKIE_ERROR)
         cookies.update(item)
 
+    def add_aux(name, value):
+        if not _valid_cookie_value(name, value):
+            raise ValueError(COOKIE_ERROR)
+        if name in aux and aux[name] != value:
+            raise ValueError(COOKIE_ERROR)
+        aux[name] = value
+
     if '\t' in text:
+        now = time.time()
         for line in text.splitlines():
             if line.startswith('#HttpOnly_'):
                 line = line[10:]
@@ -80,13 +135,24 @@ def parse_cookies(text):
             if len(fields) != 7:
                 raise ValueError(COOKIE_ERROR)
             domain, subdomains, path, secure, expiry, name, value = fields
-            if name != 'SESSDATA':
+            if name not in ALLOWED_COOKIES:
                 continue
             # A host-only export cannot authorize both www and api.
             if (domain.lower() != '.bilibili.com' or subdomains != 'TRUE' or path != '/'
-                    or secure != 'TRUE' or not re.fullmatch(r'[0-9]{1,12}', expiry)):
+                    or not re.fullmatch(r'[0-9]{1,12}', expiry)):
                 raise ValueError(COOKIE_ERROR)
-            add(value, int(expiry))
+            exp = int(expiry)
+            if name == 'SESSDATA':
+                if secure != 'TRUE':
+                    raise ValueError(COOKIE_ERROR)
+                add_sessdata(value, exp)
+            else:
+                if secure not in ('TRUE', 'FALSE'):
+                    raise ValueError(COOKIE_ERROR)
+                if exp and exp <= now:
+                    continue
+                if _valid_cookie_value(name, value):
+                    aux[name] = value
     else:
         text = text.strip()
         if text.lower().startswith('cookie:'):
@@ -101,7 +167,11 @@ def parse_cookies(text):
                     'domain', 'path', 'expires', 'max-age', 'sessionid', 'auth_token', 'sapisid'):
                 raise ValueError(COOKIE_ERROR)
             if name == 'SESSDATA':
-                add(value)
+                add_sessdata(value)
+            elif name in AUX_COOKIES:
+                add_aux(name, value)
+    _session(cookies)
+    cookies.update(aux)
     _session(cookies)
     return cookies
 
@@ -113,7 +183,10 @@ def _origin(parts):
         raise ValueError('Invalid HTTPS destination')
     if host == 'www.bilibili.com' and VIDEO.fullmatch(parts.path):
         return 'page'
-    if host == 'api.bilibili.com' and parts.path.startswith('/x/'):
+    if host == 'api.bilibili.com' and (
+        parts.path.startswith('/x/')
+        or parts.path == '/bapis/bilibili.api.ticket.v1.Ticket/GenWebTicket'
+    ):
         return 'api'
     if host.endswith(CDN_SUFFIXES) or host == 'upos-hz-mirrorakam.akamaized.net':
         return 'media'
@@ -241,7 +314,254 @@ def _metadata_response(raw, url):
         raw.close()
 
 
-def open_request(request, cookies):
+def _client_state_path():
+    from . import core
+    root = getattr(core, 'DATA', None)
+    if not root or not root.is_dir() or root.is_symlink():
+        return None
+    return root / 'bilibili_client_state.json'
+
+
+def _load_client_state():
+    path = _client_state_path()
+    if path is None or path.is_symlink() or not path.is_file():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding='utf-8'))
+        return raw if isinstance(raw, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_client_state(updates):
+    path = _client_state_path()
+    if path is None or not isinstance(updates, dict):
+        return
+    merged = {**_load_client_state(), **updates}
+    tmp = path.with_name(f'.bilibili_client_state.{secrets.token_hex(8)}.tmp')
+    try:
+        with tmp.open('x', encoding='utf-8') as stream:
+            os.chmod(tmp, 0o600)
+            json.dump(merged, stream, sort_keys=True)
+        tmp.replace(path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+
+
+def _extract_mixin_key(img_url, sub_url):
+    if not isinstance(img_url, str) or not isinstance(sub_url, str):
+        return ''
+    img_key = img_url.rsplit('/', 1)[-1].split('.', 1)[0]
+    sub_key = sub_url.rsplit('/', 1)[-1].split('.', 1)[0]
+    combined = img_key + sub_key
+    if len(combined) < 64 or not re.fullmatch(r'[A-Za-z0-9_-]{64,128}', combined):
+        return ''
+    return ''.join(combined[idx] for idx in _WBI_MIXIN_TAB[:32])
+
+
+def cache_wbi_from_nav(nav_data):
+    if not isinstance(nav_data, dict):
+        return ''
+    wbi = nav_data.get('wbi_img') if isinstance(nav_data.get('wbi_img'), dict) else nav_data
+    img_url = wbi.get('img_url') or wbi.get('img')
+    sub_url = wbi.get('sub_url') or wbi.get('sub')
+    mixin = _extract_mixin_key(img_url, sub_url)
+    if mixin:
+        _save_client_state({'wbi_key': mixin, 'wbi_ts': time.time()})
+    return mixin
+
+
+def cached_wbi_key():
+    state = _load_client_state()
+    key = state.get('wbi_key')
+    ts = state.get('wbi_ts')
+    if (isinstance(key, str) and len(key) == 32 and re.fullmatch(r'[A-Za-z0-9_-]{32}', key)
+            and isinstance(ts, (int, float)) and 0 < time.time() - ts < WBI_TTL):
+        return key, float(ts)
+    return '', 0.0
+
+
+def sign_wbi_params(params, mixin_key, *, now=None):
+    stamped = {str(k): re.sub(r"[!'()*]", '', str(v)) for k, v in params.items()}
+    stamped['wts'] = str(int(now if now is not None else time.time()))
+    ordered = sorted(stamped.items())
+    encoded = urlencode(ordered, quote_via=quote)
+    digest = hashlib.md5((encoded + mixin_key).encode('utf-8')).hexdigest()
+    return dict(ordered, w_rid=digest)
+
+
+def _seed_local_risk_cookies(state=None, *, now_ms=None):
+    state = state if isinstance(state, dict) else {}
+    ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    sec_str = str(ms // 1000)
+    client_uuid = state.get('_uuid')
+    if not _valid_cookie_value('_uuid', client_uuid):
+        client_uuid = f'{str(uuid.uuid4()).upper()}{ms % 100000:05d}infoc'
+    b_nut = state.get('b_nut')
+    if not _valid_cookie_value('b_nut', b_nut):
+        b_nut = sec_str
+    buvid_fp = state.get('buvid_fp')
+    if not _valid_cookie_value('buvid_fp', buvid_fp):
+        buvid_fp = hashlib.md5((DEFAULT_UA + '|bilibili-fp').encode('utf-8')).hexdigest()
+    b_lsid = f'{secrets.token_hex(4).upper()}_{ms:X}'
+    out = {
+        '_uuid': client_uuid,
+        'b_lsid': b_lsid,
+        'b_nut': b_nut,
+        'buvid_fp': buvid_fp,
+        'CURRENT_FNVAL': '4048',
+        'CURRENT_QUALITY': '0',
+    }
+    for key in ('buvid3', 'buvid4', 'bili_ticket', 'bili_ticket_expires'):
+        val = state.get(key)
+        if _valid_cookie_value(key, val):
+            out[key] = val
+    return out
+
+
+def cached_risk_cookies():
+    state = _load_client_state()
+    if not state:
+        return None
+    exp = int(state.get('bili_ticket_expires') or 0) if str(state.get('bili_ticket_expires', '')).isdigit() else 0
+    seeded = _seed_local_risk_cookies(state)
+    if exp and exp <= time.time():
+        seeded.pop('bili_ticket', None)
+        seeded.pop('bili_ticket_expires', None)
+    return seeded
+
+
+def _api_json_request(method, url, *, cookie_hdr='', body=b'', content_type=''):
+    from . import core
+    parts = urlsplit(url)
+    if _origin(parts) != 'api':
+        raise ValueError('Unexpected Bilibili API bootstrap URL')
+    headers = {
+        'User-Agent': DEFAULT_UA,
+        'Accept': 'application/json, text/plain, */*',
+        'Accept-Encoding': 'identity',
+        'Connection': 'close',
+        'Referer': 'https://www.bilibili.com/',
+        'Origin': 'https://www.bilibili.com',
+    }
+    if cookie_hdr:
+        headers['Cookie'] = cookie_hdr
+    if method == 'POST':
+        headers['Content-Length'] = str(len(body))
+        if content_type:
+            headers['Content-Type'] = content_type
+    conn = core.public_https(parts.hostname, timeout=10)
+    try:
+        target = parts.path + ('?' + parts.query if parts.query else '')
+        conn.request(method, target, body=body if method == 'POST' else None, headers=headers)
+        raw = conn.getresponse()
+        resp = _metadata_response(raw, url)
+        try:
+            if resp.status != 200:
+                return None
+            return json.loads(resp.read(MAX_METADATA))
+        finally:
+            resp.close()
+    finally:
+        conn.close()
+
+
+def ensure_risk_cookies(*, user_cookies=None, force=False):
+    """Ensure browser-consistent Bilibili risk cookies (buvid3/buvid4/bili_ticket)."""
+    user_cookies = user_cookies if isinstance(user_cookies, dict) else {}
+    state = _load_client_state()
+    risk = _seed_local_risk_cookies(state)
+    if not force and user_cookies.get('buvid3') and user_cookies.get('bili_ticket'):
+        return risk
+    exp_raw = risk.get('bili_ticket_expires', '0')
+    exp = int(exp_raw) if exp_raw.isdigit() else 0
+    has_buvid = bool(user_cookies.get('buvid3') or risk.get('buvid3'))
+    has_ticket = bool(user_cookies.get('bili_ticket') or (risk.get('bili_ticket') and time.time() < exp - 3600))
+    if not force and has_buvid and has_ticket:
+        return risk
+
+    changed = False
+    try:
+        spi = _api_json_request('GET', FINGER_SPI, cookie_hdr=cookie_header({}, risk))
+        spi_data = spi.get('data') if isinstance(spi, dict) and spi.get('code') == 0 else None
+        if isinstance(spi_data, dict):
+            b3, b4 = spi_data.get('b_3'), spi_data.get('b_4')
+            if _valid_cookie_value('buvid3', b3):
+                risk['buvid3'] = b3
+                changed = True
+            if _valid_cookie_value('buvid4', b4):
+                risk['buvid4'] = b4
+                changed = True
+    except Exception:
+        pass
+
+    try:
+        ts = int(time.time())
+        hexsign = hmac.new(_TICKET_HMAC_KEY, f'ts{ts}'.encode('ascii'), hashlib.sha256).hexdigest()
+        t_url = f'{GEN_TICKET}?key_id=ec02&hexsign={hexsign}&context%5Bts%5D={ts}&csrf='
+        t_res = _api_json_request(
+            'POST', t_url, cookie_hdr=cookie_header({}, risk),
+            body=b'', content_type='application/x-www-form-urlencoded',
+        )
+        t_data = t_res.get('data') if isinstance(t_res, dict) and t_res.get('code') == 0 else None
+        if isinstance(t_data, dict):
+            ticket = t_data.get('ticket')
+            created = t_data.get('created_at') if isinstance(t_data.get('created_at'), int) else ts
+            ttl = t_data.get('ttl') if isinstance(t_data.get('ttl'), int) and t_data.get('ttl') > 0 else TICKET_TTL
+            exp_str = str(created + ttl)
+            if _valid_cookie_value('bili_ticket', ticket) and _valid_cookie_value('bili_ticket_expires', exp_str):
+                risk['bili_ticket'] = ticket
+                risk['bili_ticket_expires'] = exp_str
+                changed = True
+            if isinstance(t_data.get('nav'), dict):
+                cache_wbi_from_nav(t_data['nav'])
+    except Exception:
+        pass
+
+    if changed and risk.get('buvid3'):
+        try:
+            ack = json.dumps({
+                'payload': {
+                    '3064': 1,
+                    '5062': str(int(time.time() * 1000)),
+                    '03bf': 'https://www.bilibili.com/',
+                    '39c8': '333.999.fp.risk',
+                    'df35': risk['_uuid'],
+                    '07a4': 'zh-CN',
+                },
+            }).encode('utf-8')
+            _api_json_request(
+                'POST', EXCLIMB, cookie_hdr=cookie_header({}, risk),
+                body=ack, content_type='application/json',
+            )
+        except Exception:
+            pass
+
+    if changed:
+        persist = {k: risk[k] for k in ('_uuid', 'b_nut', 'buvid_fp', 'buvid3', 'buvid4', 'bili_ticket', 'bili_ticket_expires') if k in risk}
+        _save_client_state(persist)
+    return risk
+
+
+def cookie_header(cookies, risk_cookies=None):
+    merged = {}
+    if isinstance(risk_cookies, dict):
+        for name, value in risk_cookies.items():
+            if name in AUX_COOKIES and _valid_cookie_value(name, value):
+                merged[name] = value
+    if cookies:
+        _session(cookies)
+        for name, value in cookies.items():
+            if name in ALLOWED_COOKIES:
+                merged[name] = value
+    if not merged:
+        return ''
+    ordered = [f'{k}={merged[k]}' for k in _COOKIE_ORDER if k in merged]
+    ordered.extend(f'{k}={v}' for k, v in merged.items() if k not in _COOKIE_ORDER)
+    return '; '.join(ordered)
+
+
+def open_request(request, cookies, *, risk_cookies=None):
     """GET over pinned HTTPS. Rebuild the headers on every hop, ignoring Set-Cookie."""
     from yt_dlp.networking import Response
     from yt_dlp.utils.networking import std_headers
@@ -251,11 +571,14 @@ def open_request(request, cookies):
     if request.method != 'GET':
         raise ValueError('Unexpected Bilibili request')
     origin = _origin(urlsplit(url))
-    for _ in range(6):
+    active_risk = risk_cookies
+    retried_risk = False
+    hop = 0
+    while hop < 6:
         parts = urlsplit(url)
         if _origin(parts) != origin:
             raise ValueError('Unexpected Bilibili redirect')
-        headers = {'User-Agent': request.headers.get('User-Agent') or std_headers['User-Agent'],
+        headers = {'User-Agent': request.headers.get('User-Agent') or std_headers.get('User-Agent') or DEFAULT_UA,
                    'Accept-Encoding': 'identity', 'Connection': 'close',
                    'Referer': 'https://www.bilibili.com/'}
         if origin in ('api', 'media'):
@@ -263,8 +586,10 @@ def open_request(request, cookies):
         for name in ('Accept', 'Accept-Language', 'Origin', 'Range', 'Referer'):
             if request.headers.get(name):
                 headers[name] = request.headers[name]
-        if cookies and origin != 'media':
-            headers['Cookie'] = 'SESSDATA=' + _session(cookies)
+        if origin != 'media' and (cookies or active_risk):
+            hdr = cookie_header(cookies, active_risk)
+            if hdr:
+                headers['Cookie'] = hdr
         conn = core.public_https(parts.hostname, timeout=30)
         handed_off = False
         try:
@@ -276,6 +601,7 @@ def open_request(request, cookies):
                 if origin == 'api' or not location:
                     raise ValueError('Unexpected API redirect')
                 url = urljoin(url, location)
+                hop += 1
                 continue
             if origin == 'media':
                 if not 200 <= raw.status < 300:
@@ -287,6 +613,14 @@ def open_request(request, cookies):
                 return Response(stream, url, raw.headers, raw.status)
             response = _metadata_response(raw, url)
             if not 200 <= raw.status < 300:
+                if (active_risk is not None and not retried_risk
+                        and (raw.status == 412 or 500 <= raw.status <= 599)
+                        and not response.headers.get('Retry-After')):
+                    response.close()
+                    retried_risk = True
+                    active_risk = ensure_risk_cookies(user_cookies=cookies, force=True)
+                    time.sleep(0.6)
+                    continue
                 raise HTTPError(response)
             return response
         except (OSError, http.client.HTTPException) as exc:
@@ -311,11 +645,44 @@ def verify_login(downloader, cookies):
     finally:
         response.close()
     code = data.get('code')
-    logged_in = data['data'].get('isLogin') if isinstance(data.get('data'), dict) else None
+    nav_payload = data.get('data') if isinstance(data.get('data'), dict) else None
+    logged_in = nav_payload.get('isLogin') if nav_payload else None
     if type(code) is int and (code == -101 or (code == 0 and logged_in is False)):
         raise LoginExpired(COOKIE_ERROR)
     if type(code) is not int or code != 0 or logged_in is not True:
         raise ValueError('Could not verify login')
+    cache_wbi_from_nav(nav_payload)
+
+
+def clear_cooldown(expected_until=None):
+    """Clear active Bilibili cooldown and release cooldown-deferred Bilibili jobs."""
+    from . import core
+    expected = None
+    if expected_until is not None:
+        try:
+            expected = float(expected_until)
+        except (ValueError, TypeError, OverflowError):
+            raise ValueError('Invalid Bilibili cooldown deadline.') from None
+        if isinstance(expected_until, bool) or not math.isfinite(expected) or expected <= 0:
+            raise ValueError('Invalid Bilibili cooldown deadline.')
+        if expected <= time.time():
+            return False
+
+    def clear(db):
+        row = db.execute("SELECT value FROM settings WHERE key='bilibili_cooldown'").fetchone()
+        current = json.loads(row[0]) if row else 0
+        if expected is not None:
+            if expected <= time.time() or current != expected:
+                return False
+        elif not isinstance(current, (int, float)) or current <= time.time():
+            return False
+        db.execute("DELETE FROM settings WHERE key='bilibili_cooldown'")
+        db.execute(
+            "UPDATE jobs SET retry_at=0 WHERE platform='bilibili' AND state='cooldown' AND cancel=0"
+        )
+        return True
+
+    return core.retry_write(clear)
 
 
 def _preview(info):
@@ -324,14 +691,131 @@ def _preview(info):
             or any('试看' in str(s) or '試看' in str(s) for s in info.get('accept_description') or ()))
 
 
-def extractor(verified, page):
+class _FallbackToWebpage(Exception):
+    pass
+
+
+def extractor(verified, page, *, cookies=None, risk_state=None):
     from yt_dlp.extractor.bilibili import BiliBiliIE as Base
+    from yt_dlp.networking.exceptions import TransportError
+    from yt_dlp.utils import ExtractorError
 
     class BiliBiliIE(Base):
         # Keep the pinned extractor key and archive ID namespace.
         @property
         def is_logged_in(self):
             return verified
+
+        def _get_wbi_key(self, video_id):
+            cached, ts = cached_wbi_key()
+            if cached:
+                self._wbi_key_cache.update({'key': cached, 'ts': ts})
+                return cached
+            key = super()._get_wbi_key(video_id)
+            if isinstance(key, str) and len(key) == 32:
+                _save_client_state({'wbi_key': key, 'wbi_ts': time.time()})
+            return key
+
+        def _extract_via_wbi_api(self, url):
+            parts = urlsplit(url)
+            match = VIDEO.fullmatch(parts.path)
+            if not match:
+                raise _FallbackToWebpage()
+            requested = match[1]
+            query = {'bvid': requested} if requested.startswith('BV') else {'aid': requested[2:]}
+            headers = {'Referer': url, 'Origin': 'https://www.bilibili.com'}
+            try:
+                signed = self._sign_wbi(dict(query), requested)
+                view_raw = self._download_json(
+                    WBI_VIEW, requested, query=signed, headers=headers,
+                    note='Downloading video metadata via WBI API',
+                )
+            except (KeyError, TransportError, ExtractorError):
+                raise _FallbackToWebpage() from None
+            if not isinstance(view_raw, dict):
+                raise _FallbackToWebpage()
+            code = view_raw.get('code')
+            if code == -101:
+                raise LoginExpired(COOKIE_ERROR)
+            if code in (-404, -403, -400, 62002, 6002003, 62004):
+                raise UnsupportedVideo()
+            if code != 0 or not isinstance(view_raw.get('data'), dict):
+                raise _FallbackToWebpage()
+
+            video = view_raw['data']
+            bvid = video.get('bvid')
+            if not isinstance(bvid, str) or not re.fullmatch(BV, bvid):
+                raise UnsupportedVideo()
+            if (video.get('is_upower_exclusive') or (video.get('rights') or {}).get('is_stein_gate')
+                    or video.get('redirect_url') or _preview(video)):
+                raise UnsupportedVideo()
+
+            pages = video.get('pages') or []
+            if pages:
+                if len(pages) < page or not pages[page - 1].get('cid') or pages[page - 1].get('page') != page:
+                    raise UnsupportedVideo()
+                self.page_duration = pages[page - 1].get('duration')
+                self.page_cid = cid = pages[page - 1]['cid']
+                is_anthology = len(pages) > 1
+                part_title = str(pages[page - 1].get('part') or '')
+            else:
+                if page > 1 or not video.get('cid'):
+                    raise UnsupportedVideo()
+                self.page_duration = video.get('duration')
+                self.page_cid = cid = video['cid']
+                is_anthology = False
+                part_title = ''
+
+            play_query = {'try_look': 1} if not self.is_logged_in else None
+            play_info = self._download_playinfo(bvid, cid, headers=headers, query=play_query, fatal=True)
+            formats = self.extract_formats(play_info)
+            if not play_info.get('dash') and formats:
+                seen_qns = {fmt.get('quality') for fmt in formats if fmt.get('quality') is not None}
+                for qn in play_info.get('accept_quality') or ():
+                    if isinstance(qn, int) and qn not in seen_qns:
+                        extra = self._download_playinfo(bvid, cid, headers=headers, query={'qn': qn}, fatal=False)
+                        if extra:
+                            for fmt in self.extract_formats(extra):
+                                if fmt.get('quality') not in seen_qns:
+                                    formats.append(fmt)
+                                    seen_qns.add(fmt.get('quality'))
+                non_frag = [fmt for fmt in formats if not fmt.get('fragments')]
+                if non_frag:
+                    formats = non_frag
+
+            explicit_p = parse_qs(parts.query).get('p', [None])[-1]
+            part_id = int(explicit_p) if explicit_p and explicit_p.isdigit() else (1 if is_anthology else None)
+            title = str(video.get('title') or bvid)
+            if is_anthology:
+                title += f' p{(part_id or 1):02d} {part_title}'
+            aid = video.get('aid')
+            timelength = play_info.get('timelength')
+            duration = (timelength / 1000.0 if isinstance(timelength, (int, float)) and timelength > 0
+                        else float(self.page_duration or video.get('duration') or 0))
+            owner = video.get('owner') if isinstance(video.get('owner'), dict) else {}
+            return {
+                'id': f'{bvid}_p{part_id}' if part_id else bvid,
+                '_old_archive_ids': [f'bilibili {aid}_part{part_id or 1}'] if aid is not None else None,
+                'title': title,
+                'description': video.get('desc') if isinstance(video.get('desc'), str) else None,
+                'uploader': owner.get('name') if isinstance(owner.get('name'), str) else None,
+                'uploader_id': str(owner['mid']) if owner.get('mid') else None,
+                'timestamp': video.get('pubdate') if isinstance(video.get('pubdate'), int) else None,
+                'duration': duration,
+                'formats': formats,
+                'http_headers': {'Referer': url},
+            }
+
+        def _real_extract(self, url):
+            if isinstance(risk_state, dict):
+                risk_state['cookies'] = ensure_risk_cookies(user_cookies=cookies)
+            cached, ts = cached_wbi_key()
+            if cached:
+                self._wbi_key_cache.update({'key': cached, 'ts': ts})
+            try:
+                return self._extract_via_wbi_api(url)
+            except _FallbackToWebpage:
+                return super()._real_extract(url)
 
         def _search_json(self, start_pattern, string, name, *args, **kwargs):
             data = super()._search_json(start_pattern, string, name, *args, **kwargs)

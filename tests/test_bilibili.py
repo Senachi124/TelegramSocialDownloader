@@ -808,3 +808,199 @@ class Offline(unittest.TestCase):
             res412 = self.run_video(cookies={'SESSDATA': SAMPLE})
         self.assertEqual(res412['wait_reason'], 'platform')
         self.assertGreaterEqual(c.get_setting('bilibili_cooldown'), res412['started'] + 900)
+
+    @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'FFmpeg required')
+    def test_wbi_api_direct_engine_risk_cookie_bootstrap_retry_and_cooldown_cancel(self):
+        from urllib.parse import urlsplit
+        from media_bot import bilibili
+        from media_bot.admin import views
+        from yt_dlp.networking import Request
+
+        # 1. Full .bilibili.com risk cookies are preserved while unknown/cross-site keys stay filtered/rejected
+        rich_hdr = (
+            f'Cookie: SESSDATA={SAMPLE}*21; buvid3=B3-FIXTUREinfoc; buvid4=B4-FIXTURE:1%3D%3D; '
+            'b_nut=1797700000; _uuid=UUID-FIXTUREinfoc; bili_jct=csrfhex123; DedeUserID=998877; tracking=ignored'
+        )
+        parsed = broker.parse_cookies(rich_hdr, 'bilibili.com')
+        self.assertEqual(parsed, {
+            'SESSDATA': SAMPLE + '*21',
+            'buvid3': 'B3-FIXTUREinfoc',
+            'buvid4': 'B4-FIXTURE:1%3D%3D',
+            'b_nut': '1797700000',
+            '_uuid': 'UUID-FIXTUREinfoc',
+            'bili_jct': 'csrfhex123',
+            'DedeUserID': '998877',
+        })
+        rich_netscape = (
+            '#HttpOnly_' + NETSCAPE + '\n'
+            '.bilibili.com\tTRUE\t/\tFALSE\t4102444800\tbuvid3\tB3-NETSCAPEinfoc\n'
+            '.bilibili.com\tTRUE\t/\tFALSE\t4102444800\tbili_ticket\teyJ.ticket.sig\n'
+        )
+        parsed_ns = broker.parse_cookies(rich_netscape, 'bilibili.com')
+        self.assertEqual(parsed_ns['buvid3'], 'B3-NETSCAPEinfoc')
+        self.assertEqual(parsed_ns['bili_ticket'], 'eyJ.ticket.sig')
+
+        # 2. WBI API-Direct extraction + automatic finger/spi & GenWebTicket bootstrap NEVER scrapes /video/ HTML
+        subprocess.run([
+            'ffmpeg', '-nostdin', '-loglevel', 'error',
+            '-f', 'lavfi', '-i', 'color=size=64x64:duration=2',
+            '-f', 'lavfi', '-i', 'sine=duration=2',
+            '-map', '0:v', '-c:v', 'mpeg4', str(self.root / 'dv.mp4'),
+            '-map', '1:a', '-c:a', 'aac', str(self.root / 'da.m4a'),
+        ], check=True, timeout=15)
+
+        base = 'https://upos-hz-mirrorakam.akamaized.net/'
+        pages = [{'page': 1, 'cid': 101, 'duration': 2, 'part': 'P1'}, {'page': 2, 'cid': 102, 'duration': 2, 'part': 'P2'}]
+        view_data = {
+            'aid': 42,
+            'bvid': BV,
+            'cid': 101,
+            'duration': 4,
+            'title': 'direct-fixture',
+            'owner': {'name': 'Author', 'mid': 77},
+            'pages': pages,
+        }
+        play_data = {
+            'timelength': 2000,
+            'dash': {
+                'video': [{
+                    'id': 80,
+                    'baseUrl': 'https://xy.mcdn.bilivideo.cn:4483/dv.mp4',
+                    'backupUrl': [base + 'dv.mp4'],
+                    'mimeType': 'video/mp4',
+                    'codecs': 'avc1.640028',
+                    'height': 64,
+                    'width': 64,
+                    'frameRate': '30',
+                }],
+                'audio': [{
+                    'id': 30280,
+                    'baseUrl': base + 'da.m4a',
+                    'mimeType': 'audio/mp4',
+                    'codecs': 'mp4a.40.2',
+                }],
+            },
+        }
+        images = {
+            'img_url': 'https://i0.hdslb.com/bfs/wbi/' + 'a' * 32 + '.png',
+            'sub_url': 'https://i0.hdslb.com/bfs/wbi/' + 'b' * 32 + '.png',
+        }
+        seen_paths = []
+        seen_api_cookies = []
+
+        connect = self.enterContext(patch.object(c, 'public_https'))
+
+        def serve_direct():
+            call = connect.return_value.request.call_args
+            method, target = call.args[0], call.args[1]
+            path = urlsplit(target).path
+            hdrs = call.kwargs.get('headers') or {}
+            seen_paths.append((method, path))
+            if path.startswith('/video/'):
+                raise AssertionError('Direct WBI engine must not scrape www.bilibili.com/video/* HTML')
+            if path in ('/dv.mp4', '/da.m4a'):
+                self.assertNotIn('Cookie', hdrs)
+                payload = (self.root / path[1:]).read_bytes()
+                raw = io.BytesIO(payload)
+                raw.status, raw.headers = 200, {'Content-Length': str(len(payload))}
+                return raw
+            if 'Cookie' in hdrs:
+                seen_api_cookies.append(hdrs['Cookie'])
+            table = {
+                '/x/web-interface/nav': {'isLogin': True, 'wbi_img': images},
+                '/x/frontend/finger/spi': {'b_3': 'BOOT-B3-infoc', 'b_4': 'BOOT-B4-val'},
+                '/bapis/bilibili.api.ticket.v1.Ticket/GenWebTicket': {
+                    'ticket': 'eyJ.bootstrapped.ticket',
+                    'created_at': int(c.time.time()),
+                    'ttl': 259200,
+                    'nav': {'img': images['img_url'], 'sub': images['sub_url']},
+                },
+                '/x/internal/gaia-gateway/ExClimbWuzhi': {},
+                '/x/web-interface/wbi/view': view_data,
+                '/x/player/wbi/playurl': play_data,
+            }
+            payload = json.dumps({'code': 0, 'data': table[path]}).encode('utf-8')
+            raw = io.BytesIO(payload)
+            raw.status, raw.headers = 200, {'Content-Length': str(len(payload))}
+            return raw
+
+        connect.return_value.getresponse.side_effect = serve_direct
+        out_logged = yt_runner.run(dict(
+            platform=PLATFORM, root=str(self.root / 'direct-logged'), mode='post',
+            url=AV + '?p=2', cookies={'SESSDATA': SAMPLE},
+        ))
+        self.assertEqual(out_logged['code'], 0, out_logged)
+        self.assertEqual([f['name'] for f in out_logged['files']], [BV + '_p2_00_.mp4'])
+        # nav was only called ONCE (during verify_login; WBI key was cached for wbi/view + wbi/playurl!)
+        self.assertEqual([p for _, p in seen_paths].count('/x/web-interface/nav'), 1)
+        self.assertIn(('GET', '/x/web-interface/wbi/view'), seen_paths)
+        self.assertIn(('GET', '/x/frontend/finger/spi'), seen_paths)
+        self.assertIn(('POST', '/bapis/bilibili.api.ticket.v1.Ticket/GenWebTicket'), seen_paths)
+        # Subsequent API calls carried both SESSDATA and bootstrapped buvid3 + bili_ticket
+        view_cookie = seen_api_cookies[-1]
+        self.assertIn('SESSDATA=' + SAMPLE, view_cookie)
+        self.assertIn('buvid3=BOOT-B3-infoc', view_cookie)
+        self.assertIn('bili_ticket=eyJ.bootstrapped.ticket', view_cookie)
+
+        # Second anonymous download reuses cached client state & 30m WBI keys (0 nav or bootstrap calls!)
+        seen_paths.clear()
+        out_anon = yt_runner.run(dict(
+            platform=PLATFORM, root=str(self.root / 'direct-anon'), mode='post',
+            url=URL, cookies={},
+        ))
+        self.assertEqual(out_anon['code'], 0, out_anon)
+        self.assertEqual([p for _, p in seen_paths], [
+            '/x/web-interface/wbi/view',
+            '/x/player/wbi/playurl',
+            '/dv.mp4',
+            '/da.m4a',
+        ])
+
+        # 3. Transient HTTP 412 without Retry-After refreshes risk cookies once and succeeds
+        attempts_412 = []
+
+        def serve_412_then_200():
+            call = connect.return_value.request.call_args
+            path = urlsplit(call.args[1]).path
+            attempts_412.append(path)
+            if path == '/x/web-interface/wbi/view' and attempts_412.count(path) == 1:
+                raw = io.BytesIO(b'')
+                raw.status, raw.headers = 412, {}
+                return raw
+            payload = json.dumps({'code': 0, 'data': {'b_3': 'REFRESHED-B3', 'b_4': 'REFRESHED-B4'}}).encode()
+            raw = io.BytesIO(payload)
+            raw.status, raw.headers = 200, {'Content-Length': str(len(payload))}
+            return raw
+
+        connect.return_value.getresponse.side_effect = serve_412_then_200
+        with patch.object(bilibili.time, 'sleep'):
+            with bilibili.open_request(
+                Request('https://api.bilibili.com/x/web-interface/wbi/view?bvid=' + BV),
+                {'SESSDATA': SAMPLE},
+                risk_cookies=bilibili.cached_risk_cookies(),
+            ) as recovered:
+                self.assertEqual(recovered.status, 200)
+        self.assertEqual(attempts_412.count('/x/web-interface/wbi/view'), 2)
+
+        # 4. Admin Panel Bilibili cooldown status, 1-click cancel, and auto-clear on cookie save
+        deadline = round(c.time.time() + 900, 3)
+        c.setting('bilibili_cooldown', deadline)
+        job_id = c.enqueue('cd-job', 123, URL)
+        c.update(job_id, state='cooldown', retry_at=deadline)
+
+        general_html = views.pools('', PLATFORM, 'general')
+        self.assertIn('bilibili-cancel-cooldown', general_html)
+        self.assertIn('Cancel cooldown', general_html)
+        accounts_html = views.pools('', PLATFORM, '')
+        self.assertIn('Bilibili requests are paused until at least', accounts_html)
+
+        target = actions.manage('bilibili-cancel-cooldown', {'until': str(deadline)})
+        self.assertIn('platform=bilibili&scope=general', target)
+        self.assertEqual(c.get_setting('bilibili_cooldown', 0), 0)
+        self.assertEqual(c.job_by_id(job_id)['retry_at'], 0)
+
+        # Saving a Bilibili cookie also clears any active bilibili_cooldown automatically
+        c.setting('bilibili_cooldown', c.time.time() + 900)
+        with patch.object(actions, 'edit_account', return_value={'id': 'b1'}):
+            actions.manage('account', {'platform': PLATFORM, 'action': 'save', 'label': 'sena', 'cookie': HEADER})
+        self.assertEqual(c.get_setting('bilibili_cooldown', 0), 0)

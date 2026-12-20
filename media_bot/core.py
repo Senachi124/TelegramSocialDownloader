@@ -27,7 +27,8 @@ ACTIVE = ('choice','queued','running','cooldown','sending','paused')
 TWITTER_HOSTS = {'x.com','www.x.com','mobile.x.com','twitter.com','www.twitter.com','mobile.twitter.com','m.twitter.com'}
 THREADS_HOSTS = {'threads.com','www.threads.com','threads.net','www.threads.net'}
 YOUTUBE_HOSTS = {'youtube.com','www.youtube.com','m.youtube.com','youtu.be'}
-BILIBILI_HOSTS = {'bilibili.com','www.bilibili.com','m.bilibili.com','b23.tv'}
+BILIBILI_SHORT_HOSTS = {'b23.tv','bili2233.cn'}
+BILIBILI_HOSTS = {'bilibili.com','www.bilibili.com','m.bilibili.com'} | BILIBILI_SHORT_HOSTS
 HOSTS = TWITTER_HOSTS | THREADS_HOSTS | YOUTUBE_HOSTS | BILIBILI_HOSTS | {'instagram.com','www.instagram.com','m.instagram.com','tiktok.com','www.tiktok.com','m.tiktok.com','vm.tiktok.com','vt.tiktok.com'}
 
 class Connection(sqlite3.Connection):
@@ -257,7 +258,7 @@ def validate_url(url):
 
 def classify(url):
     p=urlsplit(validate_url(url)); path=p.path.strip('/')
-    if p.hostname in BILIBILI_HOSTS:return 'bilibili','resolve' if p.hostname=='b23.tv' else 'post'
+    if p.hostname in BILIBILI_HOSTS:return 'bilibili','resolve' if p.hostname in BILIBILI_SHORT_HOSTS else 'post'
     if p.hostname in YOUTUBE_HOSTS:return 'youtube','post'
     if p.hostname in THREADS_HOSTS:
         if re.fullmatch(r'share/[A-Za-z0-9_-]{1,128}',path):return 'threads','resolve'
@@ -351,7 +352,7 @@ def resolve(url):
             if part and not p.query:
                 url += '?' + part
                 p=urlsplit(url)
-        if p.hostname=='b23.tv':
+        if p.hostname in BILIBILI_SHORT_HOSTS:
             bili_share=True
             part=p.query
         platform,mode=classify(url)

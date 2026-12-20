@@ -4,10 +4,10 @@
 
 ### Added
 
-- Add Bilibili BV, av and b23.tv video downloads in private chats, group replies and mixed batches. Preserve the selected part and per-job quality and HDR preferences, prefer native MP4 and merge audio and video without re-encoding under one media reservation and a combined 2000 MB limit.
-- Add a separate Bilibili cookie pool, verified sign-in, anonymous access only for an empty pool, platform controls and account or pool simulations. Reject previews, redirects to other extractors, mismatched videos and incomplete downloads. Report session-specific quality and login failures without exposing credentials.
-- Support bounded gzip decoding for Bilibili pages and APIs, cookie-free media requests to the exact host `upos-hz-mirrorakam.akamaized.net` and resumable HTTP ranges up to 4 MiB. Stop media transfers on HTTP 403 or 429.
-- Apply Bilibili quality preferences to the shorter side, prefer higher frame rates at equal quality and show the selected dimensions and fps when known. Cover anonymous, account and credential revision isolation in worker retries.
+- Add Bilibili BV, av, `/s/video/`, `b23.tv`, and `bili2233.cn` video downloads in private chats, group replies and mixed batches. Preserve the selected part and per-job quality and HDR preferences, request 4K/HDR DASH streams (`fourk=1`) via WBI `playurl`, prefer native MP4 and merge audio and video without re-encoding under one media reservation and a combined 2000 MB limit.
+- Add a separate Bilibili cookie pool, verified sign-in, anonymous access only for an empty pool, platform controls and account or pool simulations. Reject previews, redirects to other extractors, mismatched videos and incomplete downloads, while pruning unselected fragmented/unapproved candidate formats when valid MP4/DASH streams exist. Report session-specific quality and login failures without exposing credentials.
+- Support bounded gzip decoding for Bilibili pages and APIs, HTTP/1.1 `keep-alive` media stream ownership (`_MediaStream`), `Origin: https://www.bilibili.com` headers, PCDN/MCDN (`mcdn` / `szbdyd.com`) deprioritization with automatic `backupUrl` mirror promotion and initial 403/connection failover, cookie-free media requests (including `upos-hz-mirrorakam.akamaized.net`), and resumable HTTP ranges up to 4 MiB. Stop media transfers on unrecoverable HTTP 403, 412, or 429, applying platform cooldown on HTTP 412/429.
+- Apply Bilibili quality preferences to the shorter side, prefer higher frame rates at equal quality and show the selected dimensions and fps when known. Cover anonymous, account and credential revision isolation (`session-<sha256>`) in worker retries, scratch recovery, and retention manifest/directory cleanup.
 
 ### Changed
 

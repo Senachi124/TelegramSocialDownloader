@@ -11,6 +11,8 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 
 BV = r'BV[0-9A-Za-z]{10}'
 VIDEO = re.compile(r'/video/(' + BV + r'|av[1-9][0-9]{0,18})/?')
+SHARE_VIDEO = re.compile(r'/(?:s/)?video/(' + BV + r'|av[1-9][0-9]{0,18})/?')
+SHORT_HOSTS = frozenset({'b23.tv', 'bili2233.cn'})
 NAV = 'https://api.bilibili.com/x/web-interface/nav'
 CDN_SUFFIXES = ('.bilivideo.com', '.bilivideo.cn', '.hdslb.com')
 MAX_METADATA = 8 * 1024 * 1024
@@ -32,11 +34,11 @@ def canonical(parts):
     if pages and (len(pages) != 1 or not re.fullmatch(r'[1-9][0-9]{0,3}', pages[0])):
         raise ValueError('請指定有效的 Bilibili 分 P')
     suffix = '?p=' + pages[0] if pages else ''
-    if parts.hostname == 'b23.tv':
+    if parts.hostname in SHORT_HOSTS:
         if not re.fullmatch(r'/[A-Za-z0-9_-]{1,128}/?', parts.path):
             raise ValueError('Bilibili 短連結無效')
-        return 'https://b23.tv' + parts.path.rstrip('/') + suffix
-    match = VIDEO.fullmatch(parts.path)
+        return f'https://{parts.hostname}' + parts.path.rstrip('/') + suffix
+    match = SHARE_VIDEO.fullmatch(parts.path)
     if not match:
         raise ValueError('請貼上單條 Bilibili BV 或 av 影片連結')
     return 'https://www.bilibili.com/video/' + match[1] + suffix
@@ -118,6 +120,91 @@ def _origin(parts):
     raise ValueError('Unexpected Bilibili destination')
 
 
+def is_media_url(url):
+    if not isinstance(url, str) or not url:
+        return False
+    try:
+        return _origin(urlsplit(url)) == 'media'
+    except ValueError:
+        return False
+
+
+def is_pcdn_url(url):
+    host = (urlsplit(url).hostname or '').lower()
+    return 'mcdn' in host or host == 'szbdyd.com' or host.endswith('.szbdyd.com')
+
+
+def ordered_media_urls(primary, backups=()):
+    """Prefer official port-443 UPOS/Akamai mirrors over PCDN/MCDN nodes."""
+    candidates = []
+    if isinstance(primary, str) and primary:
+        candidates.append(primary)
+    if isinstance(backups, (list, tuple)):
+        candidates.extend(u for u in backups if isinstance(u, str) and u)
+    official, pcdn, seen = [], [], set()
+    for url in candidates:
+        if url in seen or not is_media_url(url):
+            continue
+        seen.add(url)
+        (pcdn if is_pcdn_url(url) else official).append(url)
+    return official + pcdn
+
+
+class _MediaStream:
+    """Keep the pinned HTTPSConnection open until the caller closes the media stream."""
+
+    def __init__(self, raw, conn):
+        self._raw = raw
+        self._conn = conn
+        self._closed = False
+
+    @property
+    def closed(self):
+        return self._closed or bool(getattr(self._raw, 'closed', False))
+
+    def readable(self):
+        return True
+
+    def read(self, *args):
+        return self._raw.read(*args)
+
+    def readinto(self, buf):
+        if hasattr(self._raw, 'readinto'):
+            return self._raw.readinto(buf)
+        chunk = self._raw.read(len(buf))
+        size = len(chunk)
+        buf[:size] = chunk
+        return size
+
+    def readline(self, *args):
+        return self._raw.readline(*args)
+
+    def tell(self):
+        return self._raw.tell()
+
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self._raw.close()
+        finally:
+            self._conn.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+        return False
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
+
+
 def _metadata_response(raw, url):
     """Bound both wire bytes and decoded bytes, even without Content-Length."""
     from yt_dlp.networking import Response
@@ -171,12 +258,15 @@ def open_request(request, cookies):
         headers = {'User-Agent': request.headers.get('User-Agent') or std_headers['User-Agent'],
                    'Accept-Encoding': 'identity', 'Connection': 'close',
                    'Referer': 'https://www.bilibili.com/'}
+        if origin in ('api', 'media'):
+            headers['Origin'] = 'https://www.bilibili.com'
         for name in ('Accept', 'Accept-Language', 'Origin', 'Range', 'Referer'):
             if request.headers.get(name):
                 headers[name] = request.headers[name]
         if cookies and origin != 'media':
             headers['Cookie'] = 'SESSDATA=' + _session(cookies)
         conn = core.public_https(parts.hostname, timeout=30)
+        handed_off = False
         try:
             conn.request('GET', parts.path + ('?' + parts.query if parts.query else ''), headers=headers)
             raw = conn.getresponse()
@@ -187,16 +277,25 @@ def open_request(request, cookies):
                     raise ValueError('Unexpected API redirect')
                 url = urljoin(url, location)
                 continue
-            response = (Response(raw, url, raw.headers, raw.status) if origin == 'media'
-                        else _metadata_response(raw, url))
+            if origin == 'media':
+                if not 200 <= raw.status < 300:
+                    resp_headers, status = raw.headers, raw.status
+                    raw.close()
+                    raise HTTPError(Response(io.BytesIO(), url, resp_headers, status))
+                stream = _MediaStream(raw, conn)
+                handed_off = True
+                return Response(stream, url, raw.headers, raw.status)
+            response = _metadata_response(raw, url)
             if not 200 <= raw.status < 300:
                 raise HTTPError(response)
             return response
         except (OSError, http.client.HTTPException) as exc:
             raise TransportError('Bilibili connection failed', cause=exc) from None
         finally:
-            # HTTPResponse owns its stream after getresponse() with Connection: close.
-            conn.close()
+            # Only close immediately when ownership was not transferred to _MediaStream;
+            # HTTP/1.1 servers omitting Connection: close otherwise close raw.fp here.
+            if not handed_off:
+                conn.close()
     raise ValueError('Too many redirects')
 
 
@@ -256,7 +355,10 @@ def extractor(verified, page):
         def _download_playinfo(self, bvid, cid, headers=None, query=None, fatal=True):
             if not cid or cid != getattr(self, 'page_cid', cid):
                 raise UnsupportedVideo()
-            return super()._download_playinfo(bvid, cid, headers=headers, query=query, fatal=fatal)
+            merged = {'fnver': 0, 'fourk': 1, **(query or {})}
+            if self.is_logged_in and 'qn' not in merged:
+                merged['qn'] = 127
+            return super()._download_playinfo(bvid, cid, headers=headers, query=merged, fatal=fatal)
 
         def extract_formats(self, play_info):
             if (not play_info or _preview(play_info) or
@@ -265,9 +367,65 @@ def extractor(verified, page):
             duration = getattr(self, 'page_duration', None)
             if duration and (play_info.get('timelength') or 0) < (duration - 2) * 1000:
                 raise UnsupportedVideo()
-            return super().extract_formats(play_info)
+            normalized, backup_map = _normalize_play_info(play_info)
+            formats = super().extract_formats(normalized)
+            for fmt in formats:
+                backups = backup_map.get(fmt.get('url'))
+                if backups:
+                    fmt['backup_urls'] = list(backups)
+            return formats
 
     return BiliBiliIE()
+
+
+def _rewrite_stream_entry(entry, backup_map, *, durl=False):
+    if not isinstance(entry, dict):
+        return entry
+    primary = entry.get('url') if durl else (entry.get('baseUrl') or entry.get('base_url') or entry.get('url'))
+    backups = entry.get('backup_url') if durl else (entry.get('backupUrl') or entry.get('backup_url') or ())
+    urls = ordered_media_urls(primary, backups)
+    if not urls:
+        return entry
+    updated = dict(entry)
+    best = urls[0]
+    if durl:
+        updated['url'] = best
+    else:
+        updated['baseUrl'] = best
+        if 'base_url' in updated:
+            updated['base_url'] = best
+        if 'url' in updated:
+            updated['url'] = best
+    if len(urls) > 1:
+        existing = backup_map.setdefault(best, [])
+        for alt in urls[1:]:
+            if alt not in existing:
+                existing.append(alt)
+    return updated
+
+
+def _normalize_play_info(play_info):
+    """Promote official UPOS/Akamai backupUrl mirrors ahead of MCDN/PCDN baseUrl entries."""
+    if not isinstance(play_info, dict):
+        return play_info, {}
+    backup_map = {}
+    normalized = dict(play_info)
+    dash = play_info.get('dash')
+    if isinstance(dash, dict):
+        new_dash = dict(dash)
+        for field in ('video', 'audio'):
+            if isinstance(dash.get(field), list):
+                new_dash[field] = [_rewrite_stream_entry(item, backup_map) for item in dash[field]]
+        dolby = dash.get('dolby')
+        if isinstance(dolby, dict) and isinstance(dolby.get('audio'), list):
+            new_dash['dolby'] = {**dolby, 'audio': [_rewrite_stream_entry(item, backup_map) for item in dolby['audio']]}
+        flac = dash.get('flac')
+        if isinstance(flac, dict) and isinstance(flac.get('audio'), dict):
+            new_dash['flac'] = {**flac, 'audio': _rewrite_stream_entry(flac['audio'], backup_map)}
+        normalized['dash'] = new_dash
+    if isinstance(play_info.get('durl'), list):
+        normalized['durl'] = [_rewrite_stream_entry(item, backup_map, durl=True) for item in play_info['durl']]
+    return normalized, backup_map
 
 
 def validate_info(info, requested, page):
@@ -287,10 +445,22 @@ def validate_info(info, requested, page):
             raise UnsupportedVideo()
     elif info.get('_old_archive_ids') != [f'bilibili {requested[2:]}_part{page}']:
         raise UnsupportedVideo()
-    for fmt in info['formats']:
-        if (_preview(fmt) or fmt.get('fragments') or fmt.get('protocol') not in (None, 'https')
-                or _origin(urlsplit(fmt['url'])) != 'media'):
-            raise UnsupportedVideo()
+    if any(_preview(fmt) for fmt in info['formats']):
+        raise UnsupportedVideo()
+    valid_formats = [
+        fmt for fmt in info['formats']
+        if not fmt.get('fragments') and fmt.get('protocol') in (None, 'https')
+        and is_media_url(fmt.get('url'))
+    ]
+    if not valid_formats:
+        raise UnsupportedVideo()
+    info['formats'] = valid_formats
+    for download in info.get('requested_downloads') or ():
+        streams = download.get('requested_formats') or [download]
+        for fmt in streams:
+            if (_preview(fmt) or fmt.get('fragments') or fmt.get('protocol') not in (None, 'https')
+                    or (fmt.get('url') is not None and not is_media_url(fmt.get('url')))):
+                raise UnsupportedVideo()
     return info['id']
 
 

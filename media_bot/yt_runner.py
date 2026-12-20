@@ -85,17 +85,21 @@ def run(payload):
     video_id=None
     stream_bytes={}
     reserved=False
+    allow_cdn_failover=False
     result={'engine':'yt-dlp','code':1,'retry_at':0,'auth_required':False,
             'files':[],'failure':'','http_errors':[],'cookie_used':bool(cookies),
             'started':time.time(),'requests':0,'media_attempts':0,'sleep_seconds':0,'wait_reason':''}
     def record_http(response):
         code=response.status
-        if code in (401,403,404,429):result['http_errors'].append(code)
+        if code in (401,403,404,412,429):result['http_errors'].append(code)
         if bili and code==403 and bilibili._origin(urlsplit(response.url))=='media':
+            if allow_cdn_failover:
+                response.close()
+                return
             result['failure']='forbidden'
             response.close()
             raise StopCapture()
-        if code==429:
+        if code==429 or (bili and code==412):
             value=response.headers.get('Retry-After','900')
             if youtube:
                 from .youtube_maintenance import extend_cooldown
@@ -149,7 +153,7 @@ def run(payload):
                 response.close();raise
             return response
         def dl(self,name,info,subtitle=False,test=False):
-            nonlocal reserved
+            nonlocal reserved, allow_cdn_failover
             download_size.check(info.get('filesize'))
             path=Path(name).resolve()
             if not path.is_relative_to(root) or Path(name).is_symlink():raise ValueError('Invalid output path')
@@ -164,7 +168,36 @@ def run(payload):
                 except c.RateLimited as error:
                     result.update(retry_at=error.until,wait_reason='quota');raise StopCapture()
                 _prepare_partial(path, info)
-            value=super().dl(name,info,subtitle,test)
+            backups = ([u for u in (info.get('backup_urls') or ()) if bilibili.is_media_url(u)]
+                       if bili and isinstance(info.get('url'), str) else [])
+            part_path = path.with_name(path.name + '.part')
+            if backups and not (part_path.exists() and part_path.stat().st_size > 0):
+                candidates = [info['url'], *[u for u in backups if u != info['url']]]
+                value = False
+                for idx, candidate in enumerate(candidates):
+                    is_last = idx == len(candidates) - 1
+                    allow_cdn_failover = not is_last
+                    try:
+                        trial_info = info if idx == 0 else {**info, 'url': candidate}
+                        value = super().dl(name, trial_info, subtitle, test)
+                    except Exception:
+                        allow_cdn_failover = False
+                        if is_last or (part_path.exists() and part_path.stat().st_size > 0):
+                            raise
+                        part_path.unlink(missing_ok=True)
+                        result.pop('error', None)
+                        continue
+                    finally:
+                        allow_cdn_failover = False
+                    if value and path.is_file():
+                        result.pop('error', None)
+                        break
+                    if is_last or (part_path.exists() and part_path.stat().st_size > 0):
+                        break
+                    part_path.unlink(missing_ok=True)
+                    result.pop('error', None)
+            else:
+                value=super().dl(name,info,subtitle,test)
             if path.is_file():
                 size=path.stat().st_size
                 download_size.check(size)

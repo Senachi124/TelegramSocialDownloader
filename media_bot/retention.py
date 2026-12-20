@@ -12,9 +12,14 @@ def _delete_manifests(job):
     root = c.safe_file(c.DATA / 'media' / job)
     if not root.is_dir():
         return
-    folders = [root]
-    folders.extend(path for path in root.glob('item-*') if re.fullmatch(r'item-\d+', path.name)
-                   and not path.is_symlink() and path.is_dir())
+    base_folders = [root]
+    base_folders.extend(path for path in root.glob('item-*') if re.fullmatch(r'item-\d+', path.name)
+                        and not path.is_symlink() and path.is_dir())
+    folders = list(base_folders)
+    for base in base_folders:
+        folders.extend(path for path in base.glob('session-*')
+                       if re.fullmatch(r'session-[0-9a-f]{64}', path.name)
+                       and not path.is_symlink() and path.is_dir())
     for folder in folders:
         for pattern in ('result.json', 'result.tmp', '*.receipt.json', '*.format.json'):
             for marker in folder.glob(pattern):

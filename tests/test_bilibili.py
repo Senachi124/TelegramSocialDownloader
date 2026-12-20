@@ -635,3 +635,176 @@ class Offline(unittest.TestCase):
                 result = self.run_video()
                 self.assertEqual((result['code'],result['files']),(1,[]))
                 self.assertNotIn('selected_format',result)
+
+    def test_http11_keep_alive_media_stream_remains_open_until_response_closes(self):
+        import http.client
+        import socket
+        import threading
+        from media_bot import bilibili
+        from yt_dlp.networking import Request
+
+        client_sock, server_sock = socket.socketpair()
+        received = []
+
+        def serve_keep_alive():
+            received.append(server_sock.recv(4096).decode('latin1'))
+            server_sock.sendall(
+                b'HTTP/1.1 206 Partial Content\r\n'
+                b'Content-Length: 11\r\n'
+                b'Content-Range: bytes 0-10/11\r\n'
+                b'Connection: keep-alive\r\n\r\n'
+                b'hello-bili!'
+            )
+            server_sock.close()
+
+        thread = threading.Thread(target=serve_keep_alive, daemon=True)
+        thread.start()
+        conn = http.client.HTTPConnection('upos-hz-mirrorakam.akamaized.net')
+        conn.sock = client_sock
+        with patch.object(c, 'public_https', return_value=conn):
+            req = Request('https://upos-hz-mirrorakam.akamaized.net/clip.mp4',
+                          headers={'Range': 'bytes=0-10', 'Cookie': HEADER})
+            with bilibili.open_request(req, {'SESSDATA': SAMPLE}) as resp:
+                self.assertEqual(resp.status, 206)
+                self.assertEqual(resp.read(), b'hello-bili!')
+            self.assertIsNone(conn.sock)
+        thread.join(2)
+        self.assertIn('Origin: https://www.bilibili.com\r\n', received[0])
+        self.assertNotIn('Cookie:', received[0])
+
+    def test_session_subdir_manifests_and_scratch_are_cleaned_on_retire_and_expiry(self):
+        from media_bot import retention
+
+        job_id = '0123456789abcdef'
+        sess = 'session-' + 'a' * 64
+        media_root = self.root / 'media'
+        single_dir = media_root / job_id / sess
+        batch_dir = media_root / job_id / 'item-0' / sess
+        scratch_name = '.playback-' + 'b' * 32 + '.encoding.mp4'
+        for folder in (single_dir, batch_dir):
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / 'result.json').write_text('{}')
+            (folder / 'clip.mp4.format.json').write_text('{}')
+            (folder / scratch_name).write_bytes(b'scratch')
+
+        worker._recover_playback_scratch()
+        for folder in (single_dir, batch_dir):
+            self.assertFalse((folder / scratch_name).exists())
+
+        video_file = single_dir / (BV + '_00_.mp4')
+        video_file.write_bytes(b'merged')
+        retention._delete_manifests(job_id)
+        for folder in (single_dir, batch_dir):
+            self.assertFalse((folder / 'result.json').exists())
+            self.assertFalse((folder / 'clip.mp4.format.json').exists())
+
+        with c.db() as db:
+            db.execute('INSERT INTO media_expiry VALUES (?, ?)', (str(video_file), 0))
+        batch_dir.rmdir()
+        (media_root / job_id / 'item-0').rmdir()
+        retention._expire_files()
+        self.assertFalse(video_file.exists())
+        self.assertFalse(single_dir.exists())
+        self.assertFalse((media_root / job_id).exists())
+
+    def test_pcdn_filtering_backup_url_failover_short_links_and_http_412_cooldown(self):
+        from media_bot import bilibili
+
+        # bili2233.cn short links and /s/video/ share URLs normalize cleanly
+        self.assertEqual(c.validate_url('https://bili2233.cn/xyz987?p=2&spm=1'), 'https://bili2233.cn/xyz987?p=2')
+        self.assertEqual(c.classify('https://bili2233.cn/xyz987'), (PLATFORM, 'resolve'))
+        self.assertEqual(c.validate_url('https://www.bilibili.com/s/video/' + BV + '?p=2&share=1'), URL + '?p=2')
+
+        # PCDN/MCDN & non-443 baseUrls promote clean UPOS/Akamai backupUrls first
+        urls = bilibili.ordered_media_urls(
+            'https://xy123.mcdn.bilivideo.cn:4483/v.m4s',
+            [
+                'https://upos-sz-mirror08hw.bilivideo.szbdyd.com/v.m4s',
+                'https://mcdn.bilivideo.cn/v.m4s',
+                'https://upos-sz-mirrorcosov.bilivideo.com/v.m4s',
+                'https://upos-hz-mirrorakam.akamaized.net/v.m4s',
+            ],
+        )
+        self.assertEqual(urls, [
+            'https://upos-sz-mirrorcosov.bilivideo.com/v.m4s',
+            'https://upos-hz-mirrorakam.akamaized.net/v.m4s',
+            'https://mcdn.bilivideo.cn/v.m4s',
+        ])
+
+        ext = bilibili.extractor(True, 1)
+        formats = ext.extract_formats({
+            'timelength': 60000,
+            'dash': {
+                'video': [{
+                    'id': 80,
+                    'baseUrl': 'https://xy.mcdn.bilivideo.cn:4483/v.mp4',
+                    'backupUrl': [
+                        'https://upos-sz-mirrorcosov.bilivideo.com/v.mp4',
+                        'https://upos-hz-mirrorakam.akamaized.net/v.mp4',
+                    ],
+                    'mimeType': 'video/mp4',
+                    'codecs': 'avc1.640028',
+                    'width': 1080,
+                    'height': 1920,
+                    'frameRate': '60',
+                }],
+                'audio': [{
+                    'id': 30280,
+                    'baseUrl': 'https://upos-hz-mirrorakam.akamaized.net/a.m4a',
+                    'mimeType': 'audio/mp4',
+                    'codecs': 'mp4a.40.2',
+                }],
+            },
+        })
+        vfmt = next(f for f in formats if f.get('vcodec') != 'none')
+        self.assertEqual(vfmt['url'], 'https://upos-sz-mirrorcosov.bilivideo.com/v.mp4')
+        self.assertEqual(vfmt['backup_urls'], ['https://upos-hz-mirrorakam.akamaized.net/v.mp4'])
+
+        # Unselected fragmented/unapproved candidate formats are pruned when valid formats exist
+        mixed = self.info(formats=[
+            {'url': 'https://xy.mcdn.bilivideo.cn:4483/bad.flv', 'fragments': [{'url': 'https://xy.mcdn.bilivideo.cn:4483/1.flv'}]},
+            {'url': 'https://upos-hz-mirrorakam.akamaized.net/good.mp4', 'ext': 'mp4'},
+        ])
+        self.assertEqual(bilibili.validate_info(mixed, BV, 1), BV)
+        self.assertEqual([f['url'] for f in mixed['formats']], ['https://upos-hz-mirrorakam.akamaized.net/good.mp4'])
+
+        # Initial 403 on primary mirror fails over cleanly to verified backup_urls
+        tried_hosts = []
+
+        def serve_with_failover():
+            host = connect.call_args.args[0]
+            tried_hosts.append(host)
+            if host == 'upos-sz-mirrorcosov.bilivideo.com':
+                raw = io.BytesIO()
+                raw.status, raw.headers = 403, {}
+                return raw
+            raw = io.BytesIO(b'valid-mp4-stream')
+            raw.status, raw.headers = 200, {'Content-Length': '16'}
+            return raw
+
+        failover_info = self.info(title='fixture', formats=[{
+            'format_id': '80',
+            'width': 1080,
+            'height': 1920,
+            'fps': 60,
+            'url': 'https://upos-sz-mirrorcosov.bilivideo.com/v.mp4',
+            'backup_urls': ['https://upos-hz-mirrorakam.akamaized.net/v.mp4'],
+            'vcodec': 'avc1.640028',
+            'acodec': 'mp4a.40.2',
+            'ext': 'mp4',
+        }])
+        with patch.object(c, 'public_https') as connect, \
+                patch.object(yt_runner.YoutubeDL, 'extract_info', return_value=failover_info), \
+                patch.object(video, 'attributes', return_value={'duration': 60}), \
+                patch.object(video, 'file_has_audio', return_value=True):
+            connect.return_value.getresponse.side_effect = serve_with_failover
+            res = self.run_video()
+        self.assertEqual(res['code'], 0, res)
+        self.assertEqual(tried_hosts, ['upos-sz-mirrorcosov.bilivideo.com', 'upos-hz-mirrorakam.akamaized.net'])
+        self.assertEqual(res['media_attempts'], 1)
+
+        # HTTP 412 triggers platform cooldown
+        with patch.object(bilibili, 'open_request', return_value=Mock(status=412, headers={})):
+            res412 = self.run_video(cookies={'SESSDATA': SAMPLE})
+        self.assertEqual(res412['wait_reason'], 'platform')
+        self.assertGreaterEqual(c.get_setting('bilibili_cooldown'), res412['started'] + 900)

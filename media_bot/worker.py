@@ -847,11 +847,17 @@ def _recover_playback_scratch():
         if (not re.fullmatch(r'[0-9a-f]{16}', job_dir.name)
                 or job_dir.is_symlink() or not job_dir.is_dir()):
             continue
-        video.cleanup_playback_scratch(job_dir)
+        base_dirs = [job_dir]
         for item_dir in job_dir.glob('item-*'):
             if (re.fullmatch(r'item-[0-9]+', item_dir.name)
                     and not item_dir.is_symlink() and item_dir.is_dir()):
-                video.cleanup_playback_scratch(item_dir)
+                base_dirs.append(item_dir)
+        for base_dir in base_dirs:
+            video.cleanup_playback_scratch(base_dir)
+            for session_dir in base_dir.glob('session-*'):
+                if (re.fullmatch(r'session-[0-9a-f]{64}', session_dir.name)
+                        and not session_dir.is_symlink() and session_dir.is_dir()):
+                    video.cleanup_playback_scratch(session_dir)
 
 
 def _run_main():

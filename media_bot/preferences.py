@@ -8,14 +8,16 @@ DEFAULTS={
     'instagram':{'content':'post_all','prefer_hdr':True,'story_scope':'single'},
     'tiktok':{'content':'post_all'},
     'youtube':{'quality':'best','prefer_hdr':True},
+    'bilibili':{'quality':'best','prefer_hdr':True},
 }
-LABELS={'instagram':'Instagram','tiktok':'TikTok','youtube':'YouTube'}
+LABELS={'instagram':'Instagram','tiktok':'TikTok','youtube':'YouTube','bilibili':'Bilibili'}
 CONTENT={
     'instagram':{'post_all':'貼文全部內容','post_images':'指定連結中的圖片','stories_all':'改取作者限時動態'},
     'tiktok':{'post_all':'貼文全部內容','stories_all':'作者全部限時動態'},
 }
 STORY_SCOPE={'single':'單則限時動態','all':'全部限時動態'}
 QUALITY={'best':'最高畫質','1080':'優先 1080p 以下','720':'優先 720p 以下','480':'優先 480p 以下'}
+BILI_QUALITY={**QUALITY,'best':'目前可用畫質（不設上限）'}
 
 
 def normalize(value):
@@ -30,7 +32,7 @@ def normalize(value):
         if content in CONTENT.get(platform,{}):fields['content']=content
         if platform=='instagram' and saved.get('story_scope') in ('single','all'):
             fields['story_scope']=saved['story_scope']
-        if platform=='youtube' and saved.get('quality') in QUALITY:fields['quality']=saved['quality']
+        if 'quality' in fields and saved.get('quality') in QUALITY:fields['quality']=saved['quality']
         if 'prefer_hdr' in fields and type(saved.get('prefer_hdr')) is bool:fields['prefer_hdr']=saved['prefer_hdr']
     return result
 
@@ -90,7 +92,8 @@ def show(send,actor,platform=''):
     if not platform:
         for name in DEFAULTS:
             p=prefs[name]
-            summary=QUALITY[p['quality']] if name=='youtube' else CONTENT[name][p['content']]
+            choices=BILI_QUALITY if name=='bilibili' else QUALITY
+            summary=choices[p['quality']] if 'quality' in p else CONTENT[name][p['content']]
             if 'prefer_hdr' in p:summary+=' · HDR '+('優先' if p['prefer_hdr'] else '不優先')
             text.append(escape(LABELS[name]+'：'+summary))
             rows.append([_button('設定 '+LABELS[name],name)])
@@ -110,8 +113,14 @@ def show(send,actor,platform=''):
             else:
                 text.append('TikTok 只選貼文全部內容或作者全部限時動態，不提供指定項目或序號。')
         else:
-            text.append('目前：'+QUALITY[p['quality']])
-            for key,label in QUALITY.items():rows.append([_button(('✓ ' if p['quality']==key else '')+label,platform+':quality:'+key)])
+            choices=BILI_QUALITY if platform=='bilibili' else QUALITY
+            if platform=='bilibili':
+                text.append('未設定帳號時匿名下載。已驗證登入只代表登入有效，不保證大會員權限或所有畫質。'
+                            '登入失效時會暫停下載。')
+                text.append('畫質按影片短邊選擇，直向 1080×1920 算 1080p。同等畫質優先較高幀率（fps）。'
+                            '結果會列出本次選中格式已知的尺寸和幀率。')
+            text.append('目前：'+choices[p['quality']])
+            for key,label in choices.items():rows.append([_button(('✓ ' if p['quality']==key else '')+label,platform+':quality:'+key)])
         if 'prefer_hdr' in p:
             text.append('HDR：'+('有 HDR 時優先，沒有則使用一般版本。' if p['prefer_hdr'] else '優先一般版本；只有 HDR 可用時保留原片。'))
             rows.append([_button('HDR '+('關閉優先' if p['prefer_hdr'] else '開啟優先'),platform+':prefer_hdr:'+('0' if p['prefer_hdr'] else '1'))])

@@ -16,7 +16,7 @@ def main():
     if platform=='twitter':
         from .twitter.runner import run
         run(p);return
-    if platform=='youtube' or tiktok.uses_yt_dlp(p):
+    if platform in ('youtube','bilibili') or tiktok.uses_yt_dlp(p):
         from .yt_runner import run
         run(p);return
     import requests

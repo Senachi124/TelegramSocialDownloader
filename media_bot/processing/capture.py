@@ -54,12 +54,20 @@ def run(job, cookies, *, root, should_cancel, stop, timeout):
         root = c.DATA / 'media' / job['id']
         if '_batch_position' in job:
             root = root / ('item-' + str(job['_batch_position']))
+        if job['platform'] == 'bilibili' and job.get('account_id'):
+            # Do not reuse output or partial streams after a credential change.
+            revision = job.get('account_revision')
+            if type(revision) is not int or revision < 1:
+                raise ValueError('Bilibili 帳號版本無效')
+            root = root / ('session-' + c.digest(job['account_id'] + '/' + str(revision)))
     root.mkdir(parents=True, exist_ok=True)
     video.cleanup_playback_scratch(root)
     result_path = root / 'result.json'
     result_path.unlink(missing_ok=True)
     runner = 'media_bot.threads.runner' if job['platform'] == 'threads' else 'media_bot.gallery_runner'
     slot = job.get('browser_profile')
+    if job['platform'] == 'bilibili' and (slot or (job.get('account_id') and not cookies)):
+        raise ValueError('Bilibili 帳號登入資料無效')
     if slot:
         if cookies:
             raise ValueError('Conflicting credential sources')
@@ -87,6 +95,8 @@ def run(job, cookies, *, root, should_cancel, stop, timeout):
             payload['profile_generation'] = job.get('profile_generation', '')
         if job['platform'] == 'youtube' and cookies and job.get('account_revision') is not None:
             payload['youtube_account'] = {'id': job['account_id'], 'revision': job['account_revision']}
+        if job['platform'] == 'bilibili' and job.get('account_id'):
+            payload.update(account_id=job['account_id'],account_revision=job['account_revision'])
         process.stdin.write(json.dumps(payload))
         process.stdin.close()
         while process.poll() is None:

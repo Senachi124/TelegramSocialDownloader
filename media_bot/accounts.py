@@ -8,9 +8,10 @@ import secrets
 import time
 from . import browser_profiles, profile_ownership
 
-PLATFORMS=('instagram','tiktok','twitter','threads','youtube')
+PLATFORMS=('instagram','tiktok','twitter','threads','youtube','bilibili')
 DOWNLOAD_PLATFORMS=PLATFORMS
-LABELS={'instagram':'Instagram','tiktok':'TikTok','twitter':'Twitter / X','threads':'Threads','youtube':'YouTube'}
+OPTIONAL_POOLS=('threads','youtube','bilibili')
+LABELS={'instagram':'Instagram','tiktok':'TikTok','twitter':'Twitter / X','threads':'Threads','youtube':'YouTube','bilibili':'Bilibili'}
 LEGACY={'instagram':'instagram_cookies','tiktok':'cookies','twitter':'twitter_cookies','threads':'threads_cookies'}
 PUBLIC=('id','label','enabled','revision','updated','last_used','last_result','last_result_at')
 BROWSER_WAIT = '等待此帳戶所選瀏覽器完成驗證。'
@@ -21,7 +22,7 @@ def normalize(data):
     pools=data.setdefault('account_pools',{})
     for platform in PLATFORMS:
         if platform not in pools:
-            cookies=data.get(LEGACY.get(platform),{})
+            cookies=data.get(LEGACY[platform],{}) if platform in LEGACY else {}
             items=[]
             if cookies:
                 items=[dict(id='legacy-'+platform,label='Imported account',enabled=True,cookies=cookies,
@@ -157,7 +158,7 @@ def edit(data,request,parse):
                     a['enabled'] = True
                     if not p['primary']:
                         p['primary'] = a['id']
-            if not cookies and a['label'] != label and request['platform'] in ('instagram', 'youtube'):
+            if not cookies and a['label'] != label and request['platform'] in ('instagram', 'youtube', 'bilibili'):
                 a['revision'] += 1
             a['label']=label
             if cookies and not backup_only:
@@ -179,7 +180,7 @@ def edit(data,request,parse):
             enabled = action == 'enable'
             if enabled and a.get('pending_profile') and not a.get('saved_cookie_source'):
                 raise ValueError('Verify the browser profile first')
-            if request['platform'] in ('instagram', 'youtube') and a['enabled'] != enabled:
+            if request['platform'] in ('instagram', 'youtube', 'bilibili') and a['enabled'] != enabled:
                 a['revision'] += 1
             a['enabled'] = enabled
             if action=='disable' and p['primary']==key:p['primary']=''
@@ -262,7 +263,7 @@ def select(data,request):
     admin_test = bool(request.get('admin_test') and key)
     # An empty optional pool is public mode. A configured or pinned
     # account that becomes unavailable must never silently downgrade to public.
-    if request.get('platform') in ('threads','youtube') and not key and not p['items']:
+    if request.get('platform') in OPTIONAL_POOLS and not key and p['items']==[] and not p['primary']:
         return {'cookies':{},'public':True}
     scoped=p['items']
     if key:

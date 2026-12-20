@@ -45,6 +45,9 @@ def private_write(name, data):
 
 def parse_cookies(text,domain_name='tiktok.com'):
     if len(text)>131072 or '\x00' in text:raise ValueError('Cookie 太長或格式無效')
+    if domain_name=='bilibili.com':
+        from .bilibili import parse_cookies as parse
+        return parse(text)
     if domain_name=='youtube.com':
         from .youtube_cookies import parse
         return parse(text)
@@ -132,6 +135,13 @@ def load():
 def bootstrap():
     """Import a previous file-based installation once, before accepting requests."""
     data = load()
+    # Older installations may have completed bootstrap before Bilibili existed.
+    if os.environ.get('BILIBILI_COOKIES_FILE') and not data.get('bilibili_file_imported'):
+        if not accounts.pool(data, 'bilibili')['items']:
+            accounts.update_primary(data, 'bilibili', config.cookies('bilibili'), bootstrap=True)
+        data['bilibili_file_imported'] = True
+        if data.get('external_files_imported'):
+            save(data)
     if data.get('external_files_imported'):
         return
     if not data.get('token') and os.environ.get('TELEGRAM_BOT_TOKEN_FILE'):
@@ -182,7 +192,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path=='/accounts':return self.reply(accounts.public_summary(p))
         if self.path=='/status':
             available={platform:any(a['enabled'] and a['cookies'] for a in accounts.pool(p,platform)['items']) for platform in accounts.PLATFORMS}
-            return self.reply({'token_set':bool(p['token']),'cookies_set':available['tiktok'],'instagram_cookies_set':available['instagram'],'twitter_cookies_set':available['twitter'],'threads_cookies_set':available['threads'],'youtube_cookies_set':available['youtube']})
+            return self.reply({'token_set':bool(p['token']),'cookies_set':available['tiktok'],'instagram_cookies_set':available['instagram'],'twitter_cookies_set':available['twitter'],'threads_cookies_set':available['threads'],'youtube_cookies_set':available['youtube'],'bilibili_cookies_set':available['bilibili']})
         self.reply({'error':'Not found'},404)
     def translation_image(self):
         try:

@@ -239,6 +239,9 @@ def _account_edit(platform, entry, item=None):
                 field('label', 'Account name', value=item['label'] if item else '', attrs='maxlength="60" required'))
     if platform == 'youtube':
         hint = 'Paste a Netscape cookies.txt export or upload the file below.'
+    elif platform == 'bilibili':
+        hint = ('Paste a Bilibili Cookie header or upload a secure .bilibili.com cookies.txt export. '
+                'Only SESSDATA is used. Test a video URL to verify sign-in.')
     elif platform == 'instagram':
         hint = 'Paste a Cookie header or select a Netscape cookies.txt file.'
     elif platform == 'twitter':
@@ -247,12 +250,13 @@ def _account_edit(platform, entry, item=None):
         hint = 'Paste a Cookie header or Netscape cookies.txt export.'
     if not importing and item:
         hint += ' Leave blank to keep saved cookies.'
-    required = ' required' if item is None and platform not in ('instagram', 'youtube') else ''
+    uploads = platform in ('instagram', 'youtube', 'bilibili')
+    required = ' required' if item is None and not uploads else ''
     hint_id = f'cookie-format-{platform}-{item["id"] if item else "new"}'
     controls += (f'<label>Cookies<textarea name="cookie" rows="3" autocomplete="off" spellcheck="false" '
                  f'aria-describedby="{escape(hint_id,quote=True)}"{required}></textarea></label>'
                  f'<p class="muted" id="{escape(hint_id,quote=True)}">{hint}</p>')
-    if platform in ('instagram', 'youtube'):
+    if uploads:
         controls += field(f'{platform}_cookie_file', 'Upload cookies.txt', 'file', attrs='accept=".txt,text/plain"')
     if importing:
         if switching and has_backup:
@@ -266,7 +270,7 @@ def _account_edit(platform, entry, item=None):
     else:
         action_label = f'Save changes to {item["label"]}' if item else f'Add account for {label}'
         controls += button('Save changes' if item else 'Add account', 'save', aria_label=action_label)
-    return form('account', entry, controls, multipart=(platform in ('instagram', 'youtube')))
+    return form('account', entry, controls, multipart=uploads)
 
 
 _ACCOUNT_RESULTS = {
@@ -542,7 +546,7 @@ def _account_record(platform, prefix, item, primary, maintenance=None, *, checks
         sim_fields = entry + hidden_field('scope', 'accounts')
         sim_controls = (
             '<div class="sim-controls">'
-            + field('url', f'{accounts.LABELS[platform]} post or story URL', 'url',
+            + field('url', 'Bilibili video URL' if platform == 'bilibili' else f'{accounts.LABELS[platform]} post or story URL', 'url',
                     attrs='required maxlength="2048" placeholder="https://…"')
             + button('Test account response', kind='secondary', aria_label=f'Test response using {item["label"]}')
             + '</div>'
@@ -623,7 +627,7 @@ def _pool_check(platform, hidden, polling, downloads, *, items=(), general=True)
     selector = (f'<label class="compact-select">Account<select name="account_id">{"".join(options)}</select></label>'
                 if items else '')
     scope_field = '' if general else hidden_field('scope', 'accounts')
-    url_input = field('url', f'{accounts.LABELS[platform]} URL (post, video, or story)', 'url',
+    url_input = field('url', 'Bilibili video URL (BV, av or b23.tv)' if platform == 'bilibili' else f'{accounts.LABELS[platform]} URL (post, video, or story)', 'url',
                       attrs='required maxlength="2048" placeholder="https://…"')
     cta = button('Test download', kind='secondary') if general else button('Simulate request')
     controls = f'<div class="sim-controls">{selector}{url_input}{cta}</div>'
@@ -756,6 +760,8 @@ def pools(hidden, selected_platform=None, scope=''):
                                  can_simulate=bool(polling_on and downloads_on), usage=usage_map.get(item['id']))
                  for item in items)
         section += '<div class="accounts-list">' + ''.join(cards) + '</div>'
+    elif platform == 'bilibili':
+        section += '<p>Anonymous downloads use publicly available formats only while this pool is empty. Adding an account requires verified sign-in for downloads.</p>'
     elif platform in ('threads', 'youtube'):
         section += '<p>Downloads can use public access while this pool is empty.</p>'
     return workspace + section + _add_accounts(platform, prefix) + '</div>'

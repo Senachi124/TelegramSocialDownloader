@@ -27,7 +27,8 @@ ACTIVE = ('choice','queued','running','cooldown','sending','paused')
 TWITTER_HOSTS = {'x.com','www.x.com','mobile.x.com','twitter.com','www.twitter.com','mobile.twitter.com','m.twitter.com'}
 THREADS_HOSTS = {'threads.com','www.threads.com','threads.net','www.threads.net'}
 YOUTUBE_HOSTS = {'youtube.com','www.youtube.com','m.youtube.com','youtu.be'}
-HOSTS = TWITTER_HOSTS | THREADS_HOSTS | YOUTUBE_HOSTS | {'instagram.com','www.instagram.com','m.instagram.com','tiktok.com','www.tiktok.com','m.tiktok.com','vm.tiktok.com','vt.tiktok.com'}
+BILIBILI_HOSTS = {'bilibili.com','www.bilibili.com','m.bilibili.com','b23.tv'}
+HOSTS = TWITTER_HOSTS | THREADS_HOSTS | YOUTUBE_HOSTS | BILIBILI_HOSTS | {'instagram.com','www.instagram.com','m.instagram.com','tiktok.com','www.tiktok.com','m.tiktok.com','vm.tiktok.com','vt.tiktok.com'}
 
 class Connection(sqlite3.Connection):
     def __exit__(self,*args):
@@ -237,7 +238,10 @@ def validate_url(url):
     p=urlsplit(url)
     if (p.scheme!='https' or p.hostname not in HOSTS or p.username or p.password
         or p.port not in (None,443) or any(ord(x)<33 for x in url) or len(url)>2048):
-        raise ValueError('只接受 Instagram／TikTok／Twitter (X)／Threads／YouTube HTTPS 連結')
+        raise ValueError('只接受 Instagram／TikTok／Twitter (X)／Threads／YouTube／Bilibili HTTPS 連結')
+    if p.hostname in BILIBILI_HOSTS:
+        from .bilibili import canonical
+        return canonical(p)
     if p.hostname in YOUTUBE_HOSTS:
         if p.hostname!='youtu.be' and p.path=='/watch':
             ids=parse_qs(p.query,keep_blank_values=True).get('v',[])
@@ -253,6 +257,7 @@ def validate_url(url):
 
 def classify(url):
     p=urlsplit(validate_url(url)); path=p.path.strip('/')
+    if p.hostname in BILIBILI_HOSTS:return 'bilibili','resolve' if p.hostname=='b23.tv' else 'post'
     if p.hostname in YOUTUBE_HOSTS:return 'youtube','post'
     if p.hostname in THREADS_HOSTS:
         if re.fullmatch(r'share/[A-Za-z0-9_-]{1,128}',path):return 'threads','resolve'
@@ -320,22 +325,40 @@ class ResolutionDeferred(Exception):
         self.platform = platform
 
 
+def public_https(host, timeout=20):
+    """Pin a public address while retaining the hostname for TLS verification."""
+    addresses=socket.getaddrinfo(host,443,type=socket.SOCK_STREAM)
+    if not addresses or any(not ipaddress.ip_address(x[4][0]).is_global for x in addresses):
+        raise ValueError('連結目的地不允許')
+    address=addresses[0][4][0]
+    conn=http.client.HTTPSConnection(host,timeout=timeout)
+    conn._create_connection=lambda destination,timeout,source_address=None:socket.create_connection((address,443),timeout)
+    return conn
+
+
 def resolve(url):
     """Pinned public address on each HTTPS hop; no cookies on redirect requests."""
     from . import features
     threads_share=urlsplit(validate_url(url)).hostname in THREADS_HOSTS
+    bili_share=False
+    part=''
     for _ in range(6):
         url=validate_url(url); p=urlsplit(url)
         if threads_share and p.hostname not in THREADS_HOSTS:raise ValueError('Threads 分享連結目的地不允許')
+        if bili_share:
+            if p.hostname not in BILIBILI_HOSTS or (part and p.query and part!=p.query):
+                raise ValueError('Bilibili 分享連結目的地或分 P 不符')
+            if part and not p.query:
+                url += '?' + part
+                p=urlsplit(url)
+        if p.hostname=='b23.tv':
+            bili_share=True
+            part=p.query
         platform,mode=classify(url)
         if mode!='resolve':return url
         if not features.download_enabled(platform):
             raise ResolutionDeferred(url, platform)
-        addresses=socket.getaddrinfo(p.hostname,443,type=socket.SOCK_STREAM)
-        if not addresses or any(not ipaddress.ip_address(x[4][0]).is_global for x in addresses):raise ValueError('連結目的地不允許')
-        address=addresses[0][4][0]
-        conn=http.client.HTTPSConnection(p.hostname,timeout=20)
-        conn._create_connection=lambda destination,timeout,source_address=None:socket.create_connection((address,443),timeout)
+        conn=public_https(p.hostname)
         try:
             conn.request('GET',p.path+('?' + p.query if p.query else ''),headers={'User-Agent':'Mozilla/5.0'})
             r=conn.getresponse()
@@ -427,7 +450,7 @@ def enqueue_batch(key,chat,urls,message_id,*,preferences=None,group_chat_id=None
                 from .preferences import route
                 mode,notice=route(platform,mode,url,preferences.get(platform,{}))
                 if notice:notices.append(f'第 {position} 個連結：'+str(notice)[:500])
-            items.append((original,url,platform,'post' if mode=='choice' else mode,'pending',''))
+            items.append((url if platform=='bilibili' else original,url,platform,'post' if mode=='choice' else mode,'pending',''))
         except ValueError:
             # URL parsing exceptions can include untrusted data; use a fixed message.
             items.append((original,original,'','','failed','連結格式無效或不受支援'))

@@ -117,7 +117,9 @@ def destination(route, form):
 
 def _media_limits(form):
     try:
-        limits = {p + '_media_limit': int(form[p + '_media_limit']) for p in accounts.PLATFORMS}
+        # Older forms omit the new platform. Preserve its existing limit in that case.
+        limits = {p + '_media_limit': int(form[p + '_media_limit']) for p in accounts.PLATFORMS
+                  if p != 'bilibili' or 'bilibili_media_limit' in form}
     except (KeyError, ValueError):
         limits = {}
     if not limits or not all(1 <= value <= 1000 for value in limits.values()):

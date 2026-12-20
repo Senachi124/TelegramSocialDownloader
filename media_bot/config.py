@@ -6,9 +6,9 @@ import re
 import stat
 import tempfile
 
-PLATFORMS = ('instagram', 'tiktok', 'twitter', 'youtube')
-LABELS = {'instagram': 'Instagram', 'tiktok': 'TikTok', 'twitter': 'Twitter / X', 'youtube': 'YouTube'}
-_FILES = {p: p.upper() + '_COOKIES_FILE' for p in PLATFORMS if p != 'youtube'}
+PLATFORMS = ('instagram', 'tiktok', 'twitter', 'youtube', 'bilibili')
+LABELS = {'instagram': 'Instagram', 'tiktok': 'TikTok', 'twitter': 'Twitter / X', 'youtube': 'YouTube', 'bilibili': 'Bilibili'}
+_FILES = {p: p.upper() + '_COOKIES_FILE' for p in PLATFORMS if p not in ('youtube','bilibili')}
 
 
 class ConfigurationError(ValueError):
@@ -69,6 +69,12 @@ def token():
 
 
 def cookies(platform):
+    if platform == 'bilibili':
+        from .bilibili import parse_cookies
+        raw = _read_external('BILIBILI_COOKIES_FILE', optional=True)
+        if raw is None:return {}
+        try:return parse_cookies(raw)
+        except ValueError:raise ConfigurationError('BILIBILI_COOKIES_FILE requires valid Bilibili cookies') from None
     if platform == 'youtube':
         raw = _read_external('YOUTUBE_COOKIES_FILE', optional=True)
         if raw is None:return {}

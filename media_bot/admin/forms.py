@@ -51,7 +51,7 @@ def parse_form(content_type, raw, *, allow_upload=False, unique_fields=False):
                 raise ValueError()
             value = data.decode('utf-8-sig')
             if part.get_filename() is not None:
-                if name not in ('youtube_cookie_file', 'instagram_cookie_file') or upload_field is not None:
+                if name not in ('youtube_cookie_file', 'instagram_cookie_file', 'bilibili_cookie_file') or upload_field is not None:
                     raise ValueError()
                 upload_field, upload = name, value
             elif name in allowed_fields:
@@ -59,7 +59,7 @@ def parse_form(content_type, raw, *, allow_upload=False, unique_fields=False):
             else:
                 raise ValueError()
         platform = fields.get('platform')
-        if platform not in ('youtube', 'instagram') or (upload_field and upload_field != platform + '_cookie_file'):
+        if platform not in ('youtube', 'instagram', 'bilibili') or (upload_field and upload_field != platform + '_cookie_file'):
             raise ValueError()
     except (UnicodeError, TypeError):
         raise FormError('Supply a UTF-8 cookies.txt file.') from None

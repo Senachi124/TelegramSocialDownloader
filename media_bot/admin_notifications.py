@@ -10,7 +10,7 @@ from .instagram.limit_messages import describe as instagram_limit_message
 INTERVAL = 5
 RESERVE = 5 * 1024 ** 3
 HEALTH_DELAY = 120
-PLATFORMS = ('instagram', 'threads', 'tiktok', 'twitter', 'youtube', 'batch')
+PLATFORMS = ('instagram', 'threads', 'tiktok', 'twitter', 'youtube', 'bilibili', 'batch')
 REASONS = {
     'account': ('cookie', 'login', '登入', '帳號', 'account'),
     'storage': ('storage', 'disk', 'ssd', '空間', '磁碟', '暫存'),
@@ -80,7 +80,7 @@ def initialize():
         predicates = ' OR '.join(f"instr(lower(NEW.message),'{word}')>0" for word in words)
         conditions.append(f"WHEN {predicates} THEN '{code}'")
     reason = "CASE WHEN EXISTS(SELECT 1 FROM files WHERE job=NEW.id AND state='uncertain') THEN 'uncertain' " + ' '.join(conditions) + ' ELSE NEW.state END'
-    platform = "CASE WHEN NEW.platform IN ('instagram','threads','tiktok','twitter','youtube') THEN NEW.platform ELSE 'batch' END"
+    platform = "CASE WHEN NEW.platform IN ('instagram','threads','tiktok','twitter','youtube','bilibili') THEN NEW.platform ELSE 'batch' END"
     # These fixed conditions must precede the general "access denied" match.
     uncertain = "EXISTS(SELECT 1 FROM files WHERE job=NEW.id AND state='uncertain')"
     rejected = "NEW.message='Telegram 拒絕傳送，檔案保留待重試'"
@@ -160,7 +160,7 @@ def initialize():
             db.execute('DROP TABLE admin_notification_outbox')
         if 'admin_notification_dirty' in old:
             db.execute("""INSERT INTO admin_alert_queue(reason,platform)
-                    SELECT j.state,CASE WHEN j.platform IN ('instagram','tiktok','twitter','threads','youtube')
+                    SELECT j.state,CASE WHEN j.platform IN ('instagram','tiktok','twitter','threads','youtube','bilibili')
                           THEN j.platform ELSE 'batch' END FROM admin_notification_dirty d
                     JOIN jobs j ON d.kind='job' AND d.item=j.id WHERE j.state IN ('failed','partial','paused')""")
             db.execute('DROP TABLE admin_notification_dirty')

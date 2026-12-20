@@ -1,0 +1,637 @@
+"""Synthetic offline coverage for Bilibili downloads and sign-in."""
+import gzip
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+with tempfile.TemporaryDirectory() as bootstrap, patch.dict(os.environ, {'MEDIA_BOT_DATA':bootstrap}):
+    from media_bot import accounts, broker, core as c, features, gallery_runner, pool_checks
+    from media_bot import preferences, video, worker, yt_runner
+    from media_bot.admin import actions
+
+BV = 'BV1Test00001'
+URL = 'https://www.bilibili.com/video/'+BV
+AV = 'https://www.bilibili.com/video/av42'
+SHORT = 'https://b23.tv/abc123'
+PLATFORM = 'bilibili'
+SAMPLE = 'synthetic-only'
+HEADER = 'SESSDATA='+SAMPLE
+NETSCAPE = '.bilibili.com\tTRUE\t/\tTRUE\t4102444800\tSESSDATA\t'+SAMPLE
+
+
+class Offline(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, {'MEDIA_BOT_DATA':str(self.root),'PATH':os.environ['PATH'],
+                                                 'TMPDIR':str(self.root),'MEDIA_BOT_MAINTENANCE_PROFILES':'/nonexistent-profiles.json',
+                                                 'MEDIA_BOT_ALLOWED_USERS':'123'}, clear=True))
+        self.enterContext(patch.object(c,'DATA',self.root))
+        self.enterContext(patch.object(c.socket,'getaddrinfo',side_effect=AssertionError('network')))
+        self.enterContext(patch.object(c.socket.socket,'connect',side_effect=AssertionError('network')))
+        self.send = self.enterContext(patch.object(worker,'telegram',return_value={'message_id':7}))
+        self.enterContext(patch.object(worker,'disk_ok'))
+        self.data = {}
+        self.enterContext(patch.object(c,'rpc',side_effect=self.dispatch))
+        c.initialize()
+
+    def dispatch(self, socket, path, params=None):
+        if path == '/accounts':
+            return accounts.public_summary(self.data)
+        return {'/select':accounts.select,'/report':accounts.report}[path](self.data,params)
+
+    def save(self):
+        return accounts.edit(self.data,dict(action='save',platform=PLATFORM,label='fixture',
+                                            cookie=HEADER),broker.parse_cookies)['id']
+
+    def test_links_and_parts(self):
+        self.assertEqual(c.validate_url(URL.replace('www.','m.')+'/?share=abc&p=2#x'),URL+'?p=2')
+        self.assertEqual(c.validate_url(AV+'/?from=app'),AV)
+        self.assertEqual(c.classify(SHORT),(PLATFORM,'resolve'))
+        self.assertEqual(c.classify(URL),(PLATFORM,'post'))
+        self.assertEqual(pool_checks._post(PLATFORM,URL+'?p=3&tracking=yes'),URL+'?p=3')
+        for bad in ('?p=','?p=0','?p=2&p=1','?p=-2','?p=３','/other','x','?p=10000000000'):
+            with self.assertRaises(ValueError):
+                c.validate_url(URL+bad)
+        for bad in ('http://b23.tv/a',SHORT+'/b',AV+'x',AV.replace('av42','av0'),
+                    URL.replace('www.','@www.'),URL.replace('www.','live.'),
+                    URL.replace('/video/','/bangumi/'),URL.replace('.com','.com.test')):
+            with self.assertRaises(ValueError):
+                c.validate_url(bad)
+
+    def test_short_link_pinned_and_restricted(self):
+        with patch.object(c.socket,'getaddrinfo',return_value=[(0,0,0,'',('8.8.8.8',443))]) as lookup, \
+                patch.object(c.http.client,'HTTPSConnection') as connection:
+            response = connection.return_value.getresponse.return_value
+            response.status = 302
+            response.getheader.side_effect = [SHORT+'x',URL+'/?p=3&source=x']
+            self.assertEqual(c.resolve(SHORT+'?tracking=x'),URL+'?p=3')
+            self.assertEqual(lookup.call_count,2)
+            for call in connection.return_value.request.call_args_list:
+                self.assertNotIn('Cookie',call.kwargs['headers'])
+                self.assertNotIn('tracking',call.args[1])
+            response.getheader.side_effect = ['https://x.com/example/status/123']
+            with self.assertRaises(ValueError):
+                c.resolve(SHORT)
+            lookup.return_value = [(0,0,0,'',('127.0.0.1',443))]
+            with self.assertRaises(ValueError):
+                c.resolve(SHORT)
+            features.set_enabled('download_bilibili',False)
+            with self.assertRaises(c.ResolutionDeferred):
+                c.resolve(SHORT)
+
+    def test_private_hidden_target_group_reply_batch_and_settings(self):
+        preferences.save(123,PLATFORM,'quality','720')
+        preferences.save(123,PLATFORM,'prefer_hdr',False)
+        message = dict(message_id=4,chat=dict(id=123,type='private'),text='🎥 '+AV,
+                       entities=[dict(type='text_link',offset=3,length=len(AV),url=URL+'?p=2&share=abc')])
+        message['from'] = {'id':123}
+        worker.handle_update(dict(update_id=1,message=message))
+        group = dict(message,chat=dict(id=-42,type='supergroup'),text='/download@fixture_bot',
+                     entities=[],reply_to_message=dict(message,chat={'id':-42}),quote=dict(text=AV,position=3))
+        with patch.object(worker,'bot_username',return_value='fixture_bot'):
+            worker.handle_update(dict(update_id=2,message=group))
+        worker.handle_update(dict(update_id=3,message=dict(message,text=URL+' https://x.com/a/status/3',entities=[])))
+        preferences.save(123,PLATFORM,'quality','480')
+        with c.db() as db:
+            rows = db.execute('SELECT * FROM jobs ORDER BY update_key').fetchall()
+            self.assertEqual([r['url'] for r in rows],[URL+'?p=2',URL+'?p=2',URL])
+            self.assertEqual(rows[1]['group_chat_id'],-42)
+            self.assertEqual(json.loads(rows[0]['preferences'])[PLATFORM],{'quality':'720','prefer_hdr':False})
+            self.assertEqual([r[0] for r in db.execute('SELECT platform FROM batch_items ORDER BY position')],
+                             [PLATFORM,'twitter'])
+        with self.assertRaises(ValueError):
+            c.enqueue('unauthorized',999,URL)
+        features.set_enabled('download_bilibili',False)
+        with self.assertRaisesRegex(ValueError,'Bilibili'):
+            c.enqueue_batch('paused',123,[AV,URL],1)
+        preferences.show(self.send,123,PLATFORM)
+        self.assertNotIn('最高畫質',str(self.send.call_args))
+        for label in ('匿名', '已驗證登入', '大會員', '短邊', 'fps'):
+            self.assertIn(label, self.send.call_args.args[1]['text'])
+
+    def test_import_is_minimal_and_scoped(self):
+        def parse(raw):
+            return broker.parse_cookies(raw,'bilibili.com')
+        self.assertEqual(parse('Cookie: '+HEADER+'; tracking=ignored'),{'SESSDATA':SAMPLE})
+        self.assertEqual(parse('#HttpOnly_'+NETSCAPE)['SESSDATA'],SAMPLE)
+        for bad in (NETSCAPE.replace('.bilibili.com','.youtube.com'),NETSCAPE.replace('4102444800','1'),
+                    NETSCAPE.replace('/','/video'),NETSCAPE.replace('TRUE','FALSE'),HEADER+'; SESSDATA=other',
+                    HEADER+'\r\nInjected: value','sessionid=synthetic',HEADER+',x',HEADER+' bad',
+                    NETSCAPE.replace('.bilibili.com','www.bilibili.com'),NETSCAPE.replace('4102444800','later')):
+            with self.assertRaises(ValueError) as error:
+                parse(bad)
+            self.assertNotIn(SAMPLE,str(error.exception))
+
+    def test_empty_only_and_revision(self):
+        def select(key=''):
+            return accounts.select(self.data,dict(platform=PLATFORM,id=key))
+        self.assertTrue(select()['public'])
+        self.assertFalse(select('gone').get('public'))
+        key = self.save()
+        self.assertNotIn(SAMPLE,json.dumps(accounts.public_summary(self.data)))
+        selected = select()
+        accounts.report(self.data,dict(platform=PLATFORM,id=key,revision=1,outcome='auth_required'))
+        self.assertFalse(select().get('public'))
+        self.assertFalse(select()['cookies'])
+        accounts.edit(self.data,dict(action='disable',platform=PLATFORM,id=key),broker.parse_cookies)
+        self.assertFalse(select().get('public'))
+        self.assertGreater(accounts.public_summary(self.data)[PLATFORM]['items'][0]['revision'],selected['revision'])
+
+    def test_legacy_limit_form_preserves_new_limit(self):
+        old = {p+'_media_limit':'25' for p in ('instagram','tiktok','threads','twitter','youtube')}
+        self.assertNotIn('bilibili_media_limit',actions._media_limits(old))
+        with self.assertRaises(ValueError):
+            actions._media_limits(dict(old,bilibili_media_limit='0'))
+
+    def test_configured_file_is_imported_once_on_upgrade(self):
+        data = {'external_files_imported': True}
+        with patch.dict(os.environ, {'BILIBILI_COOKIES_FILE':'fixture'}), \
+                patch.object(broker, 'load', return_value=data), patch.object(broker, 'save') as save, \
+                patch.object(broker.config, '_read_external', return_value=NETSCAPE) as read:
+            broker.bootstrap()
+            broker.bootstrap()
+        read.assert_called_once_with('BILIBILI_COOKIES_FILE', optional=True)
+        save.assert_called_once()
+        self.assertFalse(accounts.select(data, {'platform':PLATFORM}).get('public'))
+        self.assertNotIn(SAMPLE, json.dumps(accounts.public_summary(data)))
+
+    def test_network_error_does_not_expire_the_account(self):
+        self.save()
+        job = c.job_by_id(c.enqueue('offline',123,URL))
+        result = dict(code=1,files=[],retry_at=0,cookie_used=True,auth_required=False,failure='network_error')
+        with patch.object(worker,'capture',return_value=result):
+            self.assertFalse(worker.download(job))
+        self.assertTrue(accounts.select(self.data,dict(platform=PLATFORM))['cookies'])
+        self.assertEqual(c.job_by_id(job['id'])['state'],'failed')
+
+    def test_worker_rejects_stale_result_and_pauses_pinned_batch(self):
+        key = self.save()
+        job = c.job_by_id(c.enqueue('one',123,URL))
+        def change(job, cookies):
+            self.assertEqual((job['account_id'],job['account_revision']),(key,1))
+            accounts.edit(self.data,dict(action='disable',platform=PLATFORM,id=key),broker.parse_cookies)
+            return dict(code=0,files=[],retry_at=0,cookie_used=True,login_verified=True)
+        with patch.object(worker,'capture',side_effect=change) as capture:
+            self.assertFalse(worker.download(job))
+            self.assertEqual(c.job_by_id(job['id'])['state'],'paused')
+            batch = c.enqueue_batch('two',123,[AV,URL],3)
+            c.update(batch,account_id=key)
+            worker.process_batch(c.job_by_id(batch))
+            self.assertEqual(c.job_by_id(batch)['state'],'paused')
+            self.assertEqual(capture.call_count,1)
+
+    def test_public_batch_and_invalid_login(self):
+        batch = c.enqueue_batch('batch',123,[URL,'https://x.com/a/status/3'],1)
+        result = dict(code=1,files=[],retry_at=0,cookie_used=False,auth_required=False,failure='forbidden')
+        with patch.object(worker,'capture',return_value=result) as capture:
+            worker.process_batch(c.job_by_id(batch))
+            self.assertEqual(capture.call_args.args[1],{})
+            self.assertEqual(c.job_by_id(batch)['platform'],'twitter')
+            self.save()
+            result.update(auth_required=True,cookie_used=True,failure='login_required')
+            job = c.job_by_id(c.enqueue('one',123,AV))
+            self.assertFalse(worker.download(job))
+            self.assertEqual(c.job_by_id(job['id'])['state'],'paused')
+            self.assertEqual(accounts.pool(self.data,PLATFORM)['items'][0]['last_result'],'auth_required')
+
+    def test_worker_capture_isolates_outputs_and_partials_per_revision(self):
+        job = dict(id='fixture', platform=PLATFORM, mode='post', url=URL)
+        roots = []
+        names = (BV+'_00_.mp4', BV+'_00_.f80.mp4', BV+'_00_.f30280.m4a.part')
+        def run_child(message):
+            payload = json.loads(message)
+            root = Path(payload['root'])
+            marker = str(len(roots)).encode()
+            if root not in roots:
+                for name in names:
+                    with (root/name).open('xb') as stream:
+                        stream.write(marker)
+            roots.append(root)
+            (root/'result.json').write_text(json.dumps(dict(code=0,files=[{'path':str(root/names[0])}])))
+        with patch.object(worker.capture_process.subprocess, 'Popen') as start:
+            start.return_value.stdin.write.side_effect = run_child
+            start.return_value.poll.return_value = 0
+            for account, revision in (('',0), ('account-one',1), ('account-two',1),
+                                      ('account-one',2), ('account-one',2), ('',0)):
+                bound = dict(job,account_id=account,account_revision=revision) if account else job
+                result = worker.capture(bound, {'SESSDATA':SAMPLE} if account else {}, should_cancel=lambda:False)
+                self.assertEqual(Path(result['files'][0]['path']).parent, roots[-1])
+                self.assertNotIn('account-', str(roots[-1]))
+                self.assertNotIn(SAMPLE, str(roots[-1]))
+        self.assertEqual(len(set(roots[:4])), 4)
+        self.assertEqual(roots[4:], [roots[3], roots[0]])
+        for i, root in enumerate(roots[:4]):
+            for name in names:
+                self.assertEqual((root/name).read_bytes(), str(i).encode())
+
+    def test_admin_policy_and_pinned(self):
+        c.setting('enabled',True)
+        def capture(job, cookies, *, root, **kwargs):
+            self.assertEqual(job['url'],URL+'?p=2')
+            path = root/'example.mp4'
+            path.write_bytes(b'mock')
+            return dict(code=0,files=[dict(path=str(path),size=4)],cookie_used=bool(cookies),
+                        selected_format=dict(width=720,height=1280,fps=59.94),
+                        login_verified=bool(cookies),auth_required=False,retry_at=0)
+        with patch.object(worker,'capture',side_effect=capture) as run, patch.object(pool_checks.storage,'check'), \
+                patch.object(pool_checks,'_has_visual_stream',return_value=True):
+            for public in (True,False):
+                key = '' if public else self.save()
+                pool_checks.start(PLATFORM,URL+'?p=2&x=1',key)
+                pool_checks.run_next(PLATFORM)
+                with c.db() as db:
+                    row = db.execute('SELECT * FROM admin_pool_checks').fetchone()
+                self.assertEqual(row['state'],'passed',row['detail'])
+                self.assertEqual(bool(run.call_args.args[1]),not public)
+                self.assertIn('匿名' if public else '已驗證',row['simulated_reply'])
+                self.assertIn('720×1280', row['simulated_reply'])
+                self.assertIn('59.94 fps', row['simulated_reply'])
+                self.assertNotIn(SAMPLE,str(tuple(row)))
+
+    def run_video(self, **kwargs):
+        return yt_runner.run(dict(platform=PLATFORM,root=str(self.root),mode='post',url=kwargs.pop('url',URL),**kwargs))
+
+    def info(self, **fields):
+        return {**dict(extractor='BiliBili',extractor_key='BiliBili',id=BV,duration=60,
+                       _old_archive_ids=['bilibili 42_part1'],formats=[dict(url='https://example.bilivideo.com/a.mp4')]),**fields}
+
+    def test_refuse_wrong_identity_or_preview_before_processing(self):
+        for fields in (dict(_type='playlist'),dict(_type='url'),dict(extractor_key='Generic'),
+                       dict(id=BV+'_p2'),dict(id='BV1234567890'),dict(is_live=True),dict(is_preview=True),
+                       dict(entries=[]),dict(duration=0)):
+            with patch.object(yt_runner.YoutubeDL,'extract_info',return_value=self.info(**fields)), \
+                    patch.object(yt_runner.YoutubeDL,'process_ie_result') as process:
+                self.assertEqual(self.run_video()['files'],[])
+                process.assert_not_called()
+
+    def test_av_part_identity_split_streams_and_single_output(self):
+        def process(ydl, info, **kwargs):
+            for ext in ('f1.mp4','f2.m4a'):
+                ydl.dl(str(self.root/('stream.'+ext)),{})
+            path = self.root/(info['id']+'_00_.mp4')
+            path.write_bytes(b'fixture')
+            return dict(info,requested_downloads=[{'filepath':str(path)}])
+        info = self.info(id=BV+'_p2',_old_archive_ids=['bilibili 42_part2'])
+        payload = dict(platform=PLATFORM,root=str(self.root),url=AV+'?p=2',mode='post',cookies={})
+        with patch('sys.stdin',io.StringIO(json.dumps(payload))), \
+                patch.object(yt_runner.YoutubeDL,'extract_info',return_value=info) as extract, \
+                patch.object(yt_runner.YoutubeDL,'process_ie_result',process), patch.object(yt_runner.YoutubeDL,'dl'), \
+                patch.object(video,'attributes',return_value={'duration':60}),patch.object(video,'file_has_audio',return_value=True):
+            gallery_runner.main()
+            result = json.loads((self.root/'result.json').read_text())
+            self.assertEqual((result['code'],result['media_attempts'],len(result['files'])),(0,1,1))
+            self.assertFalse(extract.call_args.kwargs['process'])
+            self.assertEqual(extract.call_args.kwargs['ie_key'],'BiliBili')
+            self.assertIn('匿名',result['preference_notice'])
+            self.assertNotIn('最高畫質',result['preference_notice'])
+            self.assertNotIn('fps',result['preference_notice'])
+            self.assertNotIn('×',result['preference_notice'])
+            with c.db() as db:
+                self.assertEqual([r[0] for r in db.execute('SELECT platform FROM media_budget')],[PLATFORM])
+            self.assertFalse(self.run_video(url=AV.replace('42','43')+'?p=2')['files'])
+
+    def test_nav_login_must_be_confirmed(self):
+        from media_bot import bilibili
+        for data, auth, verified in (({'code':0,'data':{'isLogin':True}},False,True),
+                                     ({'code':-101,'data':{'isLogin':False}},True,False),
+                                     ({'code':0,'data':{'isLogin':'true'}},False,False),
+                                     ({'code':-412},False,False)):
+            with patch.object(bilibili,'open_request',return_value=Mock(status=200,headers={},
+                    read=Mock(return_value=json.dumps(data).encode()))) as request, \
+                    patch.object(yt_runner.YoutubeDL,'extract_info',return_value=None) as extract:
+                result = self.run_video(cookies={'SESSDATA':SAMPLE})
+                self.assertEqual(request.call_args.args[0].url,'https://api.bilibili.com/x/web-interface/nav')
+                self.assertEqual((result['auth_required'],extract.called),(auth,verified))
+                self.assertNotIn(SAMPLE,json.dumps(result))
+        with patch.object(bilibili,'open_request',side_effect=TimeoutError(SAMPLE)):
+            result = self.run_video(cookies={'SESSDATA':SAMPLE})
+            self.assertEqual((result['failure'],result['auth_required']),('network_error',False))
+            self.assertNotIn(SAMPLE,json.dumps(result))
+
+    def test_vertical_resolution_and_frame_rate(self):
+        from media_bot import bilibili, media_preferences
+        prefs = {'quality':'1080'}
+        formats = [dict(url=f'https://example.bilivideo.com/{w}-{fps}.mp4',width=w,height=h,fps=fps,
+                        vcodec='h264',acodec='aac',ext='mp4',format_id=f'{w}-{fps}')
+                   for w,h,fps in [(480,854,30),(1080,1920,30),(1080,1920,60),(1440,2560,60)]]
+        bilibili.mark_resolution(formats)
+        with yt_runner.YoutubeDL(dict(quiet=True,format=bilibili.selector(prefs,False),
+                format_sort=media_preferences.sort(prefs),format_sort_force=True)) as ydl:
+            result=ydl.process_ie_result(dict(id=BV,title='fixture',formats=formats),download=False)
+        self.assertEqual(result['format_id'],'1080-60')
+
+    def portrait_info(self):
+        formats = [dict(format_id=f'{w}-{fps}', width=w, height=h, fps=fps,
+                        url=f'https://upos-hz-mirrorakam.akamaized.net/{w}-{fps}.mp4',
+                        vcodec='avc1.640028',acodec='mp4a.40.2',ext='mp4')
+                   for w,h,fps in ((360,640,30),(480,852,30),(720,1280,30),
+                                   (1080,1920,60),(1080,1920,30))]
+        return self.info(title='fixture',formats=formats)
+
+    def test_runner_selected_portrait_file_and_notice(self):
+        for cap, selected, display in (('best','1080-60','1080×1920'), ('1080','1080-60','1080×1920'),
+                                       ('720','720-30','720×1280'), ('480','480-30','480×852')):
+            with self.subTest(cap=cap), patch.object(c,'public_https') as connect, \
+                    patch.object(yt_runner.YoutubeDL,'extract_info',return_value=self.portrait_info()), \
+                    patch.object(video,'attributes',return_value={'duration':60}), \
+                    patch.object(video,'file_has_audio',return_value=True):
+                raw = io.BytesIO(b'fixture')
+                raw.status, raw.headers = 200, {'Content-Length':'7'}
+                connect.return_value.getresponse.return_value = raw
+                result = yt_runner.run(dict(platform=PLATFORM,root=str(self.root/cap),url=URL,
+                                            preferences={'quality':cap}))
+                self.assertEqual(result['code'],0,result)
+                self.assertEqual(connect.return_value.request.call_args.args[1], '/'+selected+'.mp4')
+                self.assertEqual([f['name'] for f in result['files']], [BV+'_00_.mp4'])
+                notice = result['preference_notice']
+                self.assertIn('匿名', notice)
+                self.assertIn(display, notice)
+                self.assertIn(selected.split('-')[1]+' fps', notice)
+                self.assertNotIn('最接近', notice)
+
+    def test_media_429_stops_transfer_and_closes_response(self):
+        raw = io.BytesIO(b'')
+        raw.status, raw.headers = 429, {'Retry-After':'1200'}
+        with patch.object(c,'public_https') as connect, \
+                patch.object(yt_runner.YoutubeDL,'extract_info',return_value=self.portrait_info()):
+            connect.return_value.getresponse.return_value = raw
+            result = self.run_video()
+        self.assertEqual((result['code'],result['files'],result['http_errors']), (1,[],[429]))
+        self.assertEqual((result['wait_reason'],result['media_attempts']), ('platform',1))
+        self.assertGreaterEqual(c.get_setting('bilibili_cooldown'),result['started']+1200)
+        self.assertIsNone(c.get_setting('youtube_cooldown'))
+        self.assertFalse(result['auth_required'])
+        self.assertTrue(raw.closed)
+        connect.assert_called_once()
+
+    def test_media_chunks_stop_on_403_then_resume_on_job_retry(self):
+        chunk = 4 * 1024 * 1024
+        body = bytes(range(256)) * (chunk // 256 + 1)
+        ranges, responses = [], []
+        def serve():
+            value = connect.return_value.request.call_args.kwargs['headers']['Range']
+            start, end = map(int,value.removeprefix('bytes=').split('-'))
+            # On a new attempt the downloader learns the full length from this response.
+            end = min(end,len(body)-1)
+            ranges.append((start,end))
+            if len(ranges) == 2:
+                raw = io.BytesIO()
+                raw.status, raw.headers = 403, {}
+            else:
+                raw = io.BytesIO(body[start:end+1])
+                raw.status = 206
+                raw.headers = {'Content-Range':f'bytes {start}-{end}/{len(body)}',
+                               'Content-Length':str(end-start+1)}
+            responses.append(raw)
+            return raw
+        with patch.object(c,'public_https') as connect, \
+                patch.object(yt_runner.YoutubeDL,'extract_info',side_effect=lambda *a,**k:self.portrait_info()), \
+                patch.object(video,'attributes',return_value={'duration':60}), \
+                patch.object(video,'file_has_audio',return_value=True):
+            connect.return_value.getresponse.side_effect = serve
+            failed = self.run_video()
+            self.assertEqual((failed['files'],failed['failure'],failed['http_errors']),([], 'forbidden',[403]))
+            self.assertEqual(len(ranges),2)
+            self.assertTrue(responses[1].closed)
+            self.assertEqual(ranges[0][0],0)
+            offset = ranges[0][1]+1
+            self.assertTrue(int(chunk*0.95) <= offset <= chunk)
+            self.assertEqual(ranges[1],(offset,len(body)-1))
+            self.assertEqual((self.root/(BV+'_00_.mp4.part')).read_bytes(),body[:offset])
+            result = self.run_video()
+        self.assertEqual(result['code'],0,result)
+        self.assertEqual(ranges[2:], [ranges[1]])
+        self.assertEqual((failed['media_attempts'],result['media_attempts']),(1,0))
+        self.assertEqual(Path(result['files'][0]['path']).read_bytes(),body)
+
+    def test_missing_dimensions_and_frame_rate(self):
+        from media_bot import bilibili
+        formats = [dict(height=720),dict(width=480),dict(width=1920,height=1080),{}]
+        bilibili.mark_resolution(formats)
+        self.assertEqual([f.get('bili_resolution') for f in formats],[720,480,1080,None])
+        selected = bilibili.selected_format(dict(formats=self.portrait_info()['formats'],
+                    requested_downloads=[dict(requested_formats=[dict(vcodec='none',fps=60),
+                        dict(vcodec='h264',height=720,fps=None)])]))
+        self.assertEqual(selected, {'height':720})
+        self.assertEqual(bilibili.format_details(selected),'')
+        self.assertEqual(bilibili.format_details(dict(width=720,height=1280)), '720×1280')
+        self.assertEqual(bilibili.format_details(dict(fps=29.97)), '29.97 fps')
+
+    def test_combined_transfer_limit(self):
+        def process(ydl, info, **kwargs):
+            for name in ('video','audio'):
+                ydl.params['progress_hooks'][0](dict(status='downloading',filename=name,downloaded_bytes=1_000_000_001))
+        with patch.object(yt_runner.YoutubeDL,'extract_info',return_value=self.info()), \
+                patch.object(yt_runner.YoutubeDL,'process_ie_result',process):
+            result = self.run_video()
+            self.assertTrue(result.get('oversize'))
+            self.assertFalse(result['files'])
+
+    def test_gzip_metadata_limits_headers_and_cleanup(self):
+        from media_bot import bilibili
+        from yt_dlp.networking import Request, Response
+        from yt_dlp.networking.exceptions import TransportError
+        with patch.object(c, 'public_https') as connect, patch.object(bilibili, 'MAX_METADATA', 128):
+            payload = b'x' * 128
+            for url in (URL, bilibili.NAV):
+                for encoding, body, accepted in (
+                        ('GZip', gzip.compress(payload), True), ('identity', payload, True),
+                        ('gzip', gzip.compress(payload+b'x'), False), ('identity', payload+b'x', False),
+                        ('gzip', gzip.compress(b'x') + bytes(128), False),
+                        ('gzip', gzip.compress(payload)[:-2], False), ('br', b'x', False)):
+                    with self.subTest(url=url, encoding=encoding, size=len(body)):
+                        raw = io.BytesIO(body)
+                        raw.status = 200
+                        raw.headers = {'content-encoding':encoding, 'Content-Type':'text/plain'}
+                        if url == URL:
+                            raw.headers['Transfer-Encoding'] = 'chunked'
+                        else:
+                            raw.headers['Content-Length'] = str(len(body))
+                        connect.return_value.getresponse.return_value = raw
+                        if accepted:
+                            with bilibili.open_request(Request(url), {}) as response:
+                                self.assertIsInstance(response, Response)
+                                self.assertEqual(response.read(), payload)
+                                self.assertEqual(response.headers['Content-Length'], '128')
+                                self.assertEqual(response.headers['Content-Type'], 'text/plain')
+                                self.assertNotIn('Content-Encoding', response.headers)
+                                self.assertNotIn('Transfer-Encoding', response.headers)
+                        else:
+                            with self.assertRaises(TransportError):
+                                bilibili.open_request(Request(url), {})
+                        self.assertTrue(raw.closed)
+                        connect.return_value.close.assert_called_once()
+                        connect.reset_mock()
+
+    def test_exact_media_host_range_and_redirect(self):
+        from media_bot import bilibili
+        from yt_dlp.networking import Request
+        host = 'upos-hz-mirrorakam.akamaized.net'
+        url = 'https://'+host+'/a.mp4'
+        with patch.object(c,'public_https') as connect:
+            for bad in ('other.akamaized.net', 'sub.'+host, host+'.example.org', host+':444'):
+                with self.assertRaises(ValueError):
+                    bilibili.open_request(Request(url.replace(host,bad)), {})
+            connect.assert_not_called()
+            redirect = Mock(status=302)
+            redirect.getheader.return_value = url
+            raw = io.BytesIO(b'partial')
+            raw.status, raw.headers = 206, {'Content-Range':'bytes 5-11/12'}
+            connect.return_value.getresponse.side_effect = [redirect, raw]
+            request = Request('https://cdn.bilivideo.com/a.mp4',headers={'Cookie':HEADER,'Range':'bytes=5-11'})
+            with bilibili.open_request(request, {'SESSDATA':SAMPLE}) as response:
+                self.assertEqual(connect.call_args.args[0], host)
+                self.assertEqual(raw.tell(), 0)
+                self.assertEqual(response.read(), b'partial')
+                self.assertEqual(response.headers['Content-Range'], 'bytes 5-11/12')
+                for call in connect.return_value.request.call_args_list:
+                    self.assertNotIn('Cookie', call.kwargs['headers'])
+                    self.assertEqual(call.kwargs['headers']['Range'], 'bytes=5-11')
+            self.assertTrue(raw.closed)
+
+    def test_only_exact_https_origins_get_login(self):
+        from media_bot import bilibili
+        from yt_dlp.networking import Request
+        with patch.object(c,'public_https') as connect:
+            response = connect.return_value.getresponse.return_value
+            response.status = 200
+            response.headers = {}
+            response.read.return_value = b''
+            response.closed = False
+            for host,expected in (('www.bilibili.com',True),('api.bilibili.com',True),
+                                  ('cdn.bilivideo.com',False)):
+                path = '/x/web-interface/nav' if host.startswith('api') else '/video/'+BV
+                bilibili.open_request(Request('https://'+host+path),{'SESSDATA':SAMPLE})
+                headers = connect.return_value.request.call_args.kwargs['headers']
+                self.assertEqual('Cookie' in headers,expected)
+            for bad in (SHORT,URL.replace('https','http'),URL.replace('www','cdn'),
+                        URL.replace('www','www.bilibili.com@evil')):
+                with self.assertRaises(ValueError):
+                    bilibili.open_request(Request(bad),{'SESSDATA':SAMPLE})
+            response.status = 302
+            response.getheader.return_value = 'https://cdn.bilivideo.com/video.mp4'
+            connect.reset_mock()
+            with self.assertRaises(ValueError):
+                bilibili.open_request(Request(URL),{'SESSDATA':SAMPLE})
+            self.assertEqual(connect.call_count,1)
+
+    @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'),'FFmpeg required')
+    def test_real_extractor_and_lossless_merge_over_synthetic_responses(self):
+        from urllib.parse import urlsplit
+        # Real yt-dlp parsing, selection, streaming and merge. No provider or bot connections.
+        subprocess.run(['ffmpeg','-nostdin','-loglevel','error','-f','lavfi','-i','color=size=64x64:duration=2',
+                        '-f','lavfi','-i','sine=duration=2','-map','0:v','-c:v','mpeg4',str(self.root/'v.mp4'),
+                        '-map','1:a','-c:a','aac',str(self.root/'a.m4a')],check=True,timeout=15)
+        base = 'https://upos-hz-mirrorakam.akamaized.net/'
+        pages = [{'page':1,'cid':9,'duration':2},{'page':2,'cid':10,'duration':2}]
+        state = dict(videoData=dict(aid=42,bvid=BV,cid=10,pages=pages,title='fixture'))
+        play = dict(timelength=2000,dash=dict(
+            video=[dict(id=80,baseUrl=base+'v.mp4',mimeType='video/mp4',codecs='avc1.640028',
+                        height=64,width=64,frameRate='25')],
+            audio=[dict(id=30280,baseUrl=base+'a.m4a',mimeType='audio/mp4',codecs='mp4a.40.2')]))
+        connect = self.enterContext(patch.object(c,'public_https'))
+        def respond():
+            call = connect.return_value.request.call_args
+            path = urlsplit(call.args[1]).path
+            cookies = 'Cookie' in call.kwargs['headers']
+            headers = {}
+            if path.startswith('/video/'):
+                payload = ('<script>window.__INITIAL_STATE__='+json.dumps(state)+';</script>'
+                           '<script>window.__playinfo__='+json.dumps({'data':play})+';</script>').encode()
+            elif path in ('/v.mp4','/a.m4a'):
+                self.assertFalse(cookies)
+                self.assertIn('Range',call.kwargs['headers'])
+                payload = (self.root/path[1:]).read_bytes()
+            else:
+                images = dict(img_url='https://example.test/'+'a'*32+'.png',
+                              sub_url='https://example.test/'+'b'*32+'.png')
+                data = {'/x/web-interface/nav':dict(isLogin=bool(cookies),wbi_img=images),'/x/player/pagelist':pages,
+                        '/x/player/wbi/v2':{},'/x/player/wbi/playurl':play}
+                payload = json.dumps(dict(code=0,data=data[path])).encode()
+            if path.startswith(('/video/', '/x/')):
+                headers['Content-Encoding'] = 'gzip'
+                payload = gzip.compress(payload)
+            raw = io.BytesIO(payload)
+            raw.status, raw.headers = 200, {**headers, 'Content-Length':str(len(payload))}
+            return raw
+        connect.return_value.getresponse.side_effect = respond
+        result = self.run_video(url=AV+'?p=2',cookies={'SESSDATA':SAMPLE})
+        self.assertEqual(result['code'],0,result)
+        self.assertTrue(result['login_verified'])
+        self.assertIn('已驗證登入 · 64×64 · 25 fps',result['preference_notice'])
+        self.assertIn('不保證大會員',result['preference_notice'])
+        self.assertEqual([f['name'] for f in result['files']],[BV+'_p2_00_.mp4'])
+        self.assertEqual(result['media_attempts'],1)
+        self.assertNotIn(SAMPLE,json.dumps(result))
+        result = self.run_video()
+        self.assertEqual(result['code'],0,result)
+        self.assertFalse(result['login_verified'])
+        self.assertIn('匿名',result['preference_notice'])
+        self.assertIn('64×64 · 25 fps',result['preference_notice'])
+        self.assertEqual([f['name'] for f in result['files']],[BV+'_p1_00_.mp4'])
+        self.assertEqual(result['media_attempts'],1)
+        play['accept_description'] = ['试看']
+        with patch.object(yt_runner.YoutubeDL,'process_ie_result') as process:
+            self.assertFalse(self.run_video()['files'])
+            process.assert_not_called()
+
+    def test_admin_import_ui_and_error_source(self):
+        from media_bot.admin import forms, views
+        from media_bot import error_log
+        from requests_toolbelt import MultipartEncoder
+        form = MultipartEncoder({'platform':PLATFORM,'action':'save','label':'fixture',
+                                 'bilibili_cookie_file':('fixture.txt',NETSCAPE,'text/plain')})
+        fields = forms.parse_form(form.content_type,form.to_string(),allow_upload=True)
+        accounts.edit(self.data,fields,broker.parse_cookies)
+        item, = accounts.public_summary(self.data)[PLATFORM]['items']
+        page = views._account_record(PLATFORM,'',item,True,can_simulate=True)
+        self.assertIn('bilibili_cookie_file',page)
+        self.assertNotIn('Switch to browser',page)
+        self.assertNotIn(SAMPLE,page)
+        key = c.enqueue('incident',123,URL)
+        c.update(key,state='failed',message='Bilibili 連線失敗')
+        with c.db() as db:
+            row = db.execute('SELECT source,reason FROM admin_errors ORDER BY id DESC LIMIT 1').fetchone()
+        self.assertEqual(tuple(row),(PLATFORM,'network'))
+        self.assertEqual(error_log.SOURCES[PLATFORM],'Bilibili downloads')
+
+    def test_unverified_result_cannot_register_files(self):
+        self.save()
+        job = c.job_by_id(c.enqueue('unverified',123,URL))
+        result = dict(code=0,cookie_used=True,auth_required=False,retry_at=0,files=[{'path':'fixture'}])
+        with patch.object(worker,'capture',return_value=result):
+            self.assertFalse(worker.download(job))
+        with c.db() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM files').fetchone()[0],0)
+        self.assertEqual(c.job_by_id(job['id'])['state'],'failed')
+
+    def test_cooldown_and_account_failures(self):
+        from media_bot import bilibili
+        with patch.object(bilibili,'open_request',return_value=Mock(status=429,headers={'Retry-After':'1200'})):
+            result = self.run_video(cookies={'SESSDATA':SAMPLE})
+        self.assertEqual(result['wait_reason'],'platform')
+        self.assertGreaterEqual(c.get_setting('bilibili_cooldown'),result['started']+1200)
+        self.assertIsNone(c.get_setting('youtube_cooldown'))
+        for cookies in ({'sessionid':SAMPLE},{'SESSDATA':SAMPLE,'expires':1},{'SESSDATA':SAMPLE,'auth_token':'other'}):
+            with patch.object(bilibili,'open_request') as network:
+                result = self.run_video(cookies=cookies)
+                self.assertTrue(result['auth_required'])
+                network.assert_not_called()
+
+    def test_malformed_or_incomplete_final_is_never_delivered(self):
+        path = self.root/(BV+'_00_.mp4')
+        path.write_bytes(b'incomplete')
+        single = [dict(filepath=str(path))]
+        for downloaded, duration, audio in ((single*2,60,True),(single,3,True),(single,60,False),([],60,True)):
+            with patch.object(yt_runner.YoutubeDL,'extract_info',return_value=self.info()), \
+                    patch.object(yt_runner.YoutubeDL,'process_ie_result',return_value=self.info(requested_downloads=downloaded)), \
+                    patch.object(video,'attributes',return_value={'duration':duration}),patch.object(video,'file_has_audio',return_value=audio):
+                result = self.run_video()
+                self.assertEqual((result['code'],result['files']),(1,[]))
+                self.assertNotIn('selected_format',result)

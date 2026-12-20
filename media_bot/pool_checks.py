@@ -58,10 +58,11 @@ def _parse_target(platform, value):
     try:
         url = c.validate_url(value.strip())
         provider, mode = c.classify(url)
-        if provider != platform or mode not in ('post', 'choice', 'stories'):
+        if provider != platform or (mode not in ('post', 'choice', 'stories')
+                                        and not (platform == 'bilibili' and mode == 'resolve')):
             raise ValueError
         parts = urlsplit(url)
-        normalized = url if platform == 'youtube' else urlunsplit((parts.scheme, parts.netloc, parts.path, '', ''))
+        normalized = url if platform in ('youtube','bilibili') else urlunsplit((parts.scheme, parts.netloc, parts.path, '', ''))
         capture_mode = 'stories' if mode == 'stories' else 'post'
         single_story = bool(platform == 'instagram' and capture_mode == 'stories'
                             and re.fullmatch(r'stories/[A-Za-z0-9._]+/\d+', parts.path.strip('/')))
@@ -246,8 +247,12 @@ def _run(check):
         pool, item = _current(platform, selected)
     except (OSError, ValueError, KeyError):
         return 'failed', 'The credential broker is unavailable.'
-    public = (platform in ('threads', 'youtube') and selected.get('public')
+    public = (platform in accounts.OPTIONAL_POOLS and selected.get('public')
               and not selected.get('cookies') and not pool['items'] and not target_id)
+    if platform == 'bilibili' and (selected.get('browser_profile')
+            or (public and (selected.get('id') or selected.get('cookies') != {}))
+            or (target_id and target_id != selected.get('id') and not selected.get('reason'))):
+        return 'skipped', 'The selected Bilibili account is unavailable.'
     if public:
         label, revision, method_tag = PUBLIC_LABEL, None, 'Public'
     elif selected.get('waiting_account'):
@@ -276,6 +281,13 @@ def _run(check):
         root.mkdir(mode=0o700)
     try:
         target_url, capture_mode, single_story = _parse_target(platform, check['url'])
+        if platform == 'bilibili' and c.classify(target_url)[1] == 'resolve':
+            try:
+                target_url = c.resolve(target_url)
+            except (c.RateLimited, c.ResolutionDeferred):
+                return 'skipped', 'Bilibili is paused or cooling down.'
+            if c.classify(target_url) != ('bilibili', 'post'):
+                return 'failed', FORM_ERRORS['link']
         job = {'id': check['id'], 'platform': platform, 'url': target_url, 'mode': capture_mode}
         if single_story:
             job['preferences'] = json.dumps({'instagram': {'story_scope': 'single'}})
@@ -283,7 +295,7 @@ def _run(check):
             job['browser_profile'] = selected['browser_profile']
             job['browser_subject'] = selected['browser_subject']
             job['profile_generation'] = selected['profile_generation']
-        if platform == 'youtube' and not public:
+        if platform in ('youtube','bilibili') and not public:
             job.update(account_id=selected['id'], account_revision=revision)
         deadline = time.monotonic() + CAPTURE_TIMEOUT
         result = worker.capture(job, selected.get('cookies', {}), root=root,
@@ -315,6 +327,21 @@ def _run(check):
             return 'failed', 'Account settings could not be verified after the check.'
         if (public and pool['items']) or (not public and not _eligible(selected, item)):
             return 'skipped', 'Account settings changed during the check. Try again.'
+        if platform == 'bilibili':
+            if public:
+                method_tag = 'Public · 匿名下載'
+            elif result.get('auth_required'):
+                method_tag = 'Cookies · 登入失效'
+                worker._report_account(platform, selected, result)
+            elif result.get('login_verified') is True:
+                method_tag = 'Cookies · 已驗證登入'
+            else:
+                method_tag = 'Cookies · 未能核實登入'
+            if state == 'passed':
+                from . import bilibili
+                details = bilibili.format_details(result.get('selected_format') or {})
+                if details:
+                    method_tag += ' · ' + details
         sim = _format_simulated_reply(state, detail, result, capture_mode=capture_mode,
                                       label=label, method_tag=method_tag, pinned=bool(target_id))
         return state, detail, sim
@@ -457,6 +484,8 @@ def _outcome(result, root, *, platform, public, deadline, mode='post'):
         return 'failed', (f'The platform returned HTTP {status}.' if status else 'The platform did not provide more information about this failure.')
     if not files:
         return 'failed', 'The downloader produced no verifiable media.'
+    if platform == 'bilibili' and (len(files) != 1 or result.get('login_verified') is not (not public)):
+        return 'failed', 'Bilibili login or single video output could not be verified.'
     if bool(result.get('cookie_used')) != (not public):
         return 'failed', 'Cookie use did not match the selected account.'
     for entry in files:

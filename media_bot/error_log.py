@@ -24,7 +24,7 @@ SCHEMA = f"""
 SOURCES = {
     'instagram_session': 'Instagram account', 'youtube_session': 'YouTube account',
     'instagram': 'Instagram downloads', 'twitter': 'X downloads', 'tiktok': 'TikTok downloads',
-    'threads': 'Threads downloads', 'youtube': 'YouTube downloads', 'batch': 'Bot downloads',
+    'threads': 'Threads downloads', 'youtube': 'YouTube downloads', 'bilibili': 'Bilibili downloads', 'batch': 'Bot downloads',
     'takaneko': 'Takaneko provider', 'fanclub': 'Takaneko Fanclub', 'takaneko_media': 'Takaneko media',
     'takaneko_telegram': 'Takaneko → Telegram', 'push_telegram': 'Push → Telegram',
     'push': 'Notification provider', 'download_telegram': 'Downloads → Telegram',

@@ -15,7 +15,7 @@ import threading
 import time
 from zoneinfo import ZoneInfo
 from . import core as c
-from . import access,account_usage,ask,tiktok,video,inbox,accounts,twitter,threads,pool_checks
+from . import access,account_usage,ask,tiktok,video,inbox,accounts,twitter,threads,pool_checks,bilibili
 from . import error_log,features,links,group_download,group_menu,limits,profile_jobs,storage,archive_bridge
 from .instagram import limits as instagram_limits
 from .instagram.limit_messages import describe as instagram_limit_message
@@ -163,7 +163,7 @@ def _download_message(update_id,message,requester,in_group=False,*,command=None)
     if not urls:
         if not command and message.get('media_group_id'):
             return  # A shared album can be selected later with a reply.
-        telegram('sendMessage',{**destination,'text':'請貼上 Instagram、TikTok、Twitter / X、Threads 或 YouTube HTTPS 連結，或用下載指令回覆含有連結的訊息或引文。'})
+        telegram('sendMessage',{**destination,'text':'請貼上 Instagram、TikTok、Twitter / X、Threads、YouTube 或 Bilibili HTTPS 連結，或用下載指令回覆含有連結的訊息或引文。'})
         return
     try:
         prefs=preferences.load(requester)
@@ -336,12 +336,19 @@ def capture(job, cookies, *, root=None, should_cancel=None, timeout=1800):
 
 def _select_account(job, platform):
     credential = c.rpc(c.SECRET_SOCKET, '/select', {'platform': platform, 'id': job.get('account_id', '')})
-    if platform in ('threads', 'youtube') and credential.get('public') and not job.get('account_id'):
-        return None, {}
     cookies = credential.get('cookies', {})
     job.pop('browser_profile', None)
     job.pop('browser_subject', None)
     job.pop('profile_generation', None)
+    job.pop('account_revision', None)
+    if platform == 'bilibili' and (credential.get('browser_profile') or
+            (cookies and (not credential.get('id') or type(credential.get('revision')) is not int)) or
+            (job.get('account_id') and job['account_id'] != credential.get('id'))):
+        return {}, {}
+    if platform in accounts.OPTIONAL_POOLS and credential.get('public') and not job.get('account_id'):
+        if platform == 'bilibili' and (cookies or credential.get('id') or credential.get('cookies') != {}):
+            return {}, {}
+        return None, {}
     if credential.get('browser_profile'):
         job['browser_profile'] = credential['browser_profile']
         job['browser_subject'] = credential['browser_subject']
@@ -349,7 +356,7 @@ def _select_account(job, platform):
     if cookies or job.get('browser_profile'):
         c.update(job['id'], account_id=credential['id'])
         job['account_id'] = credential['id']
-        if platform == 'youtube':
+        if platform in ('youtube', 'bilibili'):
             job['account_revision'] = credential['revision']
     return credential, cookies
 
@@ -361,7 +368,17 @@ def _pause_for_browser(job, account_id):
 
 def _accept_capture(job, credential, result):
     platform = job['platform']
-    if platform not in ('instagram', 'youtube') or not credential or not credential.get('id'):
+    if platform == 'bilibili':
+        if credential is None and c.rpc(c.SECRET_SOCKET, '/accounts')[platform]['items'] != []:
+            transition(job,'Bilibili 帳號設定已變更，請重試。',state='paused')
+            return False
+        if result.get('code') == 0 and (result.get('cookie_used') is not bool(credential)
+                or result.get('login_verified') is not bool(credential) or len(result.get('files') or []) != 1
+                or result.get('partial') or result.get('error') or result.get('failure')):
+            result.update(code=1,failure='unsupported_video')
+        if result.get('code'):
+            result['files']=[]
+    if platform not in ('instagram', 'youtube', 'bilibili') or not credential or not credential.get('id'):
         return True
     pool = c.rpc(c.SECRET_SOCKET, '/accounts')[platform]
     item = next((a for a in pool['items'] if a['id'] == credential['id']), None)
@@ -420,9 +437,9 @@ def _report_account(platform, credential, result):
         outcome = ig_reason if ig_reason in ('http_429', 'upstream_restriction') else 'failed'
     elif result['retry_at']:
         outcome = 'rate_limited'
-    elif result.get('auth_required') or failure == 'login_required':
+    elif result.get('auth_required') or (failure == 'login_required' and platform != 'bilibili'):
         outcome = 'auth_required'
-    elif failure == 'forbidden':
+    elif failure in ('forbidden','login_required'):
         outcome = 'access_error'
     elif result['code'] and failure != 'conversion_failed':
         outcome = 'failed'
@@ -484,6 +501,12 @@ def _defer_capture(job, result):
     return True
 
 
+def _capture_status(platform, label, cookies):
+    if platform == 'bilibili':
+        return 'Bilibili 正在核實登入' if cookies else 'Bilibili 匿名下載中，僅限公開可用畫質'
+    return label + ' 下載中（使用已保存 Cookie）' if platform == 'tiktok' and cookies else label + ' 下載中'
+
+
 def download(job):
     if cancelled(job) or not _start_download(job):return False
     platform=job['platform'];label=accounts.LABELS[platform]
@@ -494,7 +517,7 @@ def download(job):
         return False
     if credential is not None and not (cookies or job.get('browser_profile')):
         transition(job,label+' 帳號池沒有可用的登入資料，請管理員更新或啟用已綁定帳號',state='paused');return False
-    disk_ok();status(job,label+' 下載中（使用已保存 Cookie）' if platform=='tiktok' else label+' 下載中')
+    disk_ok();status(job,_capture_status(platform, label, cookies))
     result=capture(job,cookies)
     if result is None or cancelled(job):return False
     if not _accept_capture(job, credential, result):
@@ -505,7 +528,7 @@ def download(job):
     _report_account(platform, credential, result)
     account_usage.record_capture(platform, credential, result, source='telegram', mode=job.get('mode', ''))
     if _defer_capture(job, result):return False
-    if platform in ('instagram','twitter','threads','youtube') and credential is not None and result['auth_required']:
+    if platform in ('instagram','twitter','threads','youtube','bilibili') and credential is not None and result['auth_required']:
         transition(job,_login_message(label, credential),state='paused');return False
     add_files(job,result['files'])
     reason=tiktok.failure_message(result.get('failure'),job['mode']) if platform=='tiktok' and result['code'] else ''
@@ -514,6 +537,7 @@ def download(job):
         reason=instagram_limit_message('local_request_budget')
     if platform=='twitter' and result['code']:reason=twitter.failure_message(result.get('failure'))
     if platform=='threads' and result['code']:reason=threads.failure_message(result.get('failure'))
+    if platform=='bilibili' and result['code']:reason=bilibili.failure_message(result.get('failure'))
     if platform=='youtube' and result['code']:
         from .yt_runner import youtube_failure_message
         reason=youtube_failure_message(result.get('failure'))
@@ -613,7 +637,7 @@ def process_batch(job):
             _pause_for_browser(job, credential['waiting_account'])
             return
         if credential is not None and not (cookies or job.get('browser_profile')):
-            if platform in ('threads','youtube'):
+            if platform in accounts.OPTIONAL_POOLS:
                 transition(job,label+' 此工作帳號不可用，請更新或啟用已綁定帳號',state='paused');return
             raise ValueError(label+' 帳號池沒有可用 Cookie，請管理員更新')
         try:disk_ok()
@@ -621,7 +645,7 @@ def process_batch(job):
             transition(job,str(error),state='paused');return
         except OSError:
             transition(job,'媒體儲存空間不可用，已保留工作待恢復',state='paused');return
-        status(job,label+' 下載中')
+        status(job,_capture_status(platform, label, cookies))
         capture_job=dict(job,url=item['url'],platform=platform,mode=item['mode'],_batch_position=item['position'])
         try:result=capture(capture_job,cookies)
         except OSError:
@@ -639,7 +663,7 @@ def process_batch(job):
         _report_account(platform, credential, result)
         account_usage.record_capture(platform, credential, result, source='telegram_batch', mode=item.get('mode', ''))
         if _defer_capture(job, result):return
-        if platform in ('threads','youtube') and credential is not None and result.get('auth_required'):
+        if platform in accounts.OPTIONAL_POOLS and credential is not None and result.get('auth_required'):
             transition(job,_login_message(label, credential),state='paused');return
         reason=''
         if result.get('auth_required'):reason=threads.failure_message('login_required') if platform=='threads' else _login_message(label, credential)
@@ -650,6 +674,7 @@ def process_batch(job):
         elif job.get('browser_profile') and (detail := _profile_failure(platform, result)):
             reason = detail
         elif result.get('no_media'):reason='此貼文沒有圖片或影片'
+        elif platform=='bilibili' and result['code']:reason=bilibili.failure_message(result.get('failure'))
         elif platform=='youtube' and result['code']:
             from .yt_runner import youtube_failure_message
             reason=youtube_failure_message(result.get('failure'))

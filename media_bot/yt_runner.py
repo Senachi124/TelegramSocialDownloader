@@ -1,8 +1,9 @@
-"""TikTok and YouTube video capture through yt-dlp; same quota/result contract as gallery."""
+"""TikTok, YouTube and Bilibili capture with the gallery quota/result contract."""
 import json
 import shutil
 import os
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 import time
 import uuid
 from email.utils import parsedate_to_datetime
@@ -10,7 +11,7 @@ from requests.cookies import create_cookie
 from yt_dlp import YoutubeDL
 from yt_dlp.networking.exceptions import HTTPError
 from yt_dlp.networking.impersonate import ImpersonateTarget
-from . import download_size,media_preferences,video
+from . import bilibili,download_size,media_preferences,video
 
 # Complete HTTPS media first, then HTTP, with native MP4 preferred on each transport.
 TIKTOK_FORMAT = media_preferences.selector({}, direct=True, prefer_mp4=True)
@@ -74,6 +75,7 @@ def run(payload):
     root=Path(payload['root']).resolve();root.mkdir(parents=True,exist_ok=True)
     platform=payload.get('platform','tiktok')
     youtube=platform=='youtube'
+    bili=platform=='bilibili'
     preferences=payload.get('preferences') or {}
     cookies=payload.get('cookies',{})
     session = None
@@ -82,12 +84,17 @@ def run(payload):
         session = DownloadSession(payload['youtube_account'], cookies)
     video_id=None
     stream_bytes={}
+    reserved=False
     result={'engine':'yt-dlp','code':1,'retry_at':0,'auth_required':False,
             'files':[],'failure':'','http_errors':[],'cookie_used':bool(cookies),
             'started':time.time(),'requests':0,'media_attempts':0,'sleep_seconds':0,'wait_reason':''}
     def record_http(response):
         code=response.status
         if code in (401,403,404,429):result['http_errors'].append(code)
+        if bili and code==403 and bilibili._origin(urlsplit(response.url))=='media':
+            result['failure']='forbidden'
+            response.close()
+            raise StopCapture()
         if code==429:
             value=response.headers.get('Retry-After','900')
             if youtube:
@@ -104,6 +111,9 @@ def run(payload):
             response.close();raise StopCapture()
     def classify(message):
         message=message.lower()
+        if bili and any(word in message for word in ('preview','试看','試看','supporter-only')):
+            result['failure']='unsupported_video'
+            raise StopCapture()
         if youtube and any(s in message for s in ('not a bot', 'not a robot')):result['failure']='bot_verification'
         elif any(s in message for s in ('login required','log in','login for access','sign in')):result['failure']='login_required'
         elif '403' in message:result['failure']='forbidden'
@@ -118,16 +128,17 @@ def run(payload):
         def process_info(self,info):
             stream_bytes.clear()
             streams=info.get('requested_formats') or [info]
-            if youtube and preferences.get('prefer_hdr',True) and not any(f.get('dynamic_range') not in (None,'SDR') for f in streams if f.get('vcodec')!='none'):
+            if (youtube or bili) and preferences.get('prefer_hdr',True) and not any(f.get('dynamic_range') not in (None,'SDR') for f in streams if f.get('vcodec')!='none'):
                 media_preferences.record_notice(result,'所選下載版本沒有可識別的 HDR 標記。')
-            if (cap:=media_preferences.quality(preferences)) and int(info.get('height') or 0)>cap:
+            height=bilibili.resolution(info) if bili else int(info.get('height') or 0)
+            if (cap:=media_preferences.quality(preferences)) and height>cap:
                 media_preferences.record_notice(result,'來源沒有偏好的畫質，已改為下載最接近的可用畫質。')
             # Only exact declared sizes reject up front, never bitrate estimates.
             download_size.check(sum(float(f.get('filesize') or 0) for f in streams))
             return super().process_info(info)
         def urlopen(self,request):
             result['requests']+=1
-            try:response=super().urlopen(request)
+            try:response=bilibili.open_request(request,cookies) if bili else super().urlopen(request)
             except HTTPError as error:
                 record_http(error.response);raise
             record_http(response)
@@ -138,20 +149,28 @@ def run(payload):
                 response.close();raise
             return response
         def dl(self,name,info,subtitle=False,test=False):
+            nonlocal reserved
             download_size.check(info.get('filesize'))
             path=Path(name).resolve()
             if not path.is_relative_to(root) or Path(name).is_symlink():raise ValueError('Invalid output path')
             # Keep the old gallery filename so completed files can resume/skip.
             if not path.is_file():
                 try:
-                    # Separate YouTube audio/video streams count as one video.
-                    item=str(root/video_id) if youtube else str(path)
-                    if c.reserve_media(platform,item):result['media_attempts']+=1
+                    # Split audio/video share a single reservation, even on long transfers.
+                    item=str(root/video_id) if youtube or bili else str(path)
+                    if not (bili and reserved):
+                        if c.reserve_media(platform,item):result['media_attempts']+=1
+                        reserved=True
                 except c.RateLimited as error:
                     result.update(retry_at=error.until,wait_reason='quota');raise StopCapture()
                 _prepare_partial(path, info)
             value=super().dl(name,info,subtitle,test)
-            if path.is_file():download_size.check(path.stat().st_size)
+            if path.is_file():
+                size=path.stat().st_size
+                download_size.check(size)
+                if bili:
+                    stream_bytes[str(path)]=size
+                    download_size.check(sum(stream_bytes.values()))
             return value
     def progress(data):
         if data.get('status') not in ('downloading','finished'):return
@@ -161,7 +180,7 @@ def run(payload):
         download_size.check(count)
         if name:
             stream_bytes[name]=max(count,stream_bytes.get(name,0))
-            if youtube:download_size.check(sum(stream_bytes.values()))
+            if youtube or bili:download_size.check(sum(stream_bytes.values()))
     params={'logger':Logger(),'quiet':True,'noprogress':True,'noplaylist':True,
             'socket_timeout':30,'retries':2,'extractor_retries':2,
             'format':media_preferences.selector(preferences,direct=True,prefer_mp4=True),
@@ -173,20 +192,52 @@ def run(payload):
             result['failure']='live_unsupported'
             return 'Live broadcast not supported'
         return None
-    if youtube:
+    if youtube or bili:
         # Use native MP4 video and AAC audio when the provider offers them.
         params.update(format=media_preferences.selector(preferences,merge=bool(shutil.which('ffmpeg')),prefer_mp4=True),
                       match_filter=reject_live)
+        if bili:
+            params.update(format=bilibili.selector(preferences,bool(shutil.which('ffmpeg'))),
+                          http_chunk_size=4 * 1024 * 1024)
     else:
         params['impersonate']=ImpersonateTarget.from_str('chrome')
     try:
         url=payload['url']
-        if youtube:
+        if bili:
+            url=c.validate_url(url)
+            if c.classify(url)!=('bilibili','post') or payload.get('mode','post')!='post':
+                raise bilibili.UnsupportedVideo()
+            parts=urlsplit(url)
+            requested=parts.path.rsplit('/',1)[1]
+            page=int(parse_qs(parts.query).get('p',['1'])[0])
+            result['login_verified']=False
+            if not isinstance(cookies,dict) or (not cookies and (payload.get('account_id') or payload.get('account_revision') is not None)):
+                raise bilibili.LoginExpired()
+        elif youtube:
             url=c.validate_url(url)
             if c.classify(url)!=('youtube','post'):raise ValueError('Invalid YouTube URL')
             video_id=url.rsplit('=',1)[1]
         with Downloader(params) as downloader:
-            if youtube and cookies:
+            if bili:
+                if cookies:
+                    try:
+                        bilibili.verify_login(downloader,cookies)
+                    except bilibili.LoginExpired:
+                        raise
+                    except Exception:
+                        result['failure']='network_error'
+                        raise StopCapture()
+                    result['login_verified']=True
+                downloader.add_info_extractor(bilibili.extractor(result['login_verified'],page))
+                raw=downloader.extract_info(url,download=False,process=False,ie_key='BiliBili')
+                video_id=bilibili.validate_info(raw,requested,page)
+                bilibili.mark_resolution(raw['formats'])
+                duration=float(raw['duration'])
+                if result.get('error'):raise bilibili.UnsupportedVideo()
+                info=downloader.process_ie_result(raw,download=True)
+                if bilibili.validate_info(info,requested,page)!=video_id:
+                    raise bilibili.UnsupportedVideo()
+            elif youtube and cookies:
                 from .youtube_cookies import load_into
                 try:load_into(downloader.cookiejar,cookies)
                 except ValueError:
@@ -195,16 +246,31 @@ def run(payload):
             elif not youtube:
                 for key,value in cookies.items():
                     downloader.cookiejar.set_cookie(create_cookie(key,value,domain='.tiktok.com'))
-            info=downloader.extract_info(url,download=True,ie_key='Youtube' if youtube else 'TikTok')
+            if not bili:
+                info=downloader.extract_info(url,download=True,ie_key='Youtube' if youtube else 'TikTok')
             result['code']=int(not info or bool(result.get('error')) or (youtube and info.get('id')!=video_id)
                                or result['failure']=='live_unsupported')
             if not result['code']:
-                path = _final_video(root, info, info.get('id'), allow_legacy_name=not youtube)
+                path = _final_video(root, info, info.get('id'), allow_legacy_name=not (youtube or bili))
                 if path is not None:
                     size = path.stat().st_size
                     download_size.check(size)
                     if size:
+                        if bili:
+                            if not bilibili.complete(path,duration):
+                                raise bilibili.UnsupportedVideo()
+                            mode='已驗證登入' if result['login_verified'] else '匿名下載'
+                            result['selected_format']=bilibili.selected_format(info)
+                            details=bilibili.format_details(result['selected_format'])
+                            notice='Bilibili '+mode+(' · '+details if details else '')
+                            if result['login_verified']:
+                                notice+='。登入只確認會話有效，並不保證大會員權限或所有畫質。'
+                            else:
+                                notice+='。只限本次匿名可用的格式。'
+                            media_preferences.record_notice(result,notice)
                         result['files'].append({'path':str(path),'name':path.name,'size':size})
+    except bilibili.LoginExpired:result.update(failure='login_required',auth_required=True)
+    except bilibili.UnsupportedVideo:result['failure']='unsupported_video'
     except download_size.DownloadTooLarge:download_size.mark(result)
     except StopCapture:pass
     except Exception as error:
@@ -214,9 +280,12 @@ def run(payload):
         if not result['files']:result['code']=1
         if result['code']:
             if result.get('oversize'):result['failure']='too_large'
-            elif 401 in result['http_errors']:result['failure']='login_required'
-            elif 403 in result['http_errors']:result['failure']='forbidden'
-            elif not result['failure']:result['failure']='extractor_error'
+            elif not (bili and result['failure'] in ('network_error','login_required','unsupported_video')):
+                if 401 in result['http_errors']:result['failure']='login_required'
+                elif 403 in result['http_errors']:result['failure']='forbidden'
+                elif not result['failure']:result['failure']='extractor_error'
+            if bili and result.get('login_verified') and result['failure']=='login_required':
+                result['failure']='forbidden'
         else:
             result['failure']=''
             if session is not None:

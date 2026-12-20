@@ -202,7 +202,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 form = parse_form(content_type, self.rfile.read(length), allow_upload=route=='account',
                                   unique_fields=route in ('subscriptions', 'account', 'instagram-cancel-cooldown'))
             except FormError as error:
-                if route == 'account' and getattr(error, 'platform', '') in ('instagram', 'youtube'):
+                if route == 'account' and getattr(error, 'platform', '') in ('instagram', 'youtube', 'bilibili'):
                     form = {'platform': error.platform}
                 raise
             if not csrf_matches(form.get('csrf'),signed_in['csrf']):

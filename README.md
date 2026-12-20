@@ -1,6 +1,6 @@
 # Telegram Social Downloader
 
-Download media in Telegram and receive subscriptions from connected services. The worker handles Instagram posts and Stories, TikTok, X, Threads, and YouTube videos and Shorts. An HTTPS web console manages the bot. The optional Takaneko service uses your own Fanclub account to send new posts to approved subscribers. Both services ship in the same release.
+Download media in Telegram and receive subscriptions from connected services. The worker handles Instagram posts and Stories, TikTok, X, Threads, YouTube videos and Shorts, and Bilibili videos. An HTTPS web console manages the bot. The optional Takaneko service uses your own Fanclub account to send new posts to approved subscribers. Both services ship in the same release.
 
 ## What users can do
 
@@ -14,11 +14,25 @@ Download media in Telegram and receive subscriptions from connected services. Th
 | Receive updates from a subscribed service | The provider selects recipients and submits updates for delivery through the bot. |
 | Read a status or failure message | See the result in Telegram, including the reason when a request cannot finish. |
 
+## Bilibili videos
+
+Send an HTTPS video link with a BV or av ID in private chat, in a mixed batch or through a group download command. The bot follows the target of a Telegram link, including in replies. It resolves `b23.tv` short links without credentials and removes tracking parameters. Add `?p=2` for the second part. Each link downloads one part, defaulting to the first. Live streams, interactive playlists, series pages and paid previews are unsupported.
+
+Use `/settings bilibili` to choose a resolution preference and HDR priority for new jobs. The 1080p, 720p and 480p preferences use the shorter side, so a 1080×1920 portrait video qualifies for 1080p. If only one dimension is available, the bot uses that dimension. At equal quality it prefers the higher frame rate. The bot prefers compatible native MP4 and merges separate audio and video without re-encoding.
+
+Telegram results and successful admin simulations distinguish anonymous access from verified sign-in and show the selected video dimensions and frame rate when available. Verified sign-in confirms a valid session. It does not establish premium membership or guarantee the highest quality. Retries keep completed files, separate tracks and partial downloads isolated by account and credential revision.
+
+Page and API responses support gzip with an 8 MiB limit both before and after decompression. Media requests use yt-dlp’s native HTTP ranges of up to 4 MiB and never send login cookies. The only allowed host on `akamaized.net` is `upos-hz-mirrorakam.akamaized.net`. All ranges and both tracks share one quota reservation and a combined 2000 MB limit. Media downloads stop on HTTP 403 or 429. A 429 starts a Bilibili cooldown.
+
+In **Accounts → Bilibili**, leave the pool empty for anonymous access. To sign in, paste a Bilibili Cookie header or upload a Netscape export from the provider. Only the login field `SESSDATA` is used. An export must cover the root path and subdomains of `.bilibili.com`, be marked secure and have a valid lifetime. The broker also accepts a private external `BILIBILI_COOKIES_FILE` during initial import. Keep credentials outside the repository and chat.
+
+Use **Simulate Telegram request** with a video URL to check the pool policy or one enabled account. The worker verifies sign-in with Bilibili before extraction. Disabled, missing or expired credentials on a configured or pinned account stop that download. Replace expired cookies in the account editor. Retry connection failures later. The worker never borrows another platform’s session or opens a browser.
+
 ## What administrators can do
 
 | Control | Actions |
 | --- | --- |
-| Features | Enable or pause Instagram, TikTok, X, Threads and YouTube downloads independently. Switch Telegram translation and OCR on or off, and control the installed Takaneko provider. |
+| Features | Enable or pause Instagram, TikTok, X, Threads, YouTube and Bilibili downloads independently. Switch Telegram translation and OCR on or off, and control the installed Takaneko provider. |
 | Users and groups | Review requests, approve or revoke users, set the access policy and manage registered groups. The configured owner has additional Telegram controls. |
 | Takaneko subscriptions | Save a Fanclub refresh token, test the connection and manage subscribed recipients. |
 | Error log | Read the latest 100 entries for failed, partial or paused downloads, Telegram push errors and provider health reports. Each entry shows its source, message and time when known. |

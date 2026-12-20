@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- Add Bilibili BV, av and b23.tv video downloads in private chats, group replies and mixed batches. Preserve the selected part and per-job quality and HDR preferences, prefer native MP4 and merge audio and video without re-encoding under one media reservation and a combined 2000 MB limit.
+- Add a separate Bilibili cookie pool, verified sign-in, anonymous access only for an empty pool, platform controls and account or pool simulations. Reject previews, redirects to other extractors, mismatched videos and incomplete downloads. Report session-specific quality and login failures without exposing credentials.
+- Support bounded gzip decoding for Bilibili pages and APIs, cookie-free media requests to the exact host `upos-hz-mirrorakam.akamaized.net` and resumable HTTP ranges up to 4 MiB. Stop media transfers on HTTP 403 or 429.
+- Apply Bilibili quality preferences to the shorter side, prefer higher frame rates at equal quality and show the selected dimensions and fps when known. Cover anonymous, account and credential revision isolation in worker retries.
+
+### Changed
+
 - Set `/ask` conversation session TTL to 6 hours (`SESSION_TTL = 21600`), append a system-generated `<session id: ...>` footer to every `/ask` reply (keeping identical IDs across follow-ups within an active session and issuing a new ID for new or expired sessions without polluting Gemini conversation history), and switch both Telegram `/translate` (text, image, and multi-image OCR) and Takaneko automatic Fanclub article translation (`takaneko_telegram`, supporting `gemini_keys` and optional shared bot `TAKANEKO_SHARED_TRANSLATION_SECRETS` with OpenAI fallback) to `gemini-4-carbon` with `thinkingLevel: "medium"`.
 - Continue multi-turn `/ask` conversation sessions (`ask_turns` / `ask_bot_messages` in `state.sqlite3`, up to 12 prior turns with bounded inline media history and branching support) whenever a user quotes or replies to a bot `/ask` response (either with `/ask ...` or via a direct reply/media upload).
 - Add Admin Panel model, reasoning level, and Google Search web grounding controls for `/ask` on `/keys` and `/features`, enable Google Search grounding (`tools: [{"googleSearch": {}}]`) by default, surface explicit HTTP 429 Gemini quota guidance, and auto-synchronize Telegram `setMyCommands` menus (`group_menu.sync_all`) when commands, approved users, or groups change.

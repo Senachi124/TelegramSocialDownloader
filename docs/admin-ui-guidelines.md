@@ -29,7 +29,10 @@ Every color in `media_bot/admin/console.css` serves **one distinct semantic role
 Every core service, credential pool, and external integration **must** be testable directly from the Admin Panel without exposing raw secrets to the browser:
 
 1. **Telegram Bot Connection (`/`)**: `Test Bot connection` (`getMe` + `getWebhookInfo` verification).
-2. **Platform Account Pools (`/accounts`)**: `Simulate Telegram request` supporting all download platforms (`Instagram`, `TikTok`, `Twitter / X`, `Threads`, `YouTube`), URL modes (including **Posts, Reels, Videos, and Stories**), and **explicit account selection** (e.g., testing `ac1` specifically or testing the pool allocation policy), displaying the simulated Telegram reply and media verification summary.
+2. **Platform Account Pools (`/accounts`)** support `Simulate Telegram request` for Instagram, TikTok, Twitter / X, Threads, YouTube and Bilibili. Test the pool policy or pin an enabled account. Display the simulated reply and media verification summary for the selected post, reel, video or Story.
+   - For Bilibili, accept BV, av and b23.tv video links and preserve the selected part. An empty pool permits anonymous downloads. Keep cookie import separate from the simulation and omit browser controls.
+   - Show whether the session was anonymous, verified, expired or unavailable. Only a positive login check confirms sign-in. Connection failures leave the login unconfirmed. Describe quality in terms of the formats available to that session.
+   - Require one complete video with audio. Never display cookies, signed media URLs or raw provider responses.
 3. **Translation API Keys (`/keys`)**: `Simulate Telegram /translate` supporting both the default fallback pipeline (`Gemini → OpenAI`) and individual saved keys, displaying provider/model, latency, and simulated Telegram reply.
 4. **Local Bot API (`/keys`)**: `Test Local Bot API` checking local server reachability and credential state.
 5. **Subscription Providers (`/subscriptions`)**: `Test connection` verifying upstream authenticated session health (e.g., Takaneko Fanclub).

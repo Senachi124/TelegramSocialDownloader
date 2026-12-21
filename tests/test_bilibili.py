@@ -42,6 +42,8 @@ class Offline(unittest.TestCase):
 
     def dispatch(self, socket, path, params=None):
         if path == '/accounts':
+            if params:
+                return accounts.edit(self.data, params, broker.parse_cookies)
             return accounts.public_summary(self.data)
         return {'/select':accounts.select,'/report':accounts.report}[path](self.data,params)
 
@@ -1004,3 +1006,189 @@ class Offline(unittest.TestCase):
         with patch.object(actions, 'edit_account', return_value={'id': 'b1'}):
             actions.manage('account', {'platform': PLATFORM, 'action': 'save', 'label': 'sena', 'cookie': HEADER})
         self.assertEqual(c.get_setting('bilibili_cooldown', 0), 0)
+
+    def test_omniget_cookie_health_json_import_verify_and_qr_login(self):
+        from urllib.parse import urlsplit
+        from media_bot import account_usage, bilibili, qr_svg, web
+        from media_bot.admin import forms, views
+
+        # 1. Pure-Python QR SVG renders crisp inline SVG and preserves strict JS-free CSP
+        qr_url = 'https://passport.bilibili.com/h5-app/passport/login/scan?navhide=1&qrcode_key=' + 'a1b2' * 8
+        svg = qr_svg.render_svg(qr_url)
+        self.assertTrue(svg.startswith('<svg ') and svg.endswith('</svg>'))
+        self.assertIn('<path fill="#0f172a" d="', svg)
+        self.assertNotIn('<script', svg.lower())
+        with open(web.__file__, encoding='utf-8') as src:
+            web_source = src.read()
+        self.assertIn("default-src 'none'", web_source)
+        self.assertNotIn('script-src', web_source)
+
+        # 2. Multi-format JSON cookie import + embedded SESSDATA timestamp & 7d/28d health states
+        now = int(c.time.time())
+        future_exp = now + 45 * 86400
+        sess_token = f'synthid%2C{future_exp}%2Csynthsig*b1'
+        self.assertEqual(bilibili.sessdata_expires_at(sess_token), future_exp)
+
+        json_export = json.dumps([
+            {
+                'domain': '.bilibili.com', 'hostOnly': False, 'path': '/', 'secure': True,
+                'expirationDate': future_exp + 100, 'name': 'SESSDATA', 'value': sess_token,
+            },
+            {
+                'domain': '.bilibili.com', 'hostOnly': False, 'path': '/', 'secure': False,
+                'expirationDate': future_exp, 'name': 'bili_jct', 'value': 'csrf-fixture',
+            },
+            {
+                'domain': '.bilibili.com', 'hostOnly': False, 'path': '/', 'secure': False,
+                'expirationDate': future_exp, 'name': 'buvid3', 'value': 'B3-JSON-FIXTURE',
+            },
+            {
+                'domain': '.example.com', 'hostOnly': False, 'path': '/', 'secure': True,
+                'name': 'ignored_other', 'value': 'x',
+            },
+        ])
+        parsed_json = broker.parse_cookies(json_export, 'bilibili.com')
+        self.assertEqual(parsed_json['SESSDATA'], sess_token)
+        self.assertEqual(parsed_json['bili_jct'], 'csrf-fixture')
+        self.assertEqual(parsed_json['buvid3'], 'B3-JSON-FIXTURE')
+        self.assertEqual(parsed_json['expires'], future_exp + 100)
+
+        wrapped_export = json.dumps({'cookies': json.loads(json_export)})
+        self.assertEqual(broker.parse_cookies(wrapped_export, 'bilibili.com')['SESSDATA'], sess_token)
+
+        # Header without explicit expires still extracts embedded SESSDATA deadline
+        hdr_cookies = broker.parse_cookies(f'SESSDATA={sess_token}; bili_jct=csrf-1', 'bilibili.com')
+        h_fresh = bilibili.cookie_health_summary(hdr_cookies, updated=now - 2 * 86400, now=now)
+        self.assertEqual((h_fresh['status'], h_fresh['expires_at'], h_fresh['cookie_count']), ('fresh', future_exp, 2))
+        h_aging = bilibili.cookie_health_summary({'SESSDATA': SAMPLE}, updated=now - 10 * 86400, now=now)
+        self.assertEqual((h_aging['status'], h_aging['age_days'], h_aging['expires_in_days']), ('aging', 10, 18))
+        h_exp = bilibili.cookie_health_summary({'SESSDATA': SAMPLE}, updated=now - 30 * 86400, now=now)
+        self.assertEqual(h_exp['status'], 'expired')
+        h_auth_fail = bilibili.cookie_health_summary(hdr_cookies, updated=now, last_result='auth_required', now=now)
+        self.assertEqual(h_auth_fail['status'], 'expired')
+
+        # 3. QR Login flow (generate -> pending 86101 -> scanned 86090 -> success 0 -> auto-named VIP account)
+        qr_key = '9f8e7d6c5b4a3210fedcba9876543210'
+        vip_due_ms = (now + 90 * 86400) * 1000
+        poll_queue = [
+            {'code': 0, 'data': {'code': 86101, 'message': '未扫码'}},
+            {'code': 0, 'data': {'code': 86090, 'message': '已扫码未确认'}},
+            {
+                'code': 0,
+                'data': {
+                    'code': 0,
+                    'url': (
+                        'https://passport.biligame.com/x/passport-login/web/crossDomain'
+                        f'?DedeUserID=889900&DedeUserID__ckMd5=deadbeef&Expires=15552000'
+                        f'&SESSDATA={sess_token}&bili_jct=qr_csrf_tok&gourl=https%3A%2F%2Fwww.bilibili.com'
+                    ),
+                },
+            },
+        ]
+        nav_response = {
+            'code': 0,
+            'data': {
+                'isLogin': True,
+                'uname': 'OmniSena',
+                'mid': 889900,
+                'vipStatus': 1,
+                'vip_due_date': vip_due_ms,
+                'wbi_img': {
+                    'img_url': 'https://i0.hdslb.com/bfs/wbi/' + 'c' * 32 + '.png',
+                    'sub_url': 'https://i0.hdslb.com/bfs/wbi/' + 'd' * 32 + '.png',
+                },
+            },
+        }
+        connect = self.enterContext(patch.object(c, 'public_https'))
+
+        def serve_qr_and_nav():
+            call = connect.return_value.request.call_args
+            target = call.args[1]
+            path = urlsplit(target).path
+            if path == '/x/passport-login/web/qrcode/generate':
+                body = {'code': 0, 'data': {'url': qr_url, 'qrcode_key': qr_key}}
+            elif path == '/x/passport-login/web/qrcode/poll':
+                body = poll_queue.pop(0)
+            elif path == '/x/web-interface/nav':
+                body = nav_response
+            else:
+                body = {'code': 0, 'data': {'b_3': 'QR-B3-infoc', 'b_4': 'QR-B4-val'}}
+            payload = json.dumps(body).encode('utf-8')
+            raw = io.BytesIO(payload)
+            raw.status, raw.headers = 200, {'Content-Length': str(len(payload))}
+            return raw
+
+        connect.return_value.getresponse.side_effect = serve_qr_and_nav
+
+        dest_gen = actions.manage('bilibili-qr', {'action': 'generate', 'label': ''})
+        self.assertEqual(dest_gen, 'accounts?platform=bilibili#bilibili-qr')
+        page_pending = views.pools('', PLATFORM, '')
+        self.assertIn('<svg ', page_pending)
+        self.assertIn('Waiting for scan', page_pending)
+
+        actions.manage('bilibili-qr', {'action': 'poll'})
+        self.assertEqual(c.get_setting('bilibili_qr_session')['phase'], 'pending')
+
+        actions.manage('bilibili-qr', {'action': 'poll'})
+        self.assertEqual(c.get_setting('bilibili_qr_session')['phase'], 'scanned')
+        page_scanned = views.pools('', PLATFORM, '')
+        self.assertIn('Scanned — awaiting confirmation', page_scanned)
+
+        dest_ok = actions.manage('bilibili-qr', {'action': 'poll'})
+        self.assertIsNone(c.get_setting('bilibili_qr_session'))
+        created_items = accounts.public_summary(self.data)[PLATFORM]['items']
+        self.assertEqual(len(created_items), 1)
+        created = created_items[0]
+        self.assertIn(f'#account-{created["id"]}', dest_ok)
+        self.assertEqual(created['label'], 'OmniSena')
+        self.assertEqual(created['last_result'], 'login_verified')
+        self.assertEqual(created['cookie_health']['status'], 'fresh')
+        self.assertEqual(created['bili_profile']['mid'], 889900)
+        self.assertTrue(created['bili_profile']['is_vip'])
+        self.assertNotIn(sess_token, json.dumps(created))
+
+        rendered_card = views.pools('', PLATFORM, '')
+        self.assertIn('OmniSena', rendered_card)
+        self.assertIn('UID 889900', rendered_card)
+        self.assertIn('VIP', rendered_card)
+        self.assertIn('Fresh', rendered_card)
+        self.assertIn('Verify sign-in', rendered_card)
+        self.assertNotIn(sess_token, rendered_card)
+        self.assertNotIn('qr_csrf_tok', rendered_card)
+
+        # 4. 1-click Verify sign-in (valid VIP -> login_verified; -101 -> auth_required + FormError)
+        actions.manage('bilibili-verify-account', {'id': created['id']})
+        usage = account_usage.by_platform(PLATFORM)[created['id']]
+        self.assertGreaterEqual(usage['succeeded'], 2)
+
+        nav_response = {'code': -101, 'data': {'isLogin': False}}
+        with self.assertRaises(forms.FormError):
+            actions.manage('bilibili-verify-account', {'id': created['id']})
+        after_expire = accounts.public_summary(self.data)[PLATFORM]['items'][0]
+        self.assertEqual(after_expire['last_result'], 'auth_required')
+        self.assertEqual(after_expire['cookie_health']['status'], 'expired')
+        self.assertNotIn('bili_profile', after_expire)
+
+        # 5. In-place QR cookie refresh on existing account restores Fresh + VIP status while keeping label
+        new_sess = f'refreshed%2C{future_exp + 86400}%2Cnewsig*b1'
+        poll_queue.append({
+            'code': 0,
+            'data': {
+                'code': 0,
+                'url': (
+                    'https://passport.bilibili.com/x/passport-login/web/crossDomain'
+                    f'?DedeUserID=889900&Expires=15552000&SESSDATA={new_sess}&bili_jct=new_csrf'
+                ),
+            },
+        })
+        nav_response = {
+            'code': 0,
+            'data': {'isLogin': True, 'uname': 'DifferentName', 'mid': 889900, 'vipStatus': 1, 'vip_due_date': vip_due_ms},
+        }
+        actions.manage('bilibili-qr', {'action': 'generate', 'id': created['id']})
+        actions.manage('bilibili-qr', {'action': 'poll', 'id': created['id']})
+        refreshed = accounts.public_summary(self.data)[PLATFORM]['items'][0]
+        self.assertEqual(refreshed['id'], created['id'])
+        self.assertEqual(refreshed['label'], 'OmniSena')
+        self.assertEqual(refreshed['last_result'], 'login_verified')
+        self.assertEqual(refreshed['cookie_health']['status'], 'fresh')

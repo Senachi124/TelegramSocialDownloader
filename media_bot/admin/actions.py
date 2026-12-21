@@ -57,6 +57,8 @@ ACTIONS = {
     'instagram-pause': ('accounts', 'instagram', 'Instagram pause updated.'),
     'instagram-cancel-cooldown': ('accounts', 'instagram', 'Instagram cooldown cancelled.'),
     'bilibili-cancel-cooldown': ('accounts', 'bilibili', 'Bilibili cooldown cancelled.'),
+    'bilibili-verify-account': ('accounts', 'bilibili', 'Bilibili sign-in verified.'),
+    'bilibili-qr': ('accounts', 'bilibili', 'Bilibili QR sign-in updated.'),
     'pool-check': ('accounts', '', 'Download check queued.'),
     'api-key': ('keys', 'translation-keys', 'Translation keys updated.'),
     'translation-test': ('keys', 'translation-test', 'Translation test complete.'),
@@ -85,6 +87,13 @@ def destination(route, form):
         return accounts_path('instagram', general=True)
     if route == 'bilibili-cancel-cooldown':
         return accounts_path('bilibili', general=True)
+    if route == 'bilibili-verify-account':
+        return accounts_path('bilibili', account_id=form.get('id', ''))
+    if route == 'bilibili-qr':
+        account_id = (form.get('id') or '').strip()
+        if re.fullmatch(r'[A-Za-z0-9_-]{1,64}', account_id):
+            return accounts_path('bilibili', account_id=account_id)
+        return 'accounts?platform=bilibili#bilibili-qr'
     if route in ('maintenance/approve', 'maintenance/revoke'):
         platform = form.get('platform')
         return accounts_path(platform if platform in accounts.PLATFORMS else 'instagram', general=True)
@@ -204,6 +213,117 @@ def manage(route, form):
             raise FormError('Reload Bilibili settings to get the current cooldown.') from None
         if not cleared:
             raise FormConflict('The cooldown changed. Return to Bilibili settings to see its current status.')
+    elif route=='bilibili-verify-account':
+        from .. import account_usage, bilibili
+        account_id = (form.get('id') or '').strip()
+        if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', account_id):
+            raise FormError('Select a Bilibili account to verify.')
+        selected = c.rpc(c.SECRET_SOCKET, '/select', {'platform': 'bilibili', 'id': account_id, 'admin_test': True})
+        if not selected.get('cookies'):
+            raise FormError(selected.get('reason') or 'Enable this Bilibili account and save cookies before verifying.')
+        try:
+            profile = bilibili.fetch_account_info(selected['cookies'])
+        except bilibili.LoginExpired:
+            c.rpc(c.SECRET_SOCKET, '/report', {
+                'platform': 'bilibili', 'id': account_id, 'revision': selected['revision'],
+                'outcome': 'auth_required', 'bili_profile': {},
+            })
+            account_usage.record('bilibili', account_id, 'signin_check', 'login_required',
+                                 mode='cookie_check', method='cookies', detail='Bilibili -101 session expired')
+            raise FormError(
+                'Bilibili reported that these cookies have expired (-101). Refresh with QR code or import new cookies.'
+            ) from None
+        except (ValueError, OSError):
+            raise FormError('Could not reach Bilibili to verify sign-in right now. Try again shortly.') from None
+        c.rpc(c.SECRET_SOCKET, '/report', {
+            'platform': 'bilibili', 'id': account_id, 'revision': selected['revision'],
+            'outcome': 'login_verified', 'bili_profile': profile,
+        })
+        bilibili.clear_cooldown()
+        resume_accounts('bilibili', account_id)
+        detail = f"UID {profile['mid']}" if profile.get('mid') else 'Session valid'
+        if profile.get('is_vip'):
+            detail += ' · VIP'
+        account_usage.record('bilibili', account_id, 'signin_check', 'verified',
+                             mode='cookie_check', method='cookies', detail=detail)
+    elif route=='bilibili-qr':
+        from .. import account_usage, bilibili
+        qr_action = (form.get('action') or '').strip()
+        if qr_action == 'cancel':
+            c.setting('bilibili_qr_session', None)
+            return destination(route, form)
+        if qr_action == 'generate':
+            target_id = (form.get('id') or '').strip()
+            label = ''.join(ch for ch in (form.get('label') or '') if ord(ch) >= 32).strip()[:60]
+            pool = c.rpc(c.SECRET_SOCKET, '/accounts')['bilibili']
+            if target_id:
+                item = next((row for row in pool['items'] if row['id'] == target_id), None)
+                if not item:
+                    raise FormError('Unknown Bilibili account.')
+                if not label:
+                    label = item['label']
+            elif len(pool['items']) >= 32:
+                raise FormError('Each platform supports up to 32 accounts.')
+            try:
+                qr = bilibili.qr_generate()
+            except (ValueError, OSError):
+                raise FormError('Could not generate a Bilibili QR code right now. Try again shortly.') from None
+            c.setting('bilibili_qr_session', {**qr, 'account_id': target_id, 'label': label, 'phase': 'pending'})
+            return accounts_path('bilibili', account_id=target_id) if target_id else 'accounts?platform=bilibili#bilibili-qr'
+        if qr_action == 'poll':
+            sess = c.get_setting('bilibili_qr_session')
+            if (not isinstance(sess, dict) or not isinstance(sess.get('qrcode_key'), str)
+                    or not 0 <= time.time() - float(sess.get('created_at') or 0) < bilibili.QR_SESSION_TTL):
+                c.setting('bilibili_qr_session', None)
+                raise FormError('The Bilibili QR code expired. Generate a new QR code.')
+            target_id = str(sess.get('account_id') or '').strip()
+            if target_id:
+                form['id'] = target_id
+            try:
+                res = bilibili.qr_poll(sess['qrcode_key'])
+            except bilibili.LoginExpired:
+                c.setting('bilibili_qr_session', None)
+                raise FormError('Bilibili rejected the QR session cookies. Generate a new QR code.') from None
+            except (ValueError, OSError):
+                raise FormError('Could not check Bilibili QR status right now. Try again shortly.') from None
+            if res['status'] in ('pending', 'scanned'):
+                sess['phase'] = res['status']
+                c.setting('bilibili_qr_session', sess)
+                if target_id:
+                    return accounts_path('bilibili', account_id=target_id, refresh=True)
+                return f'accounts?platform=bilibili&refresh={time.time_ns()}#bilibili-qr'
+            if res['status'] in ('expired', 'cancelled'):
+                c.setting('bilibili_qr_session', None)
+                raise FormError('The Bilibili QR code expired or was cancelled in the app. Generate a new QR code.')
+            profile = res.get('profile') or {}
+            pool = c.rpc(c.SECRET_SOCKET, '/accounts')['bilibili']
+            existing = next((row for row in pool['items'] if row['id'] == target_id), None) if target_id else None
+            if target_id and not existing:
+                c.setting('bilibili_qr_session', None)
+                raise FormError('The target Bilibili account was removed. Generate a new QR code to add an account.')
+            raw_label = (
+                existing['label'] if existing else (
+                    str(sess.get('label') or '').strip()
+                    or profile.get('uname')
+                    or (f"Bilibili {profile['mid']}" if profile.get('mid') else 'Bilibili account')
+                )
+            )
+            clean_label = ''.join(ch for ch in str(raw_label) if ord(ch) >= 32).strip()[:60] or 'Bilibili account'
+            saved = edit_account({
+                'platform': 'bilibili', 'action': 'save', 'id': target_id, 'label': clean_label,
+                'cookies_dict': res['cookies'], 'bili_profile': profile, 'verified': True,
+            })
+            c.setting('bilibili_qr_session', None)
+            bilibili.clear_cooldown()
+            saved_id = saved.get('id') or target_id
+            resume_accounts('bilibili', saved_id)
+            detail = f"UID {profile['mid']}" if profile.get('mid') else 'QR sign-in'
+            if profile.get('is_vip'):
+                detail += ' · VIP'
+            account_usage.record('bilibili', saved_id, 'signin_check', 'verified',
+                                 mode='qr_login', method='cookies', detail=detail)
+            return accounts_path('bilibili', account_id=saved_id)
+        raise FormError('Unknown Bilibili QR operation.')
     elif route=='account':
         if form.get('action') not in (
             'save', 'import-cookies', 'save-cookies-only', 'restore-cookies', 'use-imported-cookies',

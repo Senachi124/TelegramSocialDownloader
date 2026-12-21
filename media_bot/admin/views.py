@@ -240,9 +240,8 @@ def _account_edit(platform, entry, item=None):
     if platform == 'youtube':
         hint = 'Paste a Netscape cookies.txt export or upload the file below.'
     elif platform == 'bilibili':
-        hint = ('Paste a Bilibili Cookie header or upload a .bilibili.com cookies.txt export '
-                '(SESSDATA plus optional browser risk cookies such as buvid3/buvid4/bili_ticket). '
-                'Test a video URL to verify sign-in.')
+        hint = ('Paste a Bilibili Cookie header, Netscape .bilibili.com cookies.txt, or JSON cookie export '
+                '(SESSDATA plus optional browser risk cookies such as buvid3/buvid4/bili_ticket).')
     elif platform == 'instagram':
         hint = 'Paste a Cookie header or select a Netscape cookies.txt file.'
     elif platform == 'twitter':
@@ -258,7 +257,12 @@ def _account_edit(platform, entry, item=None):
                  f'aria-describedby="{escape(hint_id,quote=True)}"{required}></textarea></label>'
                  f'<p class="muted" id="{escape(hint_id,quote=True)}">{hint}</p>')
     if uploads:
-        controls += field(f'{platform}_cookie_file', 'Upload cookies.txt', 'file', attrs='accept=".txt,text/plain"')
+        upload_label = 'Upload cookies (.txt or .json)' if platform == 'bilibili' else 'Upload cookies.txt'
+        upload_accept = (
+            'accept=".txt,.json,text/plain,application/json"'
+            if platform == 'bilibili' else 'accept=".txt,text/plain"'
+        )
+        controls += field(f'{platform}_cookie_file', upload_label, 'file', attrs=upload_accept)
     if importing:
         if switching and has_backup:
             controls += ('<div class="actions">'
@@ -497,8 +501,67 @@ def _account_usage_section(usage):
     return f'<details class="account-usage"><summary>Usage history <span class="muted">{escape(hint)}</span></summary>{inner}</details>'
 
 
+def _active_bilibili_qr():
+    from .. import bilibili
+
+    sess = c.get_setting('bilibili_qr_session')
+    if not isinstance(sess, dict):
+        return None
+    created = sess.get('created_at')
+    login_url = sess.get('login_url')
+    if (not isinstance(created, (int, float)) or isinstance(created, bool)
+            or not isinstance(login_url, str)
+            or not 0 <= time.time() - created < bilibili.QR_SESSION_TTL):
+        return None
+    return sess
+
+
+def _bilibili_qr_panel(hidden, qr_session, *, account_id='', account_label=''):
+    from .. import bilibili, qr_svg
+
+    fields = hidden + hidden_field('id', account_id)
+    active = qr_session and str(qr_session.get('account_id') or '') == account_id
+    if active:
+        svg = qr_svg.render_svg(qr_session['login_url'])
+        remaining = max(1, int(bilibili.QR_SESSION_TTL - (time.time() - qr_session['created_at'])))
+        if qr_session.get('phase') == 'scanned':
+            status_html = '<span class="state warn">Scanned — awaiting confirmation</span>'
+            steps = ('<p>Tap <strong>Confirm login</strong> on your phone in the Bilibili app, '
+                     'then click <strong>Check scan &amp; save cookies</strong>.</p>')
+        else:
+            status_html = f'<span class="state">Waiting for scan</span> <span class="muted">Expires in ~{remaining}s</span>'
+            steps = ('<p>1. Open the <strong>Bilibili mobile app</strong> and scan this QR code.<br>'
+                     '2. Tap <strong>Confirm login</strong> on your phone, then click '
+                     '<strong>Check scan &amp; save cookies</strong>.</p>')
+        regen_fields = fields + hidden_field('label', qr_session.get('label', ''))
+        controls = (
+            '<div class="actions">'
+            + form('bilibili-qr', fields, button('Check scan & save cookies', 'poll'))
+            + form('bilibili-qr', regen_fields, button('New QR code', 'generate', kind='secondary'))
+            + form('bilibili-qr', fields, button('Cancel', 'cancel', kind='secondary'))
+            + '</div>'
+        )
+        return (f'<div class="qr-panel"><div class="qr-frame">{svg}</div>'
+                f'<div class="qr-copy"><p>{status_html}</p>{steps}{controls}</div></div>')
+
+    if account_id:
+        note = ('<p class="muted">Scan with the Bilibili mobile app to refresh saved cookies '
+                '(<code>SESSDATA</code>, <code>bili_jct</code>, <code>DedeUserID</code>, and active risk cookies) '
+                'without exporting browser files.</p>')
+        aria = f'Generate Bilibili QR code to refresh {account_label}' if account_label else ''
+        return note + form('bilibili-qr', fields,
+                           button('Generate QR code to refresh cookies', 'generate', kind='secondary', aria_label=aria))
+
+    controls = (
+        field('label', 'Account name (optional — defaults to Bilibili username)', attrs='maxlength="60"')
+        + button('Generate Bilibili QR code', 'generate')
+    )
+    return ('<p class="muted">Sign in directly with the Bilibili mobile app QR scanner to save verified cookies '
+            'and VIP status.</p>' + form('bilibili-qr', fields, controls))
+
+
 def _account_record(platform, prefix, item, primary, maintenance=None, *, checks=None, gateway=False, session_fields='',
-                    platform_cooldown=(0, ''), can_simulate=False, usage=None):
+                    platform_cooldown=(0, ''), can_simulate=False, usage=None, qr_session=None):
     from . import maintenance_console
 
     entry = prefix + hidden_field('id', item['id']) + hidden_field('revision', item['revision'])
@@ -521,12 +584,55 @@ def _account_record(platform, prefix, item, primary, maintenance=None, *, checks
         ordinal = slot.partition('-')[2] or '1'
         facts.append(f'<div><dt>Dedicated browser</dt><dd>{accounts.LABELS[platform]} {ordinal}</dd></div>')
     facts.append(f'<div><dt>Latest status</dt><dd>{escape(detail)}</dd></div>')
+    if platform == 'bilibili':
+        ch = item.get('cookie_health') or {}
+        ch_status = ch.get('status') or 'empty'
+        badge_map = {
+            'fresh': '<span class="state on">Fresh</span>',
+            'aging': '<span class="state warn">Aging</span>',
+            'expired': '<span class="state err">Expired</span>',
+        }
+        health_badge = badge_map.get(ch_status, '<span class="state">Empty</span>')
+        cookie_count = int(item.get('cookie_count') or 0)
+        meta_parts = [f'{cookie_count} cookie{"s" if cookie_count != 1 else ""}']
+        if item.get('updated'):
+            meta_parts.append(f'{int(ch.get("age_days") or 0)}d old')
+        facts.append(f'<div><dt>Cookie health</dt><dd>{health_badge} {escape(" · ".join(meta_parts))}</dd></div>')
+        exp_ts = item.get('auth_cookie_expires_at')
+        exp_days = ch.get('expires_in_days')
+        if exp_ts:
+            exp_text = account_maintenance.date(exp_ts)
+            if exp_days is not None:
+                exp_text += f' ({exp_days}d left)'
+        elif item.get('updated') and exp_days is not None:
+            exp_text = f'Review in {exp_days}d (28d window)'
+        else:
+            exp_text = 'No explicit expiry'
+        facts.append(f'<div><dt>Cookie expires</dt><dd>{escape(exp_text)}</dd></div>')
+        prof = item.get('bili_profile')
+        if isinstance(prof, dict) and (prof.get('uname') or prof.get('mid')):
+            vip_text = 'VIP' if prof.get('is_vip') else 'Standard'
+            if prof.get('is_vip') and prof.get('vip_due_at'):
+                vip_text += f' (until {account_maintenance.date(prof["vip_due_at"])})'
+            prof_parts = [
+                prof.get('uname') or '',
+                f'UID {prof["mid"]}' if prof.get('mid') else '',
+                vip_text,
+            ]
+            facts.append(f'<div><dt>Bilibili account</dt><dd>{escape(" · ".join(filter(None, prof_parts)))}</dd></div>')
     last_used = max(item.get('last_used') or 0, (usage or {}).get('last_observed') or 0)
     facts.append(f'<div><dt>Last used</dt><dd>{account_maintenance.date(last_used) if last_used else "Never"}</dd></div>')
     if has_browser:
         body += '<div class="account-signin" role="group" aria-label="Download sign-in method">'
         body += _signin_switch(platform, item, entry)
     body += '<dl class="account-facts">' + ''.join(facts) + '</dl>'
+    if platform == 'bilibili' and item['enabled'] and item.get('cookie_set'):
+        verify_form = form(
+            'bilibili-verify-account',
+            session_fields + hidden_field('id', item['id']),
+            button('Verify sign-in', kind='secondary', aria_label=f'Verify Bilibili sign-in for {item["label"]}'),
+        )
+        body += f'<div class="account-browser-tools">{verify_form}</div>'
     if has_browser:
         check = (checks or {}).get((platform, item['id']), {})
         body += ('<div class="account-browser-tools">'
@@ -542,6 +648,12 @@ def _account_record(platform, prefix, item, primary, maintenance=None, *, checks
         body += (f'<details class="cookie-method"><summary>{cookie_summary}</summary>'
                  + _account_edit(platform, entry, item) + '</details></div>')
     body += '<div class="account-details">'
+    if platform == 'bilibili':
+        qr_open = ' open' if (qr_session and qr_session.get('account_id') == item['id']) else ''
+        body += (f'<details{qr_open}><summary>Refresh cookies with QR code '
+                 '<span class="muted">Bilibili mobile app</span></summary>'
+                 + _bilibili_qr_panel(session_fields, qr_session, account_id=item['id'], account_label=item['label'])
+                 + '</details>')
     body += _account_usage_section(usage)
     if can_simulate and item['enabled']:
         sim_fields = entry + hidden_field('scope', 'accounts')
@@ -636,13 +748,18 @@ def _pool_check(platform, hidden, polling, downloads, *, items=(), general=True)
     return rendered if general else f'<section class="sim-panel" id="pool-simulator">{rendered}</section>'
 
 
-def _add_accounts(platform, prefix):
+def _add_accounts(platform, prefix, *, session_fields='', qr_session=None):
     section = '<section class="account-add-panel"><h3>Add account</h3>'
     if platform in ('instagram', 'youtube'):
         section += ('<details><summary>Add account with a browser</summary>'
                     + form('maintenance/add-profile-account', prefix,
                            field('label', 'Account name', attrs='required maxlength="60"')
                            + button('Create browser account')) + '</details>')
+    if platform == 'bilibili':
+        qr_open = ' open' if (qr_session and not qr_session.get('account_id')) else ''
+        section += (f'<details id="bilibili-qr"{qr_open}><summary>Add account with Bilibili QR code '
+                    '<span class="muted">Recommended</span></summary>'
+                    + _bilibili_qr_panel(session_fields, qr_session) + '</details>')
     section += ('<details><summary>Add account with cookies</summary>'
                 + _account_edit(platform, prefix + hidden_field('id', '')) + '</details>')
     return section + '</section>'
@@ -775,19 +892,21 @@ def pools(hidden, selected_platform=None, scope=''):
     count = f'{sum(item["enabled"] for item in items)} of {len(items)} enabled' if items else 'No accounts'
     section = (f'<div class="account-list-head"><h2>{accounts.LABELS[platform]} accounts</h2>'
                f'<p>{count}</p></div>' + pause + simulator)
+    qr_session = _active_bilibili_qr() if platform == 'bilibili' else None
     if items:
         gateway = maintenance_console._can_connect()
         usage_map = account_usage.by_platform(platform)
         cards = (_account_record(platform, prefix, item, pool['primary'] == item['id'], health.get((platform, item['id'])),
                                  checks=checks, gateway=gateway, session_fields=hidden, platform_cooldown=cooldown,
-                                 can_simulate=bool(polling_on and downloads_on), usage=usage_map.get(item['id']))
+                                 can_simulate=bool(polling_on and downloads_on), usage=usage_map.get(item['id']),
+                                 qr_session=qr_session)
                  for item in items)
         section += '<div class="accounts-list">' + ''.join(cards) + '</div>'
     elif platform == 'bilibili':
         section += '<p>Anonymous downloads use publicly available formats only while this pool is empty. Adding an account requires verified sign-in for downloads.</p>'
     elif platform in ('threads', 'youtube'):
         section += '<p>Downloads can use public access while this pool is empty.</p>'
-    return workspace + section + _add_accounts(platform, prefix) + '</div>'
+    return workspace + section + _add_accounts(platform, prefix, session_fields=hidden, qr_session=qr_session) + '</div>'
 
 
 def _key_pool_section(hidden, provider, heading, empty_note, key_label, summary_label, items):

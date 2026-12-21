@@ -594,6 +594,40 @@ summary .muted { font-size: .88rem; font-weight: 450; margin-inline-start: auto 
 .account-add-panel { background: var(--bg-subtle) }
 .account-add-panel h3, .platform-settings h2, .service-settings h2, .sim-panel h3 { margin: 0 0 .45rem }
 
+/* Inline SVG QR Sign-in Panel (100% JS-free & CSP-compliant) */
+.qr-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem 1.25rem;
+  margin: .45rem 0;
+  padding: .9rem 1rem;
+  background: var(--bg-subtle);
+  border: 1px solid var(--line);
+  border-radius: .65rem;
+}
+.qr-frame {
+  flex: none;
+  padding: .45rem;
+  background: #ffffff;
+  border: 1px solid var(--line);
+  border-radius: .55rem;
+  line-height: 0;
+}
+.qr-frame svg {
+  display: block;
+  width: 12.5rem;
+  height: 12.5rem;
+  max-width: 100%;
+}
+.qr-copy {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+.qr-copy p { margin: .35rem 0 }
+.qr-copy .actions { margin-top: .65rem }
+.qr-copy .actions form { margin: 0 }
+
 /* Core Service & Telegram Simulation Panels */
 .sim-panel {
   background: linear-gradient(180deg, var(--neon-blue-tint) 0%, var(--bg-surface) 3.4rem);

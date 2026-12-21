@@ -200,7 +200,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     f'<p>Sign in to continue editing settings.</p><a href="{c.BASE}login">Sign in again</a>'))
             try:
                 form = parse_form(content_type, self.rfile.read(length), allow_upload=route=='account',
-                                  unique_fields=route in ('subscriptions', 'account', 'instagram-cancel-cooldown', 'bilibili-cancel-cooldown'))
+                                  unique_fields=route in (
+                                      'subscriptions', 'account', 'instagram-cancel-cooldown',
+                                      'bilibili-cancel-cooldown', 'bilibili-verify-account', 'bilibili-qr',
+                                  ))
             except FormError as error:
                 if route == 'account' and getattr(error, 'platform', '') in ('instagram', 'youtube', 'bilibili'):
                     form = {'platform': error.platform}

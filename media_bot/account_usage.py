@@ -141,6 +141,7 @@ def format_mode(mode):
         'browser_verify': 'Browser check',
         'browser_bind': 'Browser bind',
         'cookie_check': 'Cookie check',
+        'qr_login': 'QR sign-in',
     }
     return mapping.get(mode, mode)
 

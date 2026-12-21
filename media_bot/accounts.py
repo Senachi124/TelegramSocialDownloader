@@ -44,8 +44,25 @@ def sync_legacy(data):
         data[LEGACY[platform]]=a['cookies'] if a else {}
 
 
+def _sanitize_bili_profile(raw):
+    if not isinstance(raw, dict):
+        return {}
+    uname = ''.join(ch for ch in str(raw.get('uname') or '') if ord(ch) >= 32).strip()[:60]
+    mid = raw.get('mid')
+    vip_due = raw.get('vip_due_at')
+    checked = raw.get('checked_at')
+    out = {
+        'uname': uname,
+        'mid': mid if type(mid) is int and mid > 0 else 0,
+        'is_vip': bool(raw.get('is_vip') is True),
+        'vip_due_at': vip_due if type(vip_due) is int and vip_due > 0 else 0,
+        'checked_at': checked if type(checked) is int and checked > 0 else 0,
+    }
+    return out if (out['uname'] or out['mid'] or out['checked_at']) else {}
+
+
 def public_summary(data):
-    from . import youtube_cookies
+    from . import bilibili, youtube_cookies
 
     def summarize(platform, account):
         public = {key: account[key] for key in PUBLIC}
@@ -60,6 +77,22 @@ def public_summary(data):
             public.update(profile_ownership.summary(data, account))
         if platform == 'youtube':
             public['auth_cookie_expires_at'] = youtube_cookies.auth_cookie_deadline(account['cookies'])
+        if platform == 'bilibili':
+            health = bilibili.cookie_health_summary(
+                account['cookies'],
+                updated=account.get('updated') or 0,
+                last_result=account.get('last_result') or '',
+            )
+            public['auth_cookie_expires_at'] = health['expires_at']
+            public['cookie_count'] = health['cookie_count']
+            public['cookie_health'] = {
+                'status': health['status'],
+                'age_days': health['age_days'],
+                'expires_in_days': health['expires_in_days'],
+            }
+            prof = _sanitize_bili_profile(account.get('bili_profile'))
+            if prof:
+                public['bili_profile'] = prof
         return public
 
     return {platform:{'primary':p['primary'],'policy':p['policy'],
@@ -128,12 +161,22 @@ def edit(data,request,parse):
         pending = action == 'add-pending-profile'
         if pending and (key or raw or not any(slot['platform'] == request['platform'] for slot in browser_profiles.configured().values())):
             raise ValueError('Choose an installed browser platform')
-        cookies=parse(raw,request['platform']+'.com') if raw else None
+        if request.get('platform') == 'bilibili' and isinstance(request.get('cookies_dict'), dict):
+            from . import bilibili
+            bilibili._session(request['cookies_dict'])
+            cookies = dict(request['cookies_dict'])
+        else:
+            cookies = parse(raw, request['platform']+'.com') if raw else None
+        bili_prof = _sanitize_bili_profile(request.get('bili_profile')) if request.get('platform') == 'bilibili' else {}
+        init_result = 'login_verified' if (request.get('platform') == 'bilibili' and request.get('verified') is True and cookies) else 'unknown'
+        init_result_at = now if init_result == 'login_verified' else 0
         if a is None:
             if not (cookies or pending):raise ValueError('A new account requires cookies')
             if len(p['items'])>=32:raise ValueError('Each platform supports up to 32 accounts')
             a=dict(id=secrets.token_hex(12),label=label,enabled=not pending,cookies=cookies or {},
-                   revision=1,updated=0 if pending else now,last_used=0,last_result='unknown',last_result_at=0)
+                   revision=1,updated=0 if pending else now,last_used=0,last_result=init_result,last_result_at=init_result_at)
+            if bili_prof:
+                a['bili_profile'] = bili_prof
             if cookies:
                 a['cookie_backup'] = dict(cookies)
             if request['platform'] in profile_ownership.PLATFORMS:
@@ -162,7 +205,12 @@ def edit(data,request,parse):
                 a['revision'] += 1
             a['label']=label
             if cookies and not backup_only:
-                a.update(cookies=cookies,revision=a['revision']+1,updated=now,last_result='unknown',last_result_at=0)
+                a.update(cookies=cookies,revision=a['revision']+1,updated=now,last_result=init_result,last_result_at=init_result_at)
+                if request.get('platform') == 'bilibili':
+                    if bili_prof:
+                        a['bili_profile'] = bili_prof
+                    else:
+                        a.pop('bili_profile', None)
             elif cookies and backup_only:
                 a['revision'] += 1
     elif action in ('enable','disable','primary','delete'):
@@ -296,7 +344,7 @@ def report(data,request):
     p=pool(data,request.get('platform'))
     a=next((a for a in p['items'] if a['id']==request.get('id')),None)
     outcome=request.get('outcome')
-    allowed = ('success', 'auth_required', 'access_error', 'failed', 'rate_limited')
+    allowed = ('success', 'login_verified', 'auth_required', 'access_error', 'failed', 'rate_limited')
     if request.get('platform') == 'instagram':
         allowed += ('http_429', 'upstream_restriction')
     if outcome not in allowed:raise ValueError('Invalid status')
@@ -306,6 +354,12 @@ def report(data,request):
     # A result from an in-flight old Cookie must not poison a newly updated Cookie.
     if a and a['revision']==request.get('revision'):
         a.update(last_result=outcome,last_result_at=time.time())
+        if request.get('platform') == 'bilibili' and 'bili_profile' in request:
+            prof = _sanitize_bili_profile(request.get('bili_profile'))
+            if prof:
+                a['bili_profile'] = prof
+            else:
+                a.pop('bili_profile', None)
     return {'ok':True}
 
 

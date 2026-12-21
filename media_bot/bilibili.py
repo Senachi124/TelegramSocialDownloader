@@ -12,7 +12,7 @@ import secrets
 import time
 import uuid
 import zlib
-from urllib.parse import parse_qs, quote, urlencode, urljoin, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlencode, urljoin, urlsplit
 
 BV = r'BV[0-9A-Za-z]{10}'
 VIDEO = re.compile(r'/video/(' + BV + r'|av[1-9][0-9]{0,18})/?')
@@ -23,6 +23,14 @@ WBI_VIEW = 'https://api.bilibili.com/x/web-interface/wbi/view'
 FINGER_SPI = 'https://api.bilibili.com/x/frontend/finger/spi'
 GEN_TICKET = 'https://api.bilibili.com/bapis/bilibili.api.ticket.v1.Ticket/GenWebTicket'
 EXCLIMB = 'https://api.bilibili.com/x/internal/gaia-gateway/ExClimbWuzhi'
+QR_GENERATE = (
+    'https://passport.bilibili.com/x/passport-login/web/qrcode/generate'
+    '?source=main-fe-header&go_url=https%3A%2F%2Fwww.bilibili.com%2F&web_location=333.1007'
+)
+QR_POLL = 'https://passport.bilibili.com/x/passport-login/web/qrcode/poll'
+QR_SESSION_TTL = 180
+COOKIE_FRESH_DAYS = 7
+COOKIE_EXPIRE_DAYS = 28
 DEFAULT_UA = (
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
     'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
@@ -102,6 +110,64 @@ def _session(cookies):
     return value
 
 
+def sessdata_expires_at(sessdata):
+    """Extract the server-issued Unix expiry embedded in Bilibili SESSDATA (<id>%2C<ts>%2C<sig>)."""
+    if not isinstance(sessdata, str) or not sessdata:
+        return 0
+    parts = unquote(sessdata).split(',')
+    if len(parts) >= 3 and re.fullmatch(r'[1-9][0-9]{8,11}', parts[1]):
+        return int(parts[1])
+    return 0
+
+
+def cookie_deadline(cookies):
+    if not isinstance(cookies, dict) or not cookies.get('SESSDATA'):
+        return None
+    exp = cookies.get('expires')
+    if type(exp) is int and exp > 0:
+        return exp
+    embedded = sessdata_expires_at(cookies.get('SESSDATA', ''))
+    return embedded if embedded > 0 else None
+
+
+def cookie_health_summary(cookies, *, updated=0, last_result='', now=None):
+    """Compute OmniGet-style 7d/28d freshness plus exact cookie deadline health."""
+    now = float(now if now is not None else time.time())
+    if not isinstance(cookies, dict) or not cookies.get('SESSDATA'):
+        return {
+            'status': 'empty',
+            'age_days': 0,
+            'expires_in_days': None,
+            'cookie_count': 0,
+            'expires_at': None,
+        }
+    cookie_count = sum(1 for name in cookies if name in ALLOWED_COOKIES)
+    expires_at = cookie_deadline(cookies)
+    age_days = max(0, int((now - updated) // 86400)) if updated and updated > 0 else 0
+    if last_result == 'auth_required' or (expires_at and expires_at <= now):
+        status = 'expired'
+    elif not expires_at and updated and updated > 0 and age_days >= COOKIE_EXPIRE_DAYS:
+        status = 'expired'
+    elif ((expires_at and expires_at - now <= COOKIE_FRESH_DAYS * 86400)
+          or (updated and updated > 0 and age_days >= COOKIE_FRESH_DAYS)):
+        status = 'aging'
+    else:
+        status = 'fresh'
+    if expires_at:
+        expires_in_days = max(0, int((expires_at - now) // 86400))
+    elif updated and updated > 0:
+        expires_in_days = max(0, COOKIE_EXPIRE_DAYS - age_days)
+    else:
+        expires_in_days = None
+    return {
+        'status': status,
+        'age_days': age_days,
+        'expires_in_days': expires_in_days,
+        'cookie_count': cookie_count,
+        'expires_at': expires_at,
+    }
+
+
 def parse_cookies(text):
     if not isinstance(text, str) or len(text) > 131072 or '\x00' in text:
         raise ValueError(COOKIE_ERROR)
@@ -124,7 +190,57 @@ def parse_cookies(text):
             raise ValueError(COOKIE_ERROR)
         aux[name] = value
 
-    if '\t' in text:
+    stripped = text.lstrip('\ufeff').lstrip()
+    if stripped.startswith(('[', '{')):
+        try:
+            loaded = json.loads(stripped)
+        except ValueError:
+            raise ValueError(COOKIE_ERROR) from None
+        if isinstance(loaded, dict):
+            rows = loaded['cookies'] if isinstance(loaded.get('cookies'), list) else [loaded]
+        elif isinstance(loaded, list):
+            rows = loaded
+        else:
+            raise ValueError(COOKIE_ERROR)
+        now = time.time()
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ValueError(COOKIE_ERROR)
+            name = row.get('name')
+            value = row.get('value')
+            if not isinstance(name, str) or not isinstance(value, str):
+                continue
+            if name.lower() in ('sessionid', 'auth_token', 'sapisid'):
+                raise ValueError(COOKIE_ERROR)
+            if name not in ALLOWED_COOKIES:
+                continue
+            raw_dom = str(row.get('domain') or '').strip().lower()
+            host_only = row.get('hostOnly')
+            path = str(row.get('path') or '/')
+            is_session = bool(row.get('session'))
+            raw_exp = 0 if is_session else row.get('expirationDate', row.get('expires', 0))
+            if raw_exp in (None, ''):
+                exp = 0
+            elif (isinstance(raw_exp, (int, float)) and not isinstance(raw_exp, bool)
+                  and math.isfinite(raw_exp) and 0 <= raw_exp < 10**12):
+                exp = int(raw_exp)
+            else:
+                raise ValueError(COOKIE_ERROR)
+            if name == 'SESSDATA':
+                if (raw_dom != '.bilibili.com' or host_only is True
+                        or path != '/' or row.get('secure', True) is not True):
+                    raise ValueError(COOKIE_ERROR)
+                if ',' in value and sessdata_expires_at(value) > 0:
+                    value = value.replace(',', '%2C')
+                add_sessdata(value, exp)
+            else:
+                if raw_dom != '.bilibili.com' or host_only is True or path != '/':
+                    continue
+                if exp and exp <= now:
+                    continue
+                if _valid_cookie_value(name, value):
+                    aux[name] = value
+    elif '\t' in text:
         now = time.time()
         for line in text.splitlines():
             if line.startswith('#HttpOnly_'):
@@ -188,6 +304,11 @@ def _origin(parts):
         or parts.path == '/bapis/bilibili.api.ticket.v1.Ticket/GenWebTicket'
     ):
         return 'api'
+    if host == 'passport.bilibili.com' and parts.path in (
+        '/x/passport-login/web/qrcode/generate',
+        '/x/passport-login/web/qrcode/poll',
+    ):
+        return 'passport'
     if host.endswith(CDN_SUFFIXES) or host == 'upos-hz-mirrorakam.akamaized.net':
         return 'media'
     raise ValueError('Unexpected Bilibili destination')
@@ -431,11 +552,11 @@ def cached_risk_cookies():
     return seeded
 
 
-def _api_json_request(method, url, *, cookie_hdr='', body=b'', content_type=''):
+def _api_json_request(method, url, *, cookie_hdr='', body=b'', content_type='', strict=False):
     from . import core
     parts = urlsplit(url)
-    if _origin(parts) != 'api':
-        raise ValueError('Unexpected Bilibili API bootstrap URL')
+    if _origin(parts) not in ('api', 'passport'):
+        raise ValueError('Unexpected Bilibili API URL')
     headers = {
         'User-Agent': DEFAULT_UA,
         'Accept': 'application/json, text/plain, */*',
@@ -450,14 +571,17 @@ def _api_json_request(method, url, *, cookie_hdr='', body=b'', content_type=''):
         headers['Content-Length'] = str(len(body))
         if content_type:
             headers['Content-Type'] = content_type
-    conn = core.public_https(parts.hostname, timeout=10)
+    conn = core.public_https(parts.hostname, timeout=15 if strict else 10)
     try:
         target = parts.path + ('?' + parts.query if parts.query else '')
         conn.request(method, target, body=body if method == 'POST' else None, headers=headers)
         raw = conn.getresponse()
+        status = raw.status
         resp = _metadata_response(raw, url)
         try:
-            if resp.status != 200:
+            if status != 200:
+                if strict:
+                    raise ValueError(f'Bilibili HTTP {status}')
                 return None
             return json.loads(resp.read(MAX_METADATA))
         finally:
@@ -652,6 +776,142 @@ def verify_login(downloader, cookies):
     if type(code) is not int or code != 0 or logged_in is not True:
         raise ValueError('Could not verify login')
     cache_wbi_from_nav(nav_payload)
+
+
+def fetch_account_info(cookies):
+    """Probe /x/web-interface/nav like OmniGet auth::fetch_account_info."""
+    _session(cookies)
+    risk = ensure_risk_cookies(user_cookies=cookies)
+    data = _api_json_request('GET', NAV, cookie_hdr=cookie_header(cookies, risk), strict=True)
+    if not isinstance(data, dict):
+        raise ValueError('Invalid Bilibili account response')
+    code = data.get('code')
+    payload = data.get('data') if isinstance(data.get('data'), dict) else None
+    logged_in = payload.get('isLogin') if payload else None
+    if payload:
+        cache_wbi_from_nav(payload)
+    if type(code) is int and (code == -101 or (code == 0 and logged_in is False)):
+        raise LoginExpired(COOKIE_ERROR)
+    if type(code) is not int or code != 0 or logged_in is not True:
+        raise ValueError('Could not verify Bilibili sign-in')
+    uname = ''.join(ch for ch in str(payload.get('uname') or '') if ord(ch) >= 32).strip()[:60]
+    mid = payload.get('mid')
+    mid_val = mid if type(mid) is int and mid > 0 else 0
+    vip_status = payload.get('vipStatus')
+    is_vip = bool(type(vip_status) is int and vip_status == 1)
+    vip_due_raw = payload.get('vip_due_date') or payload.get('vipDueDate')
+    vip_due_at = int(vip_due_raw // 1000) if type(vip_due_raw) is int and vip_due_raw > 0 else 0
+    return {
+        'uname': uname,
+        'mid': mid_val,
+        'is_vip': is_vip,
+        'vip_due_at': vip_due_at,
+        'checked_at': int(time.time()),
+    }
+
+
+def _extract_qr_cookies(redirect_url, risk_cookies=None):
+    parts = urlsplit(redirect_url)
+    host = (parts.hostname or '').lower()
+    if parts.scheme != 'https' or not (
+        host in ('bilibili.com', 'biligame.com')
+        or host.endswith(('.bilibili.com', '.biligame.com'))
+    ):
+        raise ValueError('Invalid Bilibili QR callback URL')
+    raw_params = {}
+    for pair in parts.query.split('&'):
+        if '=' in pair:
+            key, val = pair.split('=', 1)
+            if key and key not in raw_params:
+                raw_params[key] = val
+    cookies = {}
+    for key in ('SESSDATA', 'bili_jct', 'DedeUserID', 'DedeUserID__ckMd5', 'sid'):
+        raw_val = raw_params.get(key)
+        if raw_val:
+            if key == 'SESSDATA' and ',' in raw_val:
+                raw_val = raw_val.replace(',', '%2C')
+            if _valid_cookie_value(key, raw_val):
+                cookies[key] = raw_val
+    if 'SESSDATA' not in cookies:
+        raise ValueError('QR callback did not include SESSDATA')
+    now = int(time.time())
+    exp_param = raw_params.get('Expires') or raw_params.get('expires')
+    embedded = sessdata_expires_at(cookies['SESSDATA'])
+    resolved_exp = 0
+    if isinstance(exp_param, str) and re.fullmatch(r'[1-9][0-9]{1,10}', exp_param):
+        val = int(exp_param)
+        # Bilibili crossDomain URLs pass either a Unix timestamp (>1e9) or max-age seconds.
+        candidate = val if val > 1_000_000_000 else now + val
+        if candidate > now:
+            resolved_exp = candidate
+    if not resolved_exp:
+        resolved_exp = embedded if embedded > now else now + 180 * 86400
+    cookies['expires'] = resolved_exp
+    if isinstance(risk_cookies, dict):
+        for name, val in risk_cookies.items():
+            if name in AUX_COOKIES and name not in cookies and _valid_cookie_value(name, val):
+                cookies[name] = val
+    _session(cookies)
+    return cookies
+
+
+def qr_generate():
+    """Generate a Bilibili Passport Web QR login session (OmniGet bilibili/auth/qr.rs)."""
+    risk = ensure_risk_cookies()
+    raw = _api_json_request('GET', QR_GENERATE, cookie_hdr=cookie_header({}, risk), strict=True)
+    if not isinstance(raw, dict) or raw.get('code') != 0 or not isinstance(raw.get('data'), dict):
+        raise ValueError('Bilibili refused QR session generation')
+    data = raw['data']
+    qrcode_key = data.get('qrcode_key')
+    login_url = data.get('url')
+    if (not isinstance(qrcode_key, str) or not re.fullmatch(r'[A-Za-z0-9]{16,64}', qrcode_key)
+            or not isinstance(login_url, str) or len(login_url) > 256):
+        raise ValueError('Invalid Bilibili QR session payload')
+    parsed = urlsplit(login_url)
+    host = (parsed.hostname or '').lower()
+    if parsed.scheme != 'https' or not (host == 'bilibili.com' or host.endswith('.bilibili.com')):
+        raise ValueError('Unexpected Bilibili QR login URL')
+    # Validate SVG renderability upfront.
+    from . import qr_svg
+    qr_svg.encode_matrix(login_url)
+    return {
+        'qrcode_key': qrcode_key,
+        'login_url': login_url,
+        'created_at': int(time.time()),
+    }
+
+
+def qr_poll(qrcode_key):
+    """Poll Bilibili Passport QR login status and extract verified account cookies on success."""
+    if not isinstance(qrcode_key, str) or not re.fullmatch(r'[A-Za-z0-9]{16,64}', qrcode_key):
+        raise ValueError('Invalid QR session key')
+    risk = ensure_risk_cookies()
+    poll_url = f'{QR_POLL}?{urlencode({"qrcode_key": qrcode_key, "source": "main-fe-header"})}'
+    raw = _api_json_request('GET', poll_url, cookie_hdr=cookie_header({}, risk), strict=True)
+    if not isinstance(raw, dict) or raw.get('code') != 0 or not isinstance(raw.get('data'), dict):
+        raise ValueError('Invalid Bilibili QR poll response')
+    data = raw['data']
+    code = data.get('code')
+    if code == 86101:
+        return {'status': 'pending'}
+    if code == 86090:
+        return {'status': 'scanned'}
+    if code == 86038:
+        return {'status': 'expired'}
+    if code in (86039, 86087):
+        return {'status': 'cancelled'}
+    if code != 0:
+        raise ValueError('Unexpected Bilibili QR status')
+    redirect_url = data.get('url')
+    if not isinstance(redirect_url, str) or not redirect_url:
+        raise ValueError('Missing Bilibili QR redirect URL')
+    cookies = _extract_qr_cookies(redirect_url, risk)
+    profile = fetch_account_info(cookies)
+    return {
+        'status': 'success',
+        'cookies': cookies,
+        'profile': profile,
+    }
 
 
 def clear_cooldown(expected_until=None):

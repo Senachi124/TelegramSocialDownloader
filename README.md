@@ -114,15 +114,22 @@ Takaneko is optional. For a bot that only downloads media, you can skip the prov
 
 ### Source layout
 
-| Component | Source | Responsibility |
+See [Architecture & source layout](docs/architecture.md) for the full domain map, dependency diagram, and the **Minimal Telegram-only branch checklist**.
+
+| Domain | Source | Responsibility |
 | --- | --- | --- |
-| Telegram worker | [worker.py](media_bot/worker.py) and [processing](media_bot/processing/) | Poll Telegram, coordinate jobs, fetch media and deliver results |
-| Platform adapters | [Instagram](media_bot/instagram/), [Threads](media_bot/threads/) and [X](media_bot/twitter/) | Platform-specific requests, parsing and extraction |
-| Translation and OCR | [translations](media_bot/translations/) | Handle translation commands, group albums and image recognition |
-| Web administration | [web.py](media_bot/web.py) and [admin](media_bot/admin/) | HTTP sessions, management actions, form parsing and views |
-| Push transport | [push.py](media_bot/push.py) | Validate provider access and send subscription updates |
-| Takaneko provider | [services/takaneko](services/takaneko/) | Fanclub login, article discovery, media, subscriptions and per-recipient delivery records |
-| Installation and updates | [deploy](deploy/) | Linux service installation and GitHub Actions release upgrades |
+| Entrypoints | [__main__.py](media_bot/__main__.py) and thin host shims (`storage.py`, `profile_service.py`, `push_socket.py`, `admin_auth.py`) | CLI component dispatcher (`worker`, `web`, `broker`, `push`, `refresh-cookies`) and host systemd / deploy compatibility |
+| Core infrastructure | [media_bot/core/](media_bot/core/) | Config, SQLite WAL state (`db.py`), durable queue (`jobs.py`), SSRF-safe URL policy (`urls.py`), Unix RPC (`ipc.py`), storage, limits, features, retention, and error logging |
+| Telegram bot layer | [media_bot/telegram/](media_bot/telegram/) | Bot API / Local Bot API transport (`api.py`), `getUpdates` polling (`polling.py`), durable inbox, access control, menus, group commands, delivery, and subscription push |
+| AI commands | [media_bot/ai/](media_bot/ai/) | `/ask` multi-turn Q&A (`ask.py`) and `/translate` text, image, and album OCR (`translations/`) |
+| Accounts & broker | [media_bot/accounts/](media_bot/accounts/) | Credential broker, account pools, API key rotation, usage history, login checks, and admin download simulations |
+| Isolated browsers | [media_bot/browser/](media_bot/browser/) | Per-account Chromium / noVNC profile slots, IPC protocol, and native Instagram / YouTube runners |
+| Platform downloaders | [media_bot/platforms/](media_bot/platforms/) | Multi-platform worker supervisor (`worker.py`), shared capture/media pipeline (`common/`), Instagram, Bilibili, YouTube, TikTok, Threads, and X adapters |
+| Web administration | [media_bot/web/](media_bot/web/) | Authenticated web server (`server.py`), scrypt admin auth (`auth.py`), and console views (`admin/`) |
+| Local bridges | [media_bot/bridges/](media_bot/bridges/) | Authenticated `SOCK_SEQPACKET` push transport (`push_socket.py`) and Instagram Archive pool bridge (`archive_bridge.py`) |
+| Takaneko provider | [services/takaneko/](services/takaneko/) | Optional Fanclub login, article discovery, media, subscriptions, and per-recipient delivery records |
+| Installation & updates | [deploy/](deploy/) | Linux service installation, noVNC maintenance gateway, and GitHub Actions release upgrades |
+| Tests | [tests/](tests/) | Domain-aligned suites under `tests/{core,telegram,ai,accounts,browser,platforms,web,takaneko,deploy}/` |
 
 ### Other subscription providers
 

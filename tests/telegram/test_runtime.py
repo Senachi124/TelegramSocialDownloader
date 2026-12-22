@@ -15,8 +15,8 @@ with patch.dict(os.environ, {'MEDIA_BOT_DATA': _BOOTSTRAP.name}):
     from media_bot import core as c
     from media_bot.core import config, features
     from media_bot.accounts import pool_checks
-from media_bot.platforms import worker as w
-from media_bot.telegram import access, api as tg_api, inbox, polling
+    from media_bot.platforms import worker as w
+    from media_bot.telegram import access, api as tg_api, inbox, polling
 
 
 class RuntimeTests(unittest.TestCase):

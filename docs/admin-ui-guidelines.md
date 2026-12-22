@@ -2,7 +2,7 @@
 
 ## 1. Semantic Color System (Neon Blue Primary)
 
-Every color in `media_bot/admin/console.css` serves **one distinct semantic role** and meets WCAG 2.2 AA contrast (≥ 4.5:1 for text, ≥ 3:1 for UI boundaries):
+Every color in `media_bot/web/admin/console.css` serves **one distinct semantic role** and meets WCAG 2.2 AA contrast (≥ 4.5:1 for text, ≥ 3:1 for UI boundaries):
 
 | Role | Token(s) | Hex | Allowed Usage | Prohibited Usage |
 | :--- | :--- | :--- | :--- | :--- |

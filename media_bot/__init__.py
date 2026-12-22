@@ -1,2 +1,2 @@
 """Standalone Telegram social-media downloader."""
-__version__ = "1.2.8.dev8"
+__version__ = "1.2.8.dev9"

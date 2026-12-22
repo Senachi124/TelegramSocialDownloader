@@ -15,7 +15,7 @@ import stat
 import time
 from urllib.parse import parse_qs, urljoin, urlsplit
 
-from . import download_size, media_preferences
+from . import download_size, media_format, media_preferences
 
 
 PROFILE = Path('/profile/chromium/Default')
@@ -30,11 +30,7 @@ MAX_ITEMS = 100
 MAX_REQUESTS = 350
 CHANNEL = re.compile(r'UC[A-Za-z0-9_-]{22}')
 EXTENSIONS = {'mp4', 'm4v', 'mov', 'webm', 'mkv', 'jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif', 'avif'}
-_MIME_EXTENSIONS = {
-    'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/png': 'png', 'image/webp': 'webp',
-    'image/gif': 'gif', 'image/heic': 'heic', 'image/heif': 'heif', 'image/avif': 'avif',
-    'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm', 'video/x-matroska': 'mkv',
-}
+_MIME_EXTENSIONS = media_format.MIME_EXTENSIONS
 CHECK_STATES = {'verified', 'login_required', 'challenge', 'rate_limited', 'forbidden', 'identity_unavailable', 'unknown'}
 
 
@@ -720,10 +716,8 @@ def _instagram(result, target, preferences, root, mode):
         images = {pos for pos, (_, item) in enumerate(entries, 1) if not item.get('video_url')}
         result['profile_diagnostic']['stage'] = 'media_transfer'
         for position, (url, item) in enumerate(entries, 1):
-            extension = str(item.get('extension', '')).lower().lstrip('.')
-            if extension == 'jfif':
-                extension = 'jpg'
-            if extension and extension not in EXTENSIONS:
+            url_extension = media_format.normalize_extension(item.get('extension', ''))
+            if url_extension and url_extension not in EXTENSIONS:
                 raise _Stop('unknown', reason='no_matching_format')
             if _endpoint(url, 'instagram') != 'media':
                 raise _Stop('unknown', reason='destination_denied')
@@ -739,20 +733,28 @@ def _instagram(result, target, preferences, root, mode):
                 if response.status_code != 200:
                     result['profile_diagnostic']['http_status'] = response.status_code
                     raise _Stop('unknown', reason='provider_unavailable')
-                media_type = response.headers.get('Content-Type', '').partition(';')[0].lower()
+                media_type = response.headers.get('Content-Type', '').partition(';')[0].strip().lower()
                 if not media_type.startswith(('image/', 'video/')) and media_type != 'application/octet-stream':
                     raise _Stop('unknown', reason='provider_format_restricted')
-                if not extension:
-                    extension = _MIME_EXTENSIONS.get(media_type, '')
-                if extension not in EXTENSIONS:
+                provisional = media_format.resolve_extension(url_extension, media_type, allowed=EXTENSIONS)
+                if not provisional and media_type != 'application/octet-stream':
                     raise _Stop('unknown', reason='no_matching_format')
                 _space(root, download_size.declared(response.headers))
                 size = 0
+                header = bytearray()
                 with partial.open('xb') as out:
                     for chunk in response.iter_content(128 * 1024):
                         size += len(chunk)
                         download_size.check(size)
+                        if len(header) < 128:
+                            header.extend(chunk[:128 - len(header)])
                         out.write(chunk)
+            extension = media_format.resolve_extension(
+                url_extension, media_type, bytes(header), allowed=EXTENSIONS,
+            )
+            if extension not in EXTENSIONS:
+                partial.unlink(missing_ok=True)
+                raise _Stop('unknown', reason='no_matching_format')
             path = root / f'media_{position:03d}.{extension}'
             partial.rename(path)
             _register(result, root, path)
@@ -1220,7 +1222,7 @@ def _archive_instagram_body(result, op, root, channel):
     )
     from .instagram.avatar import avatar_posts
     from .instagram.archive_common import (
-        bind_target, expected_media_ids, safe_filename, sanitize_metadata, scope_url,
+        ALLOWED_EXTENSIONS, bind_target, expected_media_ids, safe_filename, sanitize_metadata, scope_url,
     )
     from .instagram.quality import prepare_post
 
@@ -1299,8 +1301,8 @@ def _archive_instagram_body(result, op, root, channel):
                 for kind, media_url, item in scope_ext:
                     if kind != Message.Url:
                         continue
-                    extension = str(item.get('extension', '')).lower()
-                    if extension not in EXTENSIONS or _endpoint(media_url, 'instagram') != 'media':
+                    url_extension = media_format.normalize_extension(item.get('extension', ''))
+                    if (url_extension and url_extension not in EXTENSIONS) or _endpoint(media_url, 'instagram') != 'media':
                         continue
                     media_id = str(item.get('media_id') or '')
                     if not media_id.isdigit():
@@ -1323,25 +1325,34 @@ def _archive_instagram_body(result, op, root, channel):
                     media_seq += 1
                     _reserve('media', min(media_seq, MAX_ITEMS))
                     result['media_attempts'] += 1
-                    filename = safe_filename(item, extension)
-                    path = root / filename
-                    partial = path.with_suffix(path.suffix + '.part')
+                    partial = root / f'archive_{media_seq:05d}.part'
+                    path = None
                     try:
                         with scope_ext.session.get(media_url, stream=True, timeout=30) as response:
                             if _endpoint(response.url, 'instagram') != 'media' or response.status_code != 200:
                                 raise _Stop('unknown')
-                            media_type = response.headers.get('Content-Type', '').partition(';')[0].lower()
+                            media_type = response.headers.get('Content-Type', '').partition(';')[0].strip().lower()
                             if not media_type.startswith(('image/', 'video/')) and media_type != 'application/octet-stream':
                                 raise _Stop('unknown')
                             _space(root, download_size.declared(response.headers))
                             size = 0
+                            header = bytearray()
                             with partial.open('xb') as out:
                                 for chunk in response.iter_content(128 * 1024):
                                     size += len(chunk)
                                     download_size.check(size)
+                                    if len(header) < 128:
+                                        header.extend(chunk[:128 - len(header)])
                                     out.write(chunk)
                         if not size:
                             raise _Stop('unknown')
+                        extension = media_format.resolve_extension(
+                            url_extension, media_type, bytes(header), allowed=ALLOWED_EXTENSIONS,
+                        )
+                        if extension not in ALLOWED_EXTENSIONS:
+                            raise _Stop('unknown', reason='no_matching_format')
+                        filename = safe_filename(item, extension)
+                        path = root / filename
                         partial.rename(path)
                         ack = channel.send_file({
                             'archive_event': 'media_file',
@@ -1359,7 +1370,8 @@ def _archive_instagram_body(result, op, root, channel):
                             raise _Stop('cancelled')
                     finally:
                         partial.unlink(missing_ok=True)
-                        path.unlink(missing_ok=True)
+                        if path is not None:
+                            path.unlink(missing_ok=True)
             except exception.StopExtraction:
                 pass
             except (exception.NotFoundError, exception.AbortExtraction) as exc:

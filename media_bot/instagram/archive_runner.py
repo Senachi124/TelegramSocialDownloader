@@ -12,7 +12,7 @@ import sys
 import tempfile
 import time
 
-from .. import core as c, download_size, profile_protocol as wire
+from .. import core as c, download_size, media_format, profile_protocol as wire
 from . import install as install_instagram, options as instagram_options
 from .archive_common import (
     ALLOWED_EXTENSIONS, bind_target, expected_media_ids,
@@ -171,8 +171,8 @@ def main():
                     for kind, media_url, item in ext:
                         if kind != Message.Url:
                             continue
-                        extension = str(item.get('extension', '')).lower()
-                        if extension not in ALLOWED_EXTENSIONS or not cdn_url(media_url):
+                        url_extension = media_format.normalize_extension(item.get('extension', ''))
+                        if (url_extension and url_extension not in ALLOWED_EXTENSIONS) or not cdn_url(media_url):
                             continue
                         media_id = str(item.get('media_id') or '')
                         if not media_id.isdigit():
@@ -195,9 +195,8 @@ def main():
                         if min_media_sleep > 0:
                             time.sleep(min(min_media_sleep, 30.0))
                         result['media_attempts'] += 1
-                        filename = safe_filename(item, extension)
-                        path = root / filename
-                        partial = path.with_suffix(path.suffix + '.part')
+                        partial = root / f'archive_{result["media_attempts"]:05d}.part'
+                        path = None
                         try:
                             with media_session.get(media_url, stream=True, timeout=30) as response:
                                 if response.status_code == 429:
@@ -206,18 +205,28 @@ def main():
                                     raise _Stop('rate_limited', retry_at=until, reason='http_429')
                                 if response.status_code != 200 or not cdn_url(response.url):
                                     raise _Stop('extractor_error')
-                                media_type = response.headers.get('Content-Type', '').partition(';')[0].lower()
+                                media_type = response.headers.get('Content-Type', '').partition(';')[0].strip().lower()
                                 if not media_type.startswith(('image/', 'video/')) and media_type != 'application/octet-stream':
                                     raise _Stop('extractor_error')
                                 download_size.declared(response.headers)
                                 size = 0
+                                header = bytearray()
                                 with partial.open('xb') as out:
                                     for chunk in response.iter_content(128 * 1024):
                                         size += len(chunk)
                                         download_size.check(size)
+                                        if len(header) < 128:
+                                            header.extend(chunk[:128 - len(header)])
                                         out.write(chunk)
                             if not size:
                                 raise _Stop('extractor_error')
+                            extension = media_format.resolve_extension(
+                                url_extension, media_type, bytes(header), allowed=ALLOWED_EXTENSIONS,
+                            )
+                            if extension not in ALLOWED_EXTENSIONS:
+                                raise _Stop('extractor_error')
+                            filename = safe_filename(item, extension)
+                            path = root / filename
                             partial.rename(path)
                             ack = channel.send_file({
                                 'archive_event': 'media_file',
@@ -235,7 +244,8 @@ def main():
                                 raise _Stop('cancelled')
                         finally:
                             partial.unlink(missing_ok=True)
-                            path.unlink(missing_ok=True)
+                            if path is not None:
+                                path.unlink(missing_ok=True)
                 except exception.StopExtraction:
                     pass
                 except (exception.NotFoundError, exception.AbortExtraction) as exc:

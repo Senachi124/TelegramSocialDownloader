@@ -6,7 +6,34 @@ import sys
 import time
 from email.utils import parsedate_to_datetime
 from . import core as c
-from . import download_size,media_preferences,video
+from . import download_size,media_format,media_preferences,video
+
+_IMAGE_EXTENSIONS = ('.jpg','.jpeg','.png','.webp','.gif','.heic','.heif','.avif')
+_RECOGNIZED_EXTENSIONS = set(video.VIDEO_DEMUXERS) | set(_IMAGE_EXTENSIONS)
+
+
+def _normalize_media_extension(path, root):
+    try:
+        if path.parent.resolve() != root.resolve() or path.is_symlink() or not path.is_file():
+            return path
+        with path.open('rb') as stream:
+            header = stream.read(128)
+    except OSError:
+        return path
+    detected = media_format.sniff_extension(header, hint=path.suffix)
+    if not detected or media_format.canonical_extension(path.suffix) == media_format.canonical_extension(detected):
+        return path
+    target_suffix = '.' + detected
+    if target_suffix not in _RECOGNIZED_EXTENSIONS:
+        return path
+    target = path.with_suffix(target_suffix)
+    if target.parent != path.parent or target.is_symlink() or target.exists():
+        return path
+    try:
+        path.rename(target)
+        return target
+    except OSError:
+        return path
 
 class StopDownload(BaseException):pass
 
@@ -129,6 +156,8 @@ def main():
         completed_transfer = None
         value=handle_url(self,url,data)
         path=Path(self.pathfmt.realpath)
+        if platform == 'instagram' and path.is_file() and not path.is_symlink():
+            path = _normalize_media_extension(path, root)
         if path.is_file() and not path.is_symlink() and path not in ordered:
             ordered.append(path)
             if (platform == 'instagram' and is_video and not data.get('audio_url')
@@ -176,7 +205,7 @@ def main():
             if video.is_playback_derivative(f):
                 continue
             extension = f.suffix.lower()
-            if f.is_file() and not f.is_symlink() and (extension in video.VIDEO_DEMUXERS or extension in ('.jpg','.jpeg','.png','.webp','.gif')):
+            if f.is_file() and not f.is_symlink() and extension in _RECOGNIZED_EXTENSIONS:
                 size=f.stat().st_size
                 if size>download_size.limits.MAX_DOWNLOAD_BYTES:download_size.mark(result)
                 else:result['files'].append({'path':str(f),'name':f.name,'size':size})

@@ -33,7 +33,8 @@ QUEUE_TTL = 600
 CAPTURE_TIMEOUT = 120
 PUBLIC_LABEL = 'Public access'
 PROBE_FORMATS = {**video.VIDEO_DEMUXERS, '.jpg': 'jpeg_pipe', '.jpeg': 'jpeg_pipe',
-                 '.png': 'png_pipe', '.webp': 'webp_pipe', '.gif': 'gif'}
+                 '.png': 'png_pipe', '.webp': 'webp_pipe', '.gif': 'gif',
+                 '.heic': 'mov', '.heif': 'mov', '.avif': 'mov'}
 
 
 def initialize(db):
@@ -424,7 +425,7 @@ def _format_simulated_reply(state, detail, result, *, capture_mode, label, metho
         items = []
         for entry in files[:5]:
             suffix = Path(entry.get('path', '')).suffix.lower()
-            kind = 'photo' if suffix in ('.jpg', '.jpeg', '.png', '.webp') else 'video'
+            kind = 'photo' if suffix in ('.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif', '.avif') else 'video'
             items.append(f'{kind} ({_format_bytes(entry.get("size", 0))})')
         more = f' +{len(files) - 5} more' if len(files) > 5 else ''
         return (f'Bot → User: ✅ 傳送 {len(files)} 個媒體項目 [{", ".join(items)}{more}] · '

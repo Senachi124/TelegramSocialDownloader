@@ -3,7 +3,7 @@ import hmac
 import re
 from html import escape
 
-from .. import push
+from ..telegram import push
 from . import views
 from .forms import FormError
 

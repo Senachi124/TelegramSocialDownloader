@@ -1,7 +1,8 @@
 """Render and apply the administrator's feature switches."""
 from html import escape
 
-from .. import accounts, core, features, push
+from .. import accounts, core, features
+from ..telegram import push
 from . import views
 from .forms import FormError, ServiceUnavailable
 

@@ -5,8 +5,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from test_runtime import _TEST_ROOT
-from media_bot import access, core, features, inbox, worker
+from tests.telegram.test_runtime import _TEST_ROOT
+from media_bot import core, features
+from media_bot.telegram import access, inbox, polling as worker
 from media_bot.translations import albums, commands
 
 

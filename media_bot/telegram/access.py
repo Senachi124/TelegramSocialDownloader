@@ -1,6 +1,6 @@
 """Manage bot access and protect explicit administrator decisions."""
 import time
-from . import core as c
+from .. import core as c
 
 def allowed(user_id,db=None):
     if not isinstance(user_id,int) or isinstance(user_id,bool) or user_id<=0:return False

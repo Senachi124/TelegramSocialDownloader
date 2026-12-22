@@ -9,8 +9,8 @@ from unittest.mock import Mock, patch
 import requests
 
 with tempfile.TemporaryDirectory() as bootstrap, patch.dict(os.environ, {'MEDIA_BOT_DATA': bootstrap}):
-    from media_bot import admin_notifications as alerts, core, error_log, push
-    from media_bot.processing import telegram_api as api
+    from media_bot import admin_notifications as alerts, core, error_log
+    from media_bot.telegram import api, push
 
 from takaneko_telegram import state, transport
 
@@ -22,7 +22,7 @@ class ErrorLogTests(unittest.TestCase):
         core.initialize()
 
     def test_download_uncertainty_records_one_sanitized_reason_per_transition(self):
-        from media_bot.processing import delivery
+        from media_bot.telegram import delivery
         for index, (error, acknowledged, reason) in enumerate((
             (requests.Timeout('PRIVATE'), False, 'send_timeout'),
             (requests.ConnectionError('PRIVATE'), False, 'send_connection'),

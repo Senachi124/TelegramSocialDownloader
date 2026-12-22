@@ -4,6 +4,7 @@
 
 ### Changed
 
+- Continue `1.3.0` package restructuring (Phase 2): consolidate all Telegram Bot API transport, polling, update authorization, access control, UI commands/menus, group download routing, inbox persistence, delivery, preferences, and push transport under `media_bot.telegram` (`api`, `access`, `bot_ui`, `command_reply`, `delivery`, `group_download`, `group_menu`, `inbox`, `message_links`, `polling`, `preferences`, `push`); split `media_bot.worker` cleanly into `media_bot.telegram.polling` (zero imports from `media_bot.platforms`) and `media_bot.platforms.worker`; remove the empty `media_bot.processing` package; update `media_bot.__main__` component routing; and organize Telegram tests under `tests/telegram/` with layout and boundary verification.
 - Begin `1.3.0` package restructuring (Phase 1): remove 15 zero-caller legacy compatibility shims (`batch_ocr`, `ig_cookie_refresh`, `instagram_*`, `threads_runner`, `translation*`, `twitter_runner`, `web_layout`); consolidate isolated browser profile modules under `media_bot.browser` (splitting the 1,441-line `profile_native.py` into `browser/native/{common,instagram,youtube}.py` while keeping thin host systemd entrypoint `media_bot.profile_service`); consolidate all platform adapters and shared runners under `media_bot.platforms` (`common/`, `instagram/`, `bilibili/{client,cookies,extractor,qr_svg}`, `youtube/{bootstrap,cookies,maintenance,session}`, `tiktok/`, `threads/`, `twitter/`); and organize matching tests under `tests/browser/` and `tests/platforms/`.
 
 ## 1.2.8 — 2026-12-22

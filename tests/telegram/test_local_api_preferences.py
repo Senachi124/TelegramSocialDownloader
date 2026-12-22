@@ -8,8 +8,10 @@ import threading
 import time
 import unittest
 from unittest.mock import Mock,patch
-from test_runtime import _TEST_ROOT
-from media_bot import core as c,access,bot_ui,config,limits,links,preferences,worker as w
+from .test_runtime import _TEST_ROOT
+from media_bot import core as c, config, limits, links
+from media_bot.platforms import worker as w
+from media_bot.telegram import access, api as tg_api, bot_ui, polling, preferences
 
 
 class Features(unittest.TestCase):
@@ -45,8 +47,8 @@ class Features(unittest.TestCase):
         self.assertEqual(preferences.load(456)['instagram']['content'],'post_all')
         again=self.job(url='https://instagram.com/p/example/',prefs=preferences.load(123))
         self.assertEqual(again['preferences'],job['preferences'])
-        with patch.object(w,'telegram',return_value={'message_id':3}),patch.object(w,'choice') as choice:
-            w.handle_update({'update_id':9,'message':{'chat':{'id':456,'type':'private'},'from':{'id':456},'text':'https://instagram.com/p/example/'}})
+        with patch.object(polling,'telegram',return_value={'message_id':3}),patch.object(polling,'choice') as choice:
+            polling.handle_update({'update_id':9,'message':{'chat':{'id':456,'type':'private'},'from':{'id':456},'text':'https://instagram.com/p/example/'}})
         choice.assert_not_called()
         with self.assertRaises(PermissionError):preferences.save(999,'instagram','content','post_all')
     def test_platform_selection_controls_follow_link_image_and_tiktok_all_scope(self):
@@ -82,24 +84,24 @@ class Features(unittest.TestCase):
     def test_size_boundaries_receipt_and_optional_link(self):
         for size,method in ((500_000_000,'sendDocument'),(500_000_001,'sendMessage')):
             job=self.job(str(size));file=self.file(job,size)
-            with patch.object(w,'telegram',return_value={'message_id':7}) as send:
+            with patch.object(polling,'telegram',return_value={'message_id':7}) as send:
                 w.deliver(job)
             self.assertTrue(any(call.args[0]==method for call in send.call_args_list))
             with c.db() as db:self.assertEqual(db.execute('SELECT state FROM files WHERE id=?',(file['id'],)).fetchone()[0],'sent')
         job=self.job('disabled');file=self.file(job,500_000_001)
-        with patch.dict(os.environ,MEDIA_BOT_DOWNLOAD_BASE_URL=''),patch.object(w,'telegram',return_value={'message_id':7}):w.deliver(job)
+        with patch.dict(os.environ,MEDIA_BOT_DOWNLOAD_BASE_URL=''),patch.object(polling,'telegram',return_value={'message_id':7}):w.deliver(job)
         self.assertEqual(c.job_by_id(job['id'])['state'],'partial')
         with c.db() as db:self.assertEqual(db.execute('SELECT state FROM files WHERE id=?',(file['id'],)).fetchone()[0],'too_large')
         self.assertTrue(Path(file['path']).exists())
     def test_oversize_cancels_and_timeout_never_resends(self):
         job=self.job('oversize');file=self.file(job,2_000_000_001)
-        with patch.object(w,'telegram',return_value={'message_id':1}):w.deliver(job)
+        with patch.object(polling,'telegram',return_value={'message_id':1}):w.deliver(job)
         self.assertEqual(c.job_by_id(job['id'])['state'],'cancelled');self.assertTrue(Path(file['path']).exists())
         job=self.job('uncertain');self.file(job,500_000_000)
         def send(method,*args,**kwargs):
             if method=='sendDocument':raise TimeoutError()
             return {'message_id':1}
-        with patch.object(w,'telegram',side_effect=send) as api:w.deliver(job);w.deliver(job)
+        with patch.object(polling,'telegram',side_effect=send) as api:w.deliver(job);w.deliver(job)
         self.assertEqual(sum(call.args[0]=='sendDocument' for call in api.call_args_list),1)
     def test_album_member_failure_does_not_split_or_repeat(self):
         for n, description in enumerate(('Bad Request: Failed to send message #2',
@@ -117,7 +119,7 @@ class Features(unittest.TestCase):
                 session = Mock()
                 session.post.return_value = response
                 with patch.object(c, 'rpc', return_value={'token':'123:synthetic'}), \
-                        patch.object(w._transport, 'session', session, create=True), patch.object(w, 'status'):
+                        patch.object(tg_api._transport, 'session', session, create=True), patch.object(polling, 'status'):
                     w.deliver(job)
                     w.deliver(c.job_by_id(job['id']))
                 self.assertEqual(session.post.call_count, 1)
@@ -130,20 +132,20 @@ class Features(unittest.TestCase):
         job=self.job();file=self.file(job)
         response=Mock();response.json.return_value={'ok':True,'result':{'message_id':1}}
         session=Mock();session.post.return_value=response
-        with patch.dict(os.environ,MEDIA_BOT_LOCAL_FILE_UPLOADS='1'),patch.object(c,'rpc',return_value={'token':'123:synthetic'}),patch.object(w._transport,'session',session,create=True):
-            with Path(file['path']).open('rb') as stream:w.telegram('sendDocument',{'chat_id':123},{'document':('file',stream,'application/octet-stream')})
+        with patch.dict(os.environ,MEDIA_BOT_LOCAL_FILE_UPLOADS='1'),patch.object(c,'rpc',return_value={'token':'123:synthetic'}),patch.object(tg_api._transport,'session',session,create=True):
+            with Path(file['path']).open('rb') as stream:tg_api.telegram('sendDocument',{'chat_id':123},{'document':('file',stream,'application/octet-stream')})
             kwargs=session.post.call_args.kwargs
             self.assertEqual(kwargs['json']['document'],Path(file['path']).resolve().as_uri());self.assertFalse(kwargs['allow_redirects']);self.assertFalse(session.trust_env)
             outside=self.root/'outside';outside.write_text('fixture')
-            with outside.open('rb') as stream:self.assertIsNone(w._local_file_payload({}, {'document':('file',stream,'application/octet-stream')}))
+            with outside.open('rb') as stream:self.assertIsNone(tg_api._local_file_payload({}, {'document':('file',stream,'application/octet-stream')}))
     def test_original_document_requires_multipart_even_with_local_path_uploads(self):
         file = self.file(self.job())
         path = Path(file['path'])
         data = {'chat_id': 123, 'disable_content_type_detection': True}
         with patch.dict(os.environ, MEDIA_BOT_LOCAL_FILE_UPLOADS='1'), path.open('rb') as stream:
-            payload = w._local_file_payload(data, {'document': (path.name, stream, 'application/octet-stream')})
+            payload = tg_api._local_file_payload(data, {'document': (path.name, stream, 'application/octet-stream')})
             self.assertIsNone(payload)
-            self.assertIsNone(w._local_file_payload(data, {'document': ('原片.mov', stream, 'application/octet-stream')}))
+            self.assertIsNone(tg_api._local_file_payload(data, {'document': ('原片.mov', stream, 'application/octet-stream')}))
 
     def test_local_api_file_uri_roundtrips_reserved_and_unicode_filename(self):
         from urllib.parse import urlsplit,unquote
@@ -151,7 +153,7 @@ class Features(unittest.TestCase):
         path=Path(file['path']).with_name('space #百分%.bin')
         Path(file['path']).rename(path)
         with patch.dict(os.environ,MEDIA_BOT_LOCAL_FILE_UPLOADS='1'),path.open('rb') as stream:
-            payload=w._local_file_payload({}, {'document':(path.name,stream,'application/octet-stream')})
+            payload=tg_api._local_file_payload({}, {'document':(path.name,stream,'application/octet-stream')})
         uri=urlsplit(payload['document'])
         self.assertEqual(uri.scheme,'file');self.assertEqual(uri.netloc,'')
         self.assertEqual(uri.query,'');self.assertEqual(uri.fragment,'')

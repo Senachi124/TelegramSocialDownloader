@@ -6,8 +6,9 @@ import shutil
 import time
 from zoneinfo import ZoneInfo
 
-from . import core as c, access, accounts, limits
-from .platforms.instagram.limit_messages import describe as instagram_limit_message
+from .. import accounts, core as c, limits
+from . import access
+from ..platforms.instagram.limit_messages import describe as instagram_limit_message
 
 SHORT_DESCRIPTION = '下載 Instagram、TikTok、X、Threads、YouTube 和 Bilibili 的圖片與影片。貼上連結即可開始，支援混合平台批次下載。'
 DESCRIPTION = ('把社群連結傳給我，即可下載圖片與影片。\n\n'
@@ -91,7 +92,7 @@ def button(label, data):return {'text':label,'callback_data':'ui:'+data}
 
 
 def help_text():
-    from . import links
+    from .. import links
     text = HELP
     if not limits.local_api_enabled():
         text = text.replace('500 MB','49 MiB')

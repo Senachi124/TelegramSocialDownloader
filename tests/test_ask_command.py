@@ -12,8 +12,9 @@ import time
 import unittest
 from unittest.mock import patch
 
-from test_runtime import _TEST_ROOT
-from media_bot import access, api_keys, ask, broker, core, features, group_menu, inbox, limits, worker
+from tests.telegram.test_runtime import _TEST_ROOT
+from media_bot import api_keys, ask, broker, core, features, limits
+from media_bot.telegram import access, group_menu, inbox, polling as worker
 from media_bot.admin import actions, feature_controls, service_tests, views
 from media_bot.translations import image_cache
 
@@ -260,7 +261,7 @@ class AskCommandTests(unittest.TestCase):
             },
         ]
         now = 1_700_000_000.0
-        with patch('media_bot.inbox.time.time', return_value=now):
+        with patch('media_bot.telegram.inbox.time.time', return_value=now):
             inbox.store(updates)
         with core.db() as db:
             count = db.execute('SELECT count(*) FROM telegram_inbox').fetchone()[0]

@@ -11,7 +11,9 @@ import unittest
 from unittest.mock import Mock, patch
 
 with tempfile.TemporaryDirectory() as bootstrap, patch.dict(os.environ, {'MEDIA_BOT_DATA':bootstrap}):
-    from media_bot import accounts, broker, core as c, features, pool_checks, preferences, worker
+    from media_bot import accounts, broker, core as c, features, pool_checks
+    from media_bot.platforms import worker
+    from media_bot.telegram import polling, preferences
     from media_bot.platforms.common import gallery_runner, video, yt_runner
     from media_bot.admin import actions
 
@@ -34,7 +36,7 @@ class Offline(unittest.TestCase):
         self.enterContext(patch.object(c,'DATA',self.root))
         self.enterContext(patch.object(c.socket,'getaddrinfo',side_effect=AssertionError('network')))
         self.enterContext(patch.object(c.socket.socket,'connect',side_effect=AssertionError('network')))
-        self.send = self.enterContext(patch.object(worker,'telegram',return_value={'message_id':7}))
+        self.send = self.enterContext(patch.object(polling,'telegram',return_value={'message_id':7}))
         self.enterContext(patch.object(worker,'disk_ok'))
         self.data = {}
         self.enterContext(patch.object(c,'rpc',side_effect=self.dispatch))
@@ -93,12 +95,12 @@ class Offline(unittest.TestCase):
         message = dict(message_id=4,chat=dict(id=123,type='private'),text='🎥 '+AV,
                        entities=[dict(type='text_link',offset=3,length=len(AV),url=URL+'?p=2&share=abc')])
         message['from'] = {'id':123}
-        worker.handle_update(dict(update_id=1,message=message))
+        polling.handle_update(dict(update_id=1,message=message))
         group = dict(message,chat=dict(id=-42,type='supergroup'),text='/download@fixture_bot',
                      entities=[],reply_to_message=dict(message,chat={'id':-42}),quote=dict(text=AV,position=3))
-        with patch.object(worker,'bot_username',return_value='fixture_bot'):
-            worker.handle_update(dict(update_id=2,message=group))
-        worker.handle_update(dict(update_id=3,message=dict(message,text=URL+' https://x.com/a/status/3',entities=[])))
+        with patch.object(polling,'bot_username',return_value='fixture_bot'):
+            polling.handle_update(dict(update_id=2,message=group))
+        polling.handle_update(dict(update_id=3,message=dict(message,text=URL+' https://x.com/a/status/3',entities=[])))
         preferences.save(123,PLATFORM,'quality','480')
         with c.db() as db:
             rows = db.execute('SELECT * FROM jobs ORDER BY update_key').fetchall()

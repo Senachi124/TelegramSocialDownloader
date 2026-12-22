@@ -3,8 +3,9 @@ import contextlib
 import json
 import threading
 import time
-from . import access, ask, core as c, group_download
-from .translations import albums as translation_albums, commands as translation
+from .. import ask, core as c
+from ..translations import albums as translation_albums, commands as translation
+from . import access, group_download
 
 READY=threading.Event()
 CAPACITY=1000

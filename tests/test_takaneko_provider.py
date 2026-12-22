@@ -112,7 +112,7 @@ class ProducerIntegrationTests(unittest.TestCase):
         import threading
         from media_bot import push_socket
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'MEDIA_BOT_DATA':tmp}):
-            from media_bot import push
+            from media_bot.telegram import push
             root=Path(tmp)
             file=root/'photo.jpg';file.write_bytes(b'fixture-image')
             uid=os.getuid()

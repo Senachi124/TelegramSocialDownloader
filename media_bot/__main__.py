@@ -24,9 +24,15 @@ def main():
         print('Configuration is valid.')
         return
     logging.basicConfig(level=logging.WARNING, format='%(levelname)s %(message)s')
-    module = 'cookie_maintenance' if args.component == 'refresh-cookies' else args.component
-    component = importlib.import_module('.' + module, __package__)
-    if module == 'web':
+    modules = {
+        'worker': '.platforms.worker',
+        'web': '.web',
+        'broker': '.broker',
+        'push': '.telegram.push',
+        'refresh-cookies': '.cookie_maintenance',
+    }
+    component = importlib.import_module(modules[args.component], __package__)
+    if args.component == 'web':
         component.main([])  # The dispatcher already consumed the service arguments.
     else:
         component.main()

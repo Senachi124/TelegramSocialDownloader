@@ -7,7 +7,8 @@ import unittest
 from unittest.mock import patch
 
 with tempfile.TemporaryDirectory() as bootstrap, patch.dict(os.environ, {'MEDIA_BOT_DATA':bootstrap}):
-    from media_bot import push, push_socket
+    from media_bot import push_socket
+from media_bot.telegram import push
 
 
 class PushTests(unittest.TestCase):

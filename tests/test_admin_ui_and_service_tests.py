@@ -6,8 +6,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from test_runtime import _TEST_ROOT
-from media_bot import accounts, api_keys, core, features, pool_checks, worker
+from tests.telegram.test_runtime import _TEST_ROOT
+from media_bot import accounts, api_keys, core, features, pool_checks
+from media_bot.platforms import worker
 from media_bot.admin import actions, service_tests, views
 
 

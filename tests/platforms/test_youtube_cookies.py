@@ -8,7 +8,7 @@ import os
 from unittest.mock import patch
 from urllib.request import Request
 
-_TEST_ROOT = Path(__file__).resolve().parents[1] / '.test-work'
+_TEST_ROOT = Path(__file__).resolve().parents[2] / '.test-work'
 _TEST_ROOT.mkdir(exist_ok=True)
 _BOOTSTRAP = tempfile.TemporaryDirectory(prefix='download-import-', dir=_TEST_ROOT)
 with patch.dict(os.environ, {'MEDIA_BOT_DATA': _BOOTSTRAP.name}):

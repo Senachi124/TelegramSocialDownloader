@@ -63,24 +63,26 @@ class NativeVideoTests(unittest.TestCase):
 
     def test_malformed_http_400_is_an_uncertain_reply(self):
         with patch.dict(os.environ, {'MEDIA_BOT_DATA': str(self.root)}):
-            from media_bot import worker
+            from media_bot.telegram import api
         with ExitStack() as stack:
             session = Mock()
             response = session.post.return_value
             response.status_code = 400
-            stack.enter_context(patch.object(worker._transport, 'session', session, create=True))
-            stack.enter_context(patch.object(worker.c, 'rpc', return_value={'token':'fixture'}))
+            stack.enter_context(patch.object(api._transport, 'session', session, create=True))
+            stack.enter_context(patch.object(api.c, 'rpc', return_value={'token':'fixture'}))
             for error, payload in ((ValueError('invalid JSON'), None), (None, {'error_code': 400})):
                 with self.subTest(payload=payload):
                     response.json.side_effect = error
                     response.json.return_value = payload
                     with self.assertRaises(ValueError):
-                        worker.telegram('sendVideo', {'chat_id': 123})
+                        api.telegram('sendVideo', {'chat_id': 123})
 
     def test_native_video_is_sent_once_with_identical_document_fallback_only_on_rejection(self):
         with patch.dict(os.environ, {'MEDIA_BOT_DATA': str(self.root), 'MEDIA_BOT_ALLOWED_USERS': '123'}):
-            from media_bot import core as c, worker
-            with patch.object(c, 'DATA', self.root), patch.object(worker, 'status'):
+            from media_bot import core as c
+            from media_bot.platforms import worker
+            from media_bot.telegram import api, polling
+            with patch.object(c, 'DATA', self.root), patch.object(polling, 'status'):
                 c.initialize()
 
                 for outcome, methods, state in (
@@ -106,13 +108,13 @@ class NativeVideoTests(unittest.TestCase):
                                 self.assertEqual((data['width'], data['height']), (64, 96))
                                 self.assertEqual(mime, 'video/x-matroska')
                                 if outcome == 'reject':
-                                    raise worker.TelegramError(400)
+                                    raise api.TelegramError(400)
                                 if outcome == 'unknown':
                                     raise TimeoutError()
                             else:
                                 self.assertTrue(data['disable_content_type_detection'])
                             return {'message_id': 32, method[4:].lower(): {}}
-                        with patch.object(worker, 'telegram', side_effect=send):
+                        with patch.object(polling, 'telegram', side_effect=send):
                             worker.deliver(job)
                             worker.deliver(c.job_by_id(key))
                         self.assertEqual(calls, methods)

@@ -1,7 +1,8 @@
 """Recognize download commands and retain only their links for durable reception."""
 import re
 
-from . import command_reply, core as c
+from .. import core as c
+from . import command_reply
 
 _ADDRESS = re.compile(r'^(?ai:(?:/download)?@([a-z0-9_]{1,32}))(?=\s|$)')
 _PRIVATE_COMMAND = re.compile(r'^(?ai:/download(?:@([a-z0-9_]{1,32}))?)(?=\s|$)')

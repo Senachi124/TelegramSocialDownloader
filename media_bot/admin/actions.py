@@ -2,7 +2,8 @@
 import re
 import time
 
-from .. import access, accounts, core as c, features, pool_checks
+from .. import accounts, core as c, features, pool_checks
+from ..telegram import access
 from .forms import FormConflict, FormError
 
 ACCOUNT_RESUME_MAX_AGE = 30 * 60
@@ -180,7 +181,7 @@ def manage(route, form):
         if changes:
             c.setting_many(changes)
     elif route=='check':
-        from ..processing.telegram_api import telegram
+        from ..telegram.api import telegram
         me = telegram('getMe',{})
         hook = telegram('getWebhookInfo',{})
         handle = (' (@' + me['username'] + ')') if isinstance(me, dict) and me.get('username') else ''
@@ -394,7 +395,7 @@ def manage(route, form):
     elif route=='local-api':
         c.rpc(c.SECRET_SOCKET,'/local-api',{k:form.get(k,'') for k in ('api_id','api_hash')})
     elif route=='subscriptions':
-        from .. import push
+        from ..telegram import push
         push.web_post(form)
     else:
         return None

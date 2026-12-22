@@ -5,7 +5,8 @@ import sqlite3
 import threading
 import time
 
-from .. import command_reply, core as c, features
+from .. import core as c, features
+from ..telegram import command_reply
 from .image_cache import MAX_IMAGE_BYTES
 from ..platforms.common.video import VIDEO_DEMUXERS
 

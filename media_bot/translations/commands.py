@@ -8,7 +8,8 @@ import time
 
 import requests
 
-from .. import access, bot_ui, command_reply, core as c, features, group_download, limits, storage
+from .. import core as c, features, limits, storage
+from ..telegram import access, bot_ui, command_reply, group_download
 from . import albums as translation_albums, image_cache as translation_cache, ocr as batch_ocr
 from .replies import TELEGRAM_TEXT_UNITS, reply_chunks
 from .sources import (

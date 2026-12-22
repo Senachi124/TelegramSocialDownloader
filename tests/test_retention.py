@@ -8,8 +8,9 @@ import time
 import unittest
 from unittest.mock import patch
 
-from test_runtime import _TEST_ROOT
-from media_bot import bot_ui, core as c, inbox, links, retention
+from tests.telegram.test_runtime import _TEST_ROOT
+from media_bot import core as c, links, retention
+from media_bot.telegram import bot_ui, inbox
 from media_bot.translations import albums as translation_albums
 
 

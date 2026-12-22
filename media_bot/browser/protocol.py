@@ -110,7 +110,7 @@ def request(platform, value):
             url += '?img_index=' + indices[0]
     if not re.fullmatch('[0-9a-f]{64}', value['subject'] or ''):
         raise ValueError('Missing account identity')
-    from ..preferences import normalize
+    from ..telegram.preferences import normalize
     prefs = normalize({platform: value['preferences']})[platform]
     return dict(op='capture', mode=mode, url=url, preferences=prefs, subject=value['subject'], **fenced)
 

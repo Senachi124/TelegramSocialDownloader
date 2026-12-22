@@ -105,7 +105,8 @@ def update_album_index(db, operation, *args):
     return True
 
 def initialize():
-    from . import account_usage, ask, pool_checks, access, maintenance_incidents
+    from . import account_usage, ask, pool_checks, maintenance_incidents
+    from .telegram import access
 
     if not DATA.is_dir():raise ValueError('Configured data directory is unavailable')
     (DATA/'media').mkdir(exist_ok=True)
@@ -197,7 +198,8 @@ def initialize():
             current = connection.execute("SELECT id FROM bot_users WHERE state='owner'").fetchone()
         if not current or current['id'] != int(owner):
             access.set_owner(int(owner))
-    from . import bot_ui, admin_notifications
+    from . import admin_notifications
+    from .telegram import bot_ui
     bot_ui.initialize()
     admin_notifications.initialize()
     from . import retention
@@ -280,12 +282,12 @@ def classify(url):
     return platform,'resolve'
 
 def extract_urls(text):
-    from .message_links import candidates
+    from .telegram.message_links import candidates
     return candidates(text)
 
 
 def extract_message_urls(message):
-    from .message_links import extract
+    from .telegram.message_links import extract
     if isinstance(message.get('text'),str):
         text,entities=message['text'],message.get('entities',[])
     else:
@@ -405,13 +407,14 @@ def _group_destination(group_chat_id, message_id, thread_id):
 
 
 def enqueue(key,chat,url,*,preferences=None,group_chat_id=None,original_message_id=None,message_thread_id=None):
-    from . import access, features
+    from . import features
+    from .telegram import access
     url=validate_url(url);platform,mode=classify(url)
     snapshot=_serialized_preferences(preferences)
     destination=_group_destination(group_chat_id, original_message_id, message_thread_id)
     notice=''
     if preferences is not None:
-        from .preferences import route
+        from .telegram.preferences import route
         mode,notice=route(platform,mode,url,preferences.get(platform,{}))
     if group_chat_id is not None and mode=='choice':
         mode='post'
@@ -437,7 +440,8 @@ def enqueue_batch(key,chat,urls,message_id,*,preferences=None,group_chat_id=None
     Batch post links download the post; single-link enqueue retains its choice UI.
     Duplicate URLs remain distinct items in their original order.
     """
-    from . import access, features
+    from . import features
+    from .telegram import access
     if not urls:raise ValueError('請貼上下載連結')
     if len(urls)>50:raise ValueError('每個工作最多支援 50 個連結，請分成多則訊息')
     snapshot=_serialized_preferences(preferences)
@@ -448,7 +452,7 @@ def enqueue_batch(key,chat,urls,message_id,*,preferences=None,group_chat_id=None
             url=validate_url(original)
             platform,mode=classify(url)
             if preferences is not None:
-                from .preferences import route
+                from .telegram.preferences import route
                 mode,notice=route(platform,mode,url,preferences.get(platform,{}))
                 if notice:notices.append(f'第 {position} 個連結：'+str(notice)[:500])
             items.append((url if platform=='bilibili' else original,url,platform,'post' if mode=='choice' else mode,'pending',''))

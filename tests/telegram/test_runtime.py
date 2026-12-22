@@ -8,11 +8,13 @@ import unittest
 from unittest.mock import Mock, patch
 
 # Never put test media or SQLite files into an implicit system temp directory.
-_TEST_ROOT = Path(__file__).resolve().parents[1] / '.test-work'
+_TEST_ROOT = Path(__file__).resolve().parents[2] / '.test-work'
 _TEST_ROOT.mkdir(exist_ok=True)
 _BOOTSTRAP = tempfile.TemporaryDirectory(prefix='import-', dir=_TEST_ROOT)
 with patch.dict(os.environ, {'MEDIA_BOT_DATA': _BOOTSTRAP.name}):
-    from media_bot import core as c, worker as w, inbox, config, access, features, pool_checks
+    from media_bot import core as c, config, features, pool_checks
+from media_bot.platforms import worker as w
+from media_bot.telegram import access, api as tg_api, inbox, polling
 
 
 class RuntimeTests(unittest.TestCase):
@@ -24,7 +26,7 @@ class RuntimeTests(unittest.TestCase):
         self.env.start(); self.addCleanup(self.env.stop)
         self.data = patch.object(c, 'DATA', self.root)
         self.data.start(); self.addCleanup(self.data.stop)
-        self.network = patch.object(w, 'telegram', return_value={'message_id': 101})
+        self.network = patch.object(polling, 'telegram', return_value={'message_id': 101})
         self.telegram = self.network.start(); self.addCleanup(self.network.stop)
         w.STOP.clear(); self.addCleanup(w.STOP.clear)
         c.initialize()
@@ -187,11 +189,11 @@ class RuntimeTests(unittest.TestCase):
             with self.subTest(url=url), self.assertRaises(ValueError): c.validate_url(url)
 
     def test_static_access_fails_closed(self):
-        self.assertTrue(w.authorized_update(self.update()))
+        self.assertTrue(polling.authorized_update(self.update()))
         for update in (self.update(chat=999), self.update(kind='group'), self.update(actor=456)):
-            self.assertFalse(w.authorized_update(update))
+            self.assertFalse(polling.authorized_update(update))
         access.decide(123,'revoke')
-        self.assertFalse(w.authorized_update(self.update()))
+        self.assertFalse(polling.authorized_update(self.update()))
         with self.assertRaises(ValueError): self.job()
 
     def test_duplicate_update_creates_one_job(self):
@@ -200,7 +202,7 @@ class RuntimeTests(unittest.TestCase):
         with c.db() as db: self.assertEqual(db.execute('SELECT count(*) FROM jobs').fetchone()[0], 1)
 
     def test_help_is_available_without_management_modules(self):
-        w.handle_update(self.update())
+        polling.handle_update(self.update())
         self.assertIn('Instagram', self.telegram.call_args.args[1]['text'])
         with c.db() as db: self.assertEqual(db.execute('SELECT count(*) FROM jobs').fetchone()[0], 0)
 
@@ -208,11 +210,11 @@ class RuntimeTests(unittest.TestCase):
         job = self.job('https://instagram.com/p/Abc/')
         query = {'update_id': 2, 'callback_query': {'id': 'callback', 'from': {'id': 456},
                  'message': {'chat': {'id': 456, 'type': 'private'}}, 'data': job['id'] + ':post'}}
-        w.handle_update(query)
+        polling.handle_update(query)
         self.assertEqual(c.job_by_id(job['id'])['state'], 'choice')
         query['callback_query']['from']['id'] = 123
         query['callback_query']['message']['chat']['id'] = 123
-        w.handle_update(query)
+        polling.handle_update(query)
         self.assertEqual(c.job_by_id(job['id'])['state'], 'queued')
 
     def test_batch_preserves_order_and_independent_invalid_link(self):
@@ -232,7 +234,7 @@ class RuntimeTests(unittest.TestCase):
             with self.subTest(platform=platform):
                 self.assertTrue(features.download_enabled(platform))
                 features.set_enabled('download_' + platform, False)
-                w.handle_update(self.update(text=url))
+                polling.handle_update(self.update(text=url))
                 self.assertIn(w.accounts.LABELS[platform], self.telegram.call_args.args[1]['text'])
                 self.assertIn('停用', self.telegram.call_args.args[1]['text'])
                 with c.db() as db:
@@ -242,8 +244,8 @@ class RuntimeTests(unittest.TestCase):
         features.set_enabled('download_twitter', False)
         features.set_enabled('download_tiktok', False)
         message = '/download@fixture_bot ' + ' '.join(urls.values())
-        with patch.object(w, 'bot_username', return_value='fixture_bot'):
-            w.handle_update(self.update(chat=-42, actor=123, text=message, kind='supergroup'))
+        with patch.object(polling, 'bot_username', return_value='fixture_bot'):
+            polling.handle_update(self.update(chat=-42, actor=123, text=message, kind='supergroup'))
         reply = self.telegram.call_args.args[1]
         self.assertEqual(reply['chat_id'], -42)
         self.assertEqual(reply['reply_parameters']['message_id'], 1)
@@ -292,7 +294,7 @@ class RuntimeTests(unittest.TestCase):
         callback = {'update_id': 2, 'callback_query': {'id': 'fixture', 'from': {'id': 123},
                     'message': {'chat': {'id': 123, 'type': 'private'}}, 'data': job['id'] + ':stories'}}
         features.set_enabled('download_instagram', False)
-        w.handle_update(callback)
+        polling.handle_update(callback)
         saved = c.job_by_id(job['id'])
         self.assertEqual((saved['state'], saved['mode']), ('queued', 'stories'))
         self.assertIn('等待 Instagram 下載重新啟用', saved['message'])
@@ -306,7 +308,7 @@ class RuntimeTests(unittest.TestCase):
             self.assertIsNone(w._next_job(db, 'instagram', future))
         features.set_enabled('download_instagram', True)
         callback['callback_query']['data'] = job['id'] + ':post'
-        w.handle_update(callback)
+        polling.handle_update(callback)
         self.assertEqual(self.telegram.call_args.args[1]['text'], '此工作已處理')
         with c.db() as db:
             row = w._next_job(db, 'instagram', future)
@@ -529,7 +531,7 @@ class RuntimeTests(unittest.TestCase):
         original = self.file(job, 'original.mov', force_document=True)
         def reject(method, *args):
             if method == 'sendVideo':
-                raise w.TelegramError(400)
+                raise tg_api.TelegramError(400)
             return {'message_id': 45}
         self.telegram.side_effect = reject
         with patch.object(w.video, 'attributes', return_value={'width': 240, 'height': 320}):
@@ -623,7 +625,7 @@ class RuntimeTests(unittest.TestCase):
             self.assertIs(data['disable_content_type_detection'], True)
             name, stream, mime = attachments['document']
             self.assertEqual(mime, 'application/octet-stream')
-            self.assertIsNone(w._local_file_payload(data, attachments, method))
+            self.assertIsNone(tg_api._local_file_payload(data, attachments, method))
             self.assertEqual(stream.read(), b'synthetic fixture')
             return {'message_id': 200 + int(name[5]), 'document': {'file_id': name}}
 
@@ -701,7 +703,7 @@ class RuntimeTests(unittest.TestCase):
         files = [self.file(job, name) for name in names]
         def reject(method, members):
             if method == 'sendMediaGroup' and names[2] in members:
-                raise w.TelegramError(400)
+                raise tg_api.TelegramError(400)
         calls = self.record_media_calls(reject)
         w.deliver(job)
         self.assertEqual(calls, [('sendMediaGroup', names), ('sendMediaGroup', names[:3]),
@@ -722,7 +724,7 @@ class RuntimeTests(unittest.TestCase):
                     self.file(job, name, size=220_000_000 if name == 'video.mp4' else 12)
                 def reject(method, members):
                     if method == 'sendMediaGroup' and 'video.mp4' in members:
-                        raise w.TelegramError(400)
+                        raise tg_api.TelegramError(400)
                 calls = self.record_media_calls(reject)
                 with patch.dict(os.environ, {'MEDIA_BOT_API_BASE': 'http://127.0.0.1:8081'}), \
                         patch.object(w.video, 'attributes', return_value={'width': 640, 'height': 480}):
@@ -739,7 +741,7 @@ class RuntimeTests(unittest.TestCase):
         files = [self.file(job, name) for name in names]
         def reject(method, members):
             if len(members) == 4:
-                raise w.TelegramError(413)
+                raise tg_api.TelegramError(413)
             if names[2] in members:
                 raise TimeoutError()
         calls = self.record_media_calls(reject)
@@ -767,7 +769,7 @@ class RuntimeTests(unittest.TestCase):
     def test_definite_rate_limit_preserves_pending_delivery(self):
         job = self.job(); file = self.file(job)
         def request(method, *args):
-            if method == 'sendPhoto': raise w.TelegramError(429, 30)
+            if method == 'sendPhoto': raise tg_api.TelegramError(429, 30)
             return {'message_id': 101}
         self.telegram.side_effect = request
         w.deliver(job)
@@ -829,13 +831,13 @@ class RuntimeTests(unittest.TestCase):
         process = Mock(pid=321)
         process.poll.side_effect = [None, 0]
         w.STOP.set()
-        with patch.object(w.subprocess, 'Popen', return_value=process), patch.object(w.os, 'killpg') as kill:
+        with patch.object(w.capture_process.subprocess, 'Popen', return_value=process), patch.object(os, 'killpg') as kill:
             self.assertIsNone(w.capture(job, {}))
         kill.assert_called_once_with(321, w.signal.SIGTERM)
         process.wait.assert_called_once_with(timeout=10)
 
     def test_low_disk_reserve_refuses_new_download(self):
-        with patch.object(w.shutil, 'disk_usage', return_value=Mock(free=1024**3)):
+        with patch.object(w.capture_process.shutil, 'disk_usage', return_value=Mock(free=1024**3)):
             with self.assertRaises(ValueError): w.disk_ok()
 
 

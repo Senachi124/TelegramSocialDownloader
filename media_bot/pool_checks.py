@@ -221,7 +221,7 @@ def _until(timestamp):
 
 
 def _run(check):
-    from . import worker
+    from .platforms import worker
 
     platform = check['platform']
     if frozen() or not c.get_setting('enabled', False):

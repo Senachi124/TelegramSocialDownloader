@@ -2,7 +2,8 @@
 import copy
 from html import escape
 import json
-from . import access,core as c
+from .. import core as c
+from . import access
 
 DEFAULTS={
     'instagram':{'content':'post_all','prefer_hdr':True,'story_scope':'single'},

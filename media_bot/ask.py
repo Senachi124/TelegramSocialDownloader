@@ -12,7 +12,8 @@ import time
 
 import requests
 
-from . import access, bot_ui, command_reply, core as c, features, group_download, limits, storage
+from . import core as c, features, limits, storage
+from .telegram import access, bot_ui, command_reply, group_download
 from .translations import commands as translation_commands, image_cache as media_cache
 from .translations.replies import reply_chunks
 from .translations.sources import actor as _actor

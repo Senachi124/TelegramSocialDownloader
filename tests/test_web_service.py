@@ -438,7 +438,7 @@ class WebServiceTests(unittest.TestCase):
             self.assertEqual([r[0] for r in db.execute("SELECT id FROM jobs WHERE state='queued'")], ['eligible'])
 
     def test_provider_refresh_token_save_requires_admin_and_csrf(self):
-        from media_bot import push
+        from media_bot.telegram import push
         entry = {'control': '/run/test-provider.sock', 'uid': 2000}
         self.enterContext(patch.object(push, 'providers', return_value={'takaneko': entry}))
         provider = self.enterContext(patch.object(push, 'control', return_value={
@@ -466,7 +466,7 @@ class WebServiceTests(unittest.TestCase):
         self.assertNotIn('sample-secret', body)
 
     def test_subscriptions_render_only_management_and_ignore_legacy_review(self):
-        from media_bot import push
+        from media_bot.telegram import push
 
         cookie, csrf = self.login()
         self.c.setting('push_health.takaneko', 'uncertain')
@@ -489,7 +489,7 @@ class WebServiceTests(unittest.TestCase):
         provider.assert_not_called()
 
     def test_refresh_token_form_is_script_free_and_rejects_stale_or_invalid_values(self):
-        from media_bot import push
+        from media_bot.telegram import push
 
         cookie, csrf = self.login()
         self.enterContext(patch.object(push, 'providers', return_value={'takaneko': {}}))
@@ -520,7 +520,7 @@ class WebServiceTests(unittest.TestCase):
         provider.assert_not_called()
 
     def test_fanclub_connection_checks_only_saved_session_and_reports_fixed_result(self):
-        from media_bot import push
+        from media_bot.telegram import push
 
         entry = {'uid': 2500, 'control': '/fixture/provider.sock'}
         self.enterContext(patch.object(push, 'providers', return_value={'takaneko': entry}))
@@ -566,7 +566,8 @@ class WebServiceTests(unittest.TestCase):
         self.assertNotIn('Connected. The saved login', page)
 
     def test_error_log_is_authenticated_read_only_and_has_no_provider_dependency(self):
-        from media_bot import error_log, push
+        from media_bot import error_log
+        from media_bot.telegram import push
 
         provider = self.enterContext(patch.object(push, 'control'))
         entries = [
@@ -755,7 +756,7 @@ class WebServiceTests(unittest.TestCase):
             self.assertEqual([key for key, value in features.snapshot(db).items() if not value], ['translation'])
 
     def test_fanclub_switch_reflects_and_updates_provider_state(self):
-        from media_bot import push
+        from media_bot.telegram import push
         entry = {'control': '/run/test-provider.sock', 'uid': 2000}
         self.enterContext(patch.object(push, 'providers', return_value={'takaneko': entry}))
         control = self.enterContext(patch.object(push, 'control'))
@@ -789,7 +790,7 @@ class WebServiceTests(unittest.TestCase):
             self.assertEqual(self.request('features', cookie=cookie, form=form)[0], 503)
 
     def test_login_access_pools_api_and_subscriptions(self):
-        from media_bot import access
+        from media_bot.telegram import access
         self.assertEqual(self.request('users')[0],303)
         member = access.observe({'id':405,'first_name':'A & B'})
         self.assertEqual(member['state'],'pending')

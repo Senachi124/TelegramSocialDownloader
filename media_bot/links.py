@@ -8,7 +8,8 @@ import stat
 import threading
 import time
 from urllib.parse import quote, urlsplit
-from . import access, config, core as c, limits
+from . import config, core as c, limits
+from .telegram import access
 
 
 def configuration():

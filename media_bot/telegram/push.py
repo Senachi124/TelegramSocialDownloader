@@ -10,7 +10,8 @@ import time
 
 import requests
 
-from . import access, core, error_log, limits, push_socket
+from .. import core, error_log, limits, push_socket
+from . import access
 
 
 def providers():
@@ -83,7 +84,7 @@ def report_health(slug, code):
 
 
 def dispatch(entry, request, fd, send=None, slug=None):
-    from .processing.telegram_api import telegram, TelegramError, InvalidTelegramResponse
+    from .api import telegram, TelegramError, InvalidTelegramResponse
     if request.get('op') == 'health' and fd is None and slug:
         return report_health(slug, request.get('status'))
     if request.get('op') == 'limits' and fd is None:
@@ -165,7 +166,7 @@ def dispatch(entry, request, fd, send=None, slug=None):
 
 
 def web_panel(hidden, test_result=None):
-    from .admin import fanclub_session, views as layout
+    from ..admin import fanclub_session, views as layout
 
     configured = providers()
     if not configured:
@@ -234,7 +235,7 @@ def web_post(form):
     if form.get('action') == 'set_session':
         if entry is None or form.get('provider') != 'takaneko':
             raise ValueError('Unknown session provider')
-        from .admin import fanclub_session
+        from ..admin import fanclub_session
         fanclub_session.save_refresh_token(entry, form)
         return
     if form.get('action'):

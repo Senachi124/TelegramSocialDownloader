@@ -8,7 +8,9 @@ import unittest
 from unittest.mock import patch
 
 with tempfile.TemporaryDirectory() as bootstrap, patch.dict(os.environ, {'MEDIA_BOT_DATA': bootstrap}):
-    from media_bot import accounts, broker, core, login_health, worker
+    from media_bot import accounts, broker, core, login_health
+from media_bot.platforms import worker
+from media_bot.telegram import polling
 from media_bot.browser import client as profile_client, jobs as profile_jobs, ownership as profile_ownership, profiles as browser_profiles
 
 
@@ -158,7 +160,7 @@ class ProfileBindingTests(unittest.TestCase):
             db.execute("UPDATE jobs SET state='paused',message='disk issue' WHERE id='manual'")
             db.execute("UPDATE jobs SET created=created-1900 WHERE id='expired'")
             db.execute("INSERT INTO files(job,state) VALUES ('uncertain','uncertain')")
-        with patch.object(worker, 'status'), patch.object(worker, 'capture') as capture:
+        with patch.object(polling, 'status'), patch.object(worker, 'capture') as capture:
             self.assertFalse(worker.download(dict(core.job_by_id('single'))))
             worker.process_batch(dict(core.job_by_id('batch')))
             capture.assert_not_called()
@@ -190,14 +192,14 @@ class ProfileBindingTests(unittest.TestCase):
         def late(*args):
             self.choose(key)
             return {'files': [{'path': 'stale'}]}
-        with patch.object(worker, 'status'), patch.object(worker, 'disk_ok'), patch.object(worker, 'capture', side_effect=late):
+        with patch.object(polling, 'status'), patch.object(worker, 'disk_ok'), patch.object(worker, 'capture', side_effect=late):
             self.assertFalse(worker.download(dict(core.job_by_id('inflight'))))
         with core.db() as db:
             self.assertFalse(db.execute("SELECT 1 FROM files WHERE job='inflight'").fetchone())
         self.assertEqual(core.job_by_id('inflight')['message'], accounts.BROWSER_WAIT)
         old = {'id': key, 'revision': 1, 'cookies': {'sessionid': 'fixture'}}
         self.edit('restore-cookies', id=key, revision=2)
-        with patch.object(worker, 'status'):
+        with patch.object(polling, 'status'):
             self.assertFalse(worker._accept_capture(core.job_by_id('inflight'), old, {}))
 
     def test_failed_switch_diagnostic_is_bound_to_its_request(self):

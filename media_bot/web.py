@@ -106,7 +106,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             elif route=='features':
                 body = feature_controls.panel(hidden)
             elif route=='subscriptions':
-                from . import push
+                from .telegram import push
                 result = fanclub_session.read_result(cookies.get('mb_fc_test', ''), signed_in['csrf'])
                 body = push.web_panel(hidden, result)
             elif route=='errors':

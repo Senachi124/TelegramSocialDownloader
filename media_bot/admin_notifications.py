@@ -202,7 +202,7 @@ def tick(send, now=None):
         db.execute("UPDATE admin_alert_queue SET state='uncertain',attempts=attempts+1 WHERE id=?",(alert['id'],))
     message = MESSAGES.get(alert['reason'], MESSAGES['previous'])
     if alert['platform'] in ('push', 'push_provider'):
-        from .push import HEALTH
+        from .telegram.push import HEALTH
         message = 'Push · ' + HEALTH.get(alert['reason'], MESSAGES['previous'])
     elif alert['platform'] == 'instagram' and alert['reason'] == 'rate_limit':
         message = 'Instagram · ' + instagram_limit_message('unknown', 'en') + '.'

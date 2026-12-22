@@ -3,7 +3,8 @@ from functools import lru_cache
 import hashlib
 import json
 
-from . import bot_ui, core as c
+from .. import core as c
+from . import bot_ui
 
 
 @lru_cache(maxsize=128)

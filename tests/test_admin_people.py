@@ -5,7 +5,8 @@ import unittest
 from unittest.mock import patch
 
 with TemporaryDirectory() as bootstrap, patch.dict(os.environ, {'MEDIA_BOT_DATA': bootstrap}):
-    from media_bot import core, push
+    from media_bot import core
+    from media_bot.telegram import push
     from media_bot.admin import views
 
 

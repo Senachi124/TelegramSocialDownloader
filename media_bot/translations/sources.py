@@ -1,5 +1,5 @@
 """Select eligible text and image sources from Telegram replies."""
-from .. import command_reply
+from ..telegram import command_reply
 
 DOCUMENT_TYPES = {'image/jpeg', 'image/png', 'image/webp'}
 

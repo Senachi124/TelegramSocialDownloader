@@ -139,3 +139,7 @@ python -m unittest discover -s tests
 ```
 
 GitHub Actions tests pull requests and pushes to main. A matching version tag such as `v1.0.0` runs the suite and publishes the wheel and source distribution as GitHub Release assets.
+
+### License
+
+This project is licensed under the **MIT + NO CLAUDE License (MITNC-1.0)** (`SPDX-License-Identifier: LicenseRef-MITNC-1.0`). See [LICENSE](LICENSE) for the full text. Upstream Instaloader MIT notice is retained in [INSTAGRAM-WEB-NOTICE.txt](INSTAGRAM-WEB-NOTICE.txt).

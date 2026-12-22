@@ -4,7 +4,8 @@ import logging
 import sqlite3
 import time
 
-from . import core, profile_protocol
+from . import core
+from .browser import protocol as profile_protocol
 
 
 PLATFORMS = ('instagram', 'youtube')
@@ -169,10 +170,10 @@ def _probe(row, diagnostic):
     if until > time.time() or frozen() or not core.get_setting('enabled', False) or not features.download_enabled(platform):
         return 'deferred', None if platform == 'instagram' else until
     if profile:
-        from . import profile_jobs
+        from .browser import jobs as profile_jobs
         return profile_jobs.probe(row, account, diagnostic)
     from . import account_usage
-    from .youtube_maintenance import run
+    from .platforms.youtube.maintenance import run
     counts = run(row['account_id'], row['revision'])
     if counts.get('updated') or counts.get('unchanged'):
         account_usage.record(platform, account['id'], 'signin_check', 'verified',
@@ -222,7 +223,7 @@ def run_next():
             if next_retry is None:
                 # Bind the check to the Instagram pause still in force at commit.
                 # A busy viewer supplies its own numeric retry and stays independent.
-                from .instagram.limits import active_cooldown
+                from .platforms.instagram.limits import active_cooldown
                 next_retry = active_cooldown(db)[0]
             db.execute("""UPDATE account_check_requests
                          SET state=?, finished_at=?, retry_at=MAX(retry_at,?), profile_diagnostic=?
@@ -233,7 +234,7 @@ def run_next():
 
 
 def run_requests(stop):
-    from . import profile_ownership
+    from .browser import ownership as profile_ownership
     while not stop.is_set():
         try:
             profile_ownership.reset_next()

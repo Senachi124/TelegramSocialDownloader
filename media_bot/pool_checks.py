@@ -11,10 +11,11 @@ from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
-from . import account_usage, accounts, core as c, features, storage, video
-from .instagram.limits import result_reason
-from .instagram.limit_messages import describe as instagram_limit_message
-from .profile_messages import youtube_profile_media_error
+from . import account_usage, accounts, core as c, features, storage
+from .platforms.common import video
+from .platforms.instagram.limits import result_reason
+from .platforms.instagram.limit_messages import describe as instagram_limit_message
+from .browser.messages import youtube_profile_media_error
 
 
 FORM_ERRORS = {
@@ -339,7 +340,7 @@ def _run(check):
             else:
                 method_tag = 'Cookies · 未能核實登入'
             if state == 'passed':
-                from . import bilibili
+                from .platforms import bilibili
                 details = bilibili.format_details(result.get('selected_format') or {})
                 if details:
                     method_tag += ' · ' + details

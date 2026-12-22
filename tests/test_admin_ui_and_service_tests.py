@@ -51,7 +51,7 @@ class AdminUIAndCoreServiceTests(unittest.TestCase):
                  account_allocatable=True, account_generation='1' * 32)
         ]}))
         with patch.dict(os.environ, {'MEDIA_BOT_MAINTENANCE_PROFILES': str(registry)}):
-            from media_bot import browser_profiles, profile_ownership
+            from media_bot.browser import ownership as profile_ownership, profiles as browser_profiles
             accounts.normalize(data)
             profile_ownership.reconcile(data, browser_profiles.configured())
             created = accounts.edit(

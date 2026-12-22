@@ -7,7 +7,7 @@ import time
 
 from .. import command_reply, core as c, features
 from .image_cache import MAX_IMAGE_BYTES
-from ..video import VIDEO_DEMUXERS
+from ..platforms.common.video import VIDEO_DEMUXERS
 
 
 TTL = 24 * 60 * 60

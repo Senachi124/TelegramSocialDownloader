@@ -3,7 +3,8 @@ import json
 from pathlib import Path
 import sys
 from yt_dlp import YoutubeDL
-from media_bot import download_size,media_preferences
+from media_bot import download_size
+from media_bot.platforms.common import media_preferences
 
 
 def run(payload):
@@ -22,7 +23,7 @@ def run(payload):
             download_size.check(sum(float(f.get('filesize') or 0) for f in info.get('requested_formats') or [info]))
             return super().process_info(info)
         def dl(self,name,info,subtitle=False,test=False):
-            from media_bot.yt_runner import _prepare_partial
+            from media_bot.platforms.common.yt_runner import _prepare_partial
             path=Path(name).resolve()
             if not path.is_relative_to(output.parent.resolve()) or Path(name).is_symlink():raise ValueError('Invalid output path')
             download_size.check(info.get('filesize'))

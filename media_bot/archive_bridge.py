@@ -13,10 +13,11 @@ import sys
 import threading
 import time
 
-from . import account_usage, accounts, core as c, local_socket, login_health, profile_client, profile_protocol as wire
-from .instagram import limits as instagram_limits
-from .instagram.archive_common import ARCHIVE_SCOPES, valid_target_handle, valid_username
-from .instagram.limit_messages import describe as instagram_limit_message
+from . import account_usage, accounts, core as c, local_socket, login_health
+from .browser import client as profile_client, protocol as wire
+from .platforms.instagram import limits as instagram_limits
+from .platforms.instagram.archive_common import ARCHIVE_SCOPES, valid_target_handle, valid_username
+from .platforms.instagram.limit_messages import describe as instagram_limit_message
 
 
 ARCHIVE_LOCK = threading.Lock()
@@ -156,7 +157,7 @@ def _run_cookie_archive(credential, req, client_sock, client_stream):
     parent_sock, child_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
     env = dict(os.environ, ARCHIVE_EVENT_FD=str(child_sock.fileno()))
     proc = subprocess.Popen(
-        [sys.executable, '-m', 'media_bot.instagram.archive_runner'],
+        [sys.executable, '-m', 'media_bot.platforms.instagram.archive_runner'],
         stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,

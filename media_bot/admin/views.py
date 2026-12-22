@@ -6,8 +6,9 @@ from html import escape
 from importlib.resources import files
 from urllib.parse import urlencode
 
-from .. import __version__, account_usage, accounts, browser_profiles, core as c, error_log, pool_checks
-from ..instagram.limit_messages import describe as instagram_limit_message
+from .. import __version__, account_usage, accounts, core as c, error_log, pool_checks
+from ..browser import profiles as browser_profiles
+from ..platforms.instagram.limit_messages import describe as instagram_limit_message
 from . import account_maintenance
 from .actions import accounts_path
 
@@ -300,7 +301,7 @@ _SWITCH_RESULT = {
 
 
 def _verification_details(check):
-    from .. import profile_protocol
+    from ..browser import protocol as profile_protocol
 
     diagnostic = profile_protocol.capture_diagnostic(check.get('profile_diagnostic')).get('profile_diagnostic', {})
     if not diagnostic or diagnostic['stage'] == 'complete':
@@ -502,7 +503,7 @@ def _account_usage_section(usage):
 
 
 def _active_bilibili_qr():
-    from .. import bilibili
+    from ..platforms import bilibili
 
     sess = c.get_setting('bilibili_qr_session')
     if not isinstance(sess, dict):
@@ -517,7 +518,8 @@ def _active_bilibili_qr():
 
 
 def _bilibili_qr_panel(hidden, qr_session, *, account_id='', account_label=''):
-    from .. import bilibili, qr_svg
+    from ..platforms import bilibili
+    from ..platforms.bilibili import qr_svg
 
     fields = hidden + hidden_field('id', account_id)
     active = qr_session and str(qr_session.get('account_id') or '') == account_id

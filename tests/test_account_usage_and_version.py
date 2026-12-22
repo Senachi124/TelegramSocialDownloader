@@ -6,7 +6,8 @@ import unittest
 from unittest.mock import patch
 
 from test_runtime import _TEST_ROOT
-from media_bot import __version__, account_usage, core, features, pool_checks, profile_jobs, worker
+from media_bot import __version__, account_usage, core, features, pool_checks, worker
+from media_bot.browser import jobs as profile_jobs
 from media_bot.admin import views
 
 
@@ -168,7 +169,7 @@ class AccountUsageAndVersionTests(unittest.TestCase):
             'last_result_at': 0,
         }
         diagnostic = {}
-        with patch('media_bot.profile_client.check', return_value={
+        with patch('media_bot.browser.client.check', return_value={
             'state': 'unknown',
             'profile_diagnostic': {'stage': 'account_verification', 'reason': 'identity_redirect',
                                    'http_status': 302, 'redirect': 'same_origin'},

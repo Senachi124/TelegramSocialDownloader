@@ -15,13 +15,16 @@ import threading
 import time
 from zoneinfo import ZoneInfo
 from . import core as c
-from . import access,account_usage,ask,tiktok,video,inbox,accounts,twitter,threads,pool_checks,bilibili
-from . import error_log,features,links,group_download,group_menu,limits,profile_jobs,storage,archive_bridge
-from .instagram import limits as instagram_limits
-from .instagram.limit_messages import describe as instagram_limit_message
+from . import access,account_usage,ask,inbox,accounts,pool_checks
+from .platforms import bilibili,threads,tiktok,twitter
+from .platforms.common import video
+from . import error_log,features,links,group_download,group_menu,limits,storage,archive_bridge
+from .browser import jobs as profile_jobs
+from .platforms.instagram import limits as instagram_limits
+from .platforms.instagram.limit_messages import describe as instagram_limit_message
 from .translations import commands as translation
-from .processing import capture as capture_process
-from .processing.capture import CaptureStorageError, CaptureTimeout, disk_ok
+from .platforms.common import capture as capture_process
+from .platforms.common.capture import CaptureStorageError, CaptureTimeout, disk_ok
 from .processing.delivery import send_files
 from .processing.telegram_api import TelegramError, _local_file_payload, _transport, telegram
 
@@ -408,7 +411,7 @@ def _login_message(label, credential):
 def _profile_failure(platform, result):
     reason = result.get('failure')
     if platform == 'youtube':
-        from .profile_messages import youtube_profile_media_error
+        from .browser.messages import youtube_profile_media_error
         message = youtube_profile_media_error(result)
         if message:
             return message
@@ -539,7 +542,7 @@ def download(job):
     if platform=='threads' and result['code']:reason=threads.failure_message(result.get('failure'))
     if platform=='bilibili' and result['code']:reason=bilibili.failure_message(result.get('failure'))
     if platform=='youtube' and result['code']:
-        from .yt_runner import youtube_failure_message
+        from .platforms.common.yt_runner import youtube_failure_message
         reason=youtube_failure_message(result.get('failure'))
     if job.get('browser_profile'):
         reason = _profile_failure(platform, result) or reason
@@ -676,7 +679,7 @@ def process_batch(job):
         elif result.get('no_media'):reason='此貼文沒有圖片或影片'
         elif platform=='bilibili' and result['code']:reason=bilibili.failure_message(result.get('failure'))
         elif platform=='youtube' and result['code']:
-            from .yt_runner import youtube_failure_message
+            from .platforms.common.yt_runner import youtube_failure_message
             reason=youtube_failure_message(result.get('failure'))
         elif result['code']:
             reason=(tiktok.failure_message(result.get('failure'),item['mode']) if platform=='tiktok' else twitter.failure_message(result.get('failure')) if platform=='twitter' else threads.failure_message(result.get('failure')) if platform=='threads' else label+' 擷取失敗；請檢查網址或平台限制')

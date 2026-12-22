@@ -9,7 +9,8 @@ import unittest
 from unittest.mock import patch
 
 from test_runtime import _TEST_ROOT
-from media_bot import bot_ui, core as c, inbox, links, retention, translation_albums
+from media_bot import bot_ui, core as c, inbox, links, retention
+from media_bot.translations import albums as translation_albums
 
 
 class RetentionTests(unittest.TestCase):

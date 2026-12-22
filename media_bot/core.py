@@ -241,7 +241,7 @@ def validate_url(url):
         or p.port not in (None,443) or any(ord(x)<33 for x in url) or len(url)>2048):
         raise ValueError('只接受 Instagram／TikTok／Twitter (X)／Threads／YouTube／Bilibili HTTPS 連結')
     if p.hostname in BILIBILI_HOSTS:
-        from .bilibili import canonical
+        from .platforms.bilibili import canonical
         return canonical(p)
     if p.hostname in YOUTUBE_HOSTS:
         if p.hostname!='youtu.be' and p.path=='/watch':
@@ -262,11 +262,11 @@ def classify(url):
     if p.hostname in YOUTUBE_HOSTS:return 'youtube','post'
     if p.hostname in THREADS_HOSTS:
         if re.fullmatch(r'share/[A-Za-z0-9_-]{1,128}',path):return 'threads','resolve'
-        from .threads import post_id
+        from .platforms.threads import post_id
         post_id(url)
         return 'threads','post'
     if p.hostname in TWITTER_HOSTS:
-        from .twitter import post_id
+        from .platforms.twitter import post_id
         post_id(url)
         return 'twitter','post'
     platform='instagram' if p.hostname.endswith('instagram.com') else 'tiktok'
@@ -295,7 +295,7 @@ def extract_message_urls(message):
 
 def platform_cooldown(platform):
     if platform == 'instagram':
-        from .instagram.limits import active_cooldown
+        from .platforms.instagram.limits import active_cooldown
         return active_cooldown()
     return get_setting(platform + '_cooldown', 0), None
 
@@ -371,13 +371,13 @@ def resolve(url):
                     except Exception:until=time.time()+900
                 until=max(time.time()+900,until)
                 if platform == 'instagram':
-                    from .instagram.limits import extend_cooldown
+                    from .platforms.instagram.limits import extend_cooldown
                     until, _ = extend_cooldown(until, 'http_429')
                 else:
                     setting(platform+'_cooldown',until)
                 raise RateLimited(until, 'http_429', platform)
             if platform=='tiktok' and r.status in (401,403):
-                from .tiktok import failure_message
+                from .platforms.tiktok import failure_message
                 raise ValueError(failure_message('forbidden' if r.status==403 else 'login_required','post'))
             if r.status not in (301,302,303,307,308):raise ValueError('無法解析分享連結，請貼上完整網址')
             url=urljoin(url,r.getheader('Location',''))

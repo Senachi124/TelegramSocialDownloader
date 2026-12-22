@@ -14,7 +14,10 @@ _TEST_ROOT = Path(__file__).resolve().parents[1] / '.test-work'
 _TEST_ROOT.mkdir(exist_ok=True)
 _BOOTSTRAP = tempfile.TemporaryDirectory(prefix='download-import-', dir=_TEST_ROOT)
 with patch.dict(os.environ, {'MEDIA_BOT_DATA': _BOOTSTRAP.name}):
-    from media_bot import core as c,download_size,media_preferences,instagram_quality,gallery_runner,twitter_runner,yt_runner
+    from media_bot import core as c, download_size
+    from media_bot.platforms.common import gallery_runner, media_preferences, yt_runner
+    from media_bot.platforms.instagram import quality as instagram_quality
+    from media_bot.platforms.twitter import runner as twitter_runner
 
 MANIFEST='''<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT10S"><Period>
 <AdaptationSet mimeType="video/mp4" codecs="avc1.640028">
@@ -181,7 +184,7 @@ class DownloadCeilings(unittest.TestCase):
 
     def test_gallery_uses_per_url_image_and_falls_back_to_actual_content(self):
         from gallery_dl import job
-        from media_bot import instagram
+        from media_bot.platforms import instagram
         base='https://www.instagram.com/p/ExamplePost/'
         for index,(url,mode,wanted,notice,content) in enumerate([
                 (base+'?img_index=3','post',[3],False,'post_images'),

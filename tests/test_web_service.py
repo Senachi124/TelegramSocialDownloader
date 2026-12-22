@@ -184,7 +184,7 @@ class WebServiceTests(unittest.TestCase):
         self.assertEqual(self.request('accounts', cookie=owner)[0], 200)
 
     def test_accounts_open_and_verify_only_the_owned_browser_and_retire_it_after_confirmation(self):
-        from media_bot import profile_ownership
+        from media_bot.browser import ownership as profile_ownership
         from media_bot.admin import maintenance_access as access, maintenance_console
 
         registry = self.root / 'profiles.json'
@@ -240,7 +240,7 @@ class WebServiceTests(unittest.TestCase):
         self.assertEqual(access_status(owner, '2' * 32), 403)
         self.assertEqual(access_status(owner, seed), 403)
         self.assertEqual(access_status(owner, current_epoch), 204)
-        with patch('media_bot.profile_jobs.request_update', return_value=True) as check:
+        with patch('media_bot.browser.jobs.request_update', return_value=True) as check:
             route = 'maintenance/verify-profile'
             self.assertEqual(self.request(route, cookie=owner, form=dict(fields, slot='youtube-2'))[0], 400)
             self.assertEqual(self.request(route, cookie=owner, form=dict(fields, revision=0))[0], 409)
@@ -275,7 +275,7 @@ class WebServiceTests(unittest.TestCase):
         fields['revision'] = pool()['items'][0]['revision']
         switch, verify = 'maintenance/use-profile', 'maintenance/verify-profile'
         location = '/bot/accounts?platform=youtube#account-' + row['id']
-        with patch('media_bot.profile_jobs.request_update', return_value=True) as probe:
+        with patch('media_bot.browser.jobs.request_update', return_value=True) as probe:
             self.assertEqual(self.request(verify, cookie=owner, form=fields)[0], 409)
             for route in (switch, verify):
                 self.assertEqual(self.request(route, cookie=paired, form=dict(fields, csrf=access.session(creds)['csrf']))[0], 403)
@@ -347,7 +347,7 @@ class WebServiceTests(unittest.TestCase):
         self.assertEqual(depth, 0)
 
     def test_manual_instagram_limit_is_owner_only_and_shows_the_preserved_deadline(self):
-        from media_bot.instagram import limits
+        from media_bot.platforms.instagram import limits
         owner, csrf = self.login()
         route = 'instagram-pause'
         self.assertEqual(self.request(route, form={'csrf': csrf})[0], 401)
@@ -366,7 +366,7 @@ class WebServiceTests(unittest.TestCase):
         self.assertNotIn('Report HTTP 429', self.request('accounts?platform=youtube&scope=general', cookie=owner)[1])
 
     def test_owner_can_refresh_and_cancel_the_displayed_instagram_cooldown(self):
-        from media_bot.instagram import limits
+        from media_bot.platforms.instagram import limits
 
         owner, csrf = self.login()
         general = 'accounts?platform=instagram&scope=general'

@@ -80,7 +80,7 @@ class ErrorLogTests(unittest.TestCase):
         self.assertIn('not recorded', legacy['message'])
 
     def test_scan_cap_and_legacy_rate_limit_alerts(self):
-        from media_bot.instagram.limit_messages import describe
+        from media_bot.platforms.instagram.limit_messages import describe
         with core.db() as db:
             db.execute("INSERT INTO bot_users(id,state,requested,last_seen) VALUES (42,'owner',0,0)")
             db.execute("""INSERT INTO jobs(id,platform,state,message)
@@ -97,7 +97,7 @@ class ErrorLogTests(unittest.TestCase):
         self.assertIn('not recorded', send.call_args_list[1].args[1]['text'])
 
     def test_partial_scan_cap_preserves_local_cause_with_notice_suffix(self):
-        from media_bot.instagram.limit_messages import describe
+        from media_bot.platforms.instagram.limit_messages import describe
         cap = describe('local_request_budget')
         with core.db() as db:
             for idx, prefix in enumerate(('部分下載成功，已傳送可用內容。', '沒有可傳送的媒體。')):

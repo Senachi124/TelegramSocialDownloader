@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- Begin `1.3.0` package restructuring (Phase 1): remove 15 zero-caller legacy compatibility shims (`batch_ocr`, `ig_cookie_refresh`, `instagram_*`, `threads_runner`, `translation*`, `twitter_runner`, `web_layout`); consolidate isolated browser profile modules under `media_bot.browser` (splitting the 1,441-line `profile_native.py` into `browser/native/{common,instagram,youtube}.py` while keeping thin host systemd entrypoint `media_bot.profile_service`); consolidate all platform adapters and shared runners under `media_bot.platforms` (`common/`, `instagram/`, `bilibili/{client,cookies,extractor,qr_svg}`, `youtube/{bootstrap,cookies,maintenance,session}`, `tiktok/`, `threads/`, `twitter/`); and organize matching tests under `tests/browser/` and `tests/platforms/`.
+
 ## 1.2.8 — 2026-12-22
 
 ### Added

@@ -8,7 +8,8 @@ from html import escape
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from .. import accounts, browser_profiles, core as c, login_health
+from .. import accounts, core as c, login_health
+from ..browser import profiles as browser_profiles
 from . import maintenance_access as access, views
 from .actions import destination, resume_accounts
 
@@ -247,7 +248,7 @@ def post(handler, route, form, cookies, owner, csrf_matches):
             from .actions import edit_account
             edit_account({'action': 'add-pending-profile', 'platform': platform, 'label': form.get('label', '')})
         else:
-            from .. import profile_jobs
+            from ..browser import jobs as profile_jobs
             key = form.get('id', '')
             row = next((item for item in c.rpc(c.SECRET_SOCKET, '/accounts')[platform]['items']
                         if item['id'] == key), None)

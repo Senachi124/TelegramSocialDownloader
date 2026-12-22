@@ -6,7 +6,7 @@ import hmac
 import re
 import secrets
 import time
-from . import browser_profiles, profile_ownership
+from .browser import ownership as profile_ownership, profiles as browser_profiles
 
 PLATFORMS=('instagram','tiktok','twitter','threads','youtube','bilibili')
 DOWNLOAD_PLATFORMS=PLATFORMS
@@ -62,7 +62,8 @@ def _sanitize_bili_profile(raw):
 
 
 def public_summary(data):
-    from . import bilibili, youtube_cookies
+    from .platforms import bilibili
+    from .platforms.youtube import cookies as youtube_cookies
 
     def summarize(platform, account):
         public = {key: account[key] for key in PUBLIC}
@@ -162,7 +163,7 @@ def edit(data,request,parse):
         if pending and (key or raw or not any(slot['platform'] == request['platform'] for slot in browser_profiles.configured().values())):
             raise ValueError('Choose an installed browser platform')
         if request.get('platform') == 'bilibili' and isinstance(request.get('cookies_dict'), dict):
-            from . import bilibili
+            from .platforms import bilibili
             bilibili._session(request['cookies_dict'])
             cookies = dict(request['cookies_dict'])
         else:

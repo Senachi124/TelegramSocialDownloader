@@ -11,7 +11,8 @@ import time
 import tempfile
 from . import api_keys, config, local_socket
 from .core import SECRET_SOCKET
-from . import accounts, browser_profiles, profile_ownership
+from . import accounts
+from .browser import ownership as profile_ownership, profiles as browser_profiles
 from .translations import image_cache as translation_cache
 
 def secret_dir():
@@ -46,15 +47,15 @@ def private_write(name, data):
 def parse_cookies(text,domain_name='tiktok.com'):
     if len(text)>131072 or '\x00' in text:raise ValueError('Cookie 太長或格式無效')
     if domain_name=='bilibili.com':
-        from .bilibili import parse_cookies as parse
+        from .platforms.bilibili import parse_cookies as parse
         return parse(text)
     if domain_name=='youtube.com':
-        from .youtube_cookies import parse
+        from .platforms.youtube.cookies import parse
         return parse(text)
     if domain_name in ('threads.com','threads.net'):
         return parse_threads_cookies(text)
     if domain_name in ('twitter.com','x.com'):
-        from .twitter import parse_cookies
+        from .platforms.twitter import parse_cookies
         return parse_cookies(text)
     result={}
     if '\t' in text:
@@ -255,7 +256,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     save(old)
                 return self.reply({'recovered': item is not None})
             if self.path.startswith('/youtube-refresh/'):
-                from . import youtube_cookies
+                from .platforms.youtube import cookies as youtube_cookies
                 if self.path.endswith('/snapshot'):
                     return self.reply(youtube_cookies.refresh_snapshot(old, p))
                 result = youtube_cookies.apply_refresh(old, p)

@@ -8,9 +8,10 @@ import unittest
 from unittest.mock import patch
 
 with tempfile.TemporaryDirectory() as bootstrap, patch.dict(os.environ, {'MEDIA_BOT_DATA': bootstrap}):
-    from media_bot import accounts, broker, core, login_health, youtube_cookies, youtube_maintenance
+    from media_bot import accounts, broker, core, login_health
+    from media_bot.platforms.youtube import cookies as youtube_cookies, maintenance as youtube_maintenance
     from media_bot.admin import account_maintenance as ui
-    from media_bot.instagram import maintenance as instagram_maintenance
+    from media_bot.platforms.instagram import maintenance as instagram_maintenance
 
 
 class AccountMaintenanceTests(unittest.TestCase):
@@ -49,7 +50,7 @@ class AccountMaintenanceTests(unittest.TestCase):
         self.assertNotIn('<form', html)
 
     def test_browser_bind_replaces_cookie_only_after_cas_and_keeps_slots_unique(self):
-        from media_bot import browser_profiles
+        from media_bot.browser import profiles as browser_profiles
         registry = core.DATA / 'profiles.json'
         registry.write_text(json.dumps({'profiles': [
             {'id': 'instagram', 'platform': 'instagram', 'label': 'Main', 'account_allocatable': True, 'account_generation': '1'*32},

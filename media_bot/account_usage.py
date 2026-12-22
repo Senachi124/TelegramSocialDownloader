@@ -10,9 +10,10 @@ import sqlite3
 import time
 from zoneinfo import ZoneInfo
 
-from . import accounts, browser_profiles, core
-from .instagram import limits as instagram_limits
-from .instagram.limit_messages import describe as instagram_limit_message
+from . import accounts, core
+from .browser import profiles as browser_profiles
+from .platforms.instagram import limits as instagram_limits
+from .platforms.instagram.limit_messages import describe as instagram_limit_message
 
 
 HKT = ZoneInfo('Asia/Hong_Kong')

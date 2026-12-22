@@ -1,8 +1,8 @@
 """Run the enabled platform session checks independently and report only status counts."""
 import json
 
-from . import youtube_maintenance
-from .instagram import maintenance as instagram_maintenance
+from .platforms.youtube import maintenance as youtube_maintenance
+from .platforms.instagram import maintenance as instagram_maintenance
 
 
 def main():

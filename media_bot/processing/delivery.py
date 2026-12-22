@@ -10,7 +10,8 @@ import time
 
 import requests
 
-from .. import core as c, error_log, limits, links, video
+from .. import core as c, error_log, limits, links
+from ..platforms.common import video
 from ..translations import albums as translation_albums
 from .telegram_api import AmbiguousAlbumError, InvalidTelegramResponse, TelegramError
 

@@ -7,7 +7,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from . import core
-from .instagram.limit_messages import describe as instagram_limit_message
+from .platforms.instagram.limit_messages import describe as instagram_limit_message
 
 LIMIT = 100
 HKT = ZoneInfo('Asia/Hong_Kong')

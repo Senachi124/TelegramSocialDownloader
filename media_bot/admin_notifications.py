@@ -5,7 +5,7 @@ import threading
 import time
 
 from . import core as c, error_log
-from .instagram.limit_messages import describe as instagram_limit_message
+from .platforms.instagram.limit_messages import describe as instagram_limit_message
 
 INTERVAL = 5
 RESERVE = 5 * 1024 ** 3

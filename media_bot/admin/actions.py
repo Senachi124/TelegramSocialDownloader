@@ -195,10 +195,10 @@ def manage(route, form):
             raise FormError('Supply negative numeric Telegram group IDs.')
         c.setting('translation_groups',list(dict.fromkeys(map(int,values))))
     elif route=='instagram-pause':
-        from ..instagram.limits import pause_after_browser_limit
+        from ..platforms.instagram.limits import pause_after_browser_limit
         pause_after_browser_limit()
     elif route=='instagram-cancel-cooldown':
-        from ..instagram.limits import clear_cooldown
+        from ..platforms.instagram.limits import clear_cooldown
         try:
             cleared = clear_cooldown(form.get('until', ''))
         except ValueError:
@@ -206,7 +206,7 @@ def manage(route, form):
         if not cleared:
             raise FormConflict('The cooldown changed. Return to Instagram settings to see its current status.')
     elif route=='bilibili-cancel-cooldown':
-        from .. import bilibili
+        from ..platforms import bilibili
         try:
             cleared = bilibili.clear_cooldown(form.get('until', ''))
         except ValueError:
@@ -214,7 +214,8 @@ def manage(route, form):
         if not cleared:
             raise FormConflict('The cooldown changed. Return to Bilibili settings to see its current status.')
     elif route=='bilibili-verify-account':
-        from .. import account_usage, bilibili
+        from .. import account_usage
+        from ..platforms import bilibili
         account_id = (form.get('id') or '').strip()
         if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', account_id):
             raise FormError('Select a Bilibili account to verify.')
@@ -247,7 +248,8 @@ def manage(route, form):
         account_usage.record('bilibili', account_id, 'signin_check', 'verified',
                              mode='cookie_check', method='cookies', detail=detail)
     elif route=='bilibili-qr':
-        from .. import account_usage, bilibili
+        from .. import account_usage
+        from ..platforms import bilibili
         qr_action = (form.get('action') or '').strip()
         if qr_action == 'cancel':
             c.setting('bilibili_qr_session', None)
@@ -336,7 +338,7 @@ def manage(route, form):
         if payload['action'] in ('restore-cookies', 'use-imported-cookies'):
             if payload['platform'] not in ('instagram', 'youtube') or not payload['id'] or 'revision' not in payload:
                 raise FormError('Reload this account before choosing its saved cookies.')
-            from .. import profile_jobs
+            from ..browser import jobs as profile_jobs
             try:
                 restored = edit_account({key: payload[key] for key in ('platform', 'action', 'id', 'revision')})
             except ValueError as exc:
@@ -370,7 +372,7 @@ def manage(route, form):
             account_usage.purge(payload['platform'], payload['id'])
         if payload['action'] in ('save','enable','primary'):
             if form.get('platform') == 'bilibili' and payload['action'] in ('save', 'enable'):
-                from .. import bilibili
+                from ..platforms import bilibili
                 bilibili.clear_cooldown()
             resume_accounts(form['platform'],result.get('id',''))
     elif route.startswith('pool-check/'):

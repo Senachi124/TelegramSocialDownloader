@@ -7,7 +7,7 @@ import time
 from zoneinfo import ZoneInfo
 
 from . import core as c, access, accounts, limits
-from .instagram.limit_messages import describe as instagram_limit_message
+from .platforms.instagram.limit_messages import describe as instagram_limit_message
 
 SHORT_DESCRIPTION = '下載 Instagram、TikTok、X、Threads、YouTube 和 Bilibili 的圖片與影片。貼上連結即可開始，支援混合平台批次下載。'
 DESCRIPTION = ('把社群連結傳給我，即可下載圖片與影片。\n\n'

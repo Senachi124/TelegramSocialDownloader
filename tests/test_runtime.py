@@ -83,7 +83,7 @@ class RuntimeTests(unittest.TestCase):
     def test_youtube_runner_delivers_only_final_file_and_reserves_youtube_quota(self):
         import json
         from io import StringIO
-        from media_bot import gallery_runner, yt_runner
+        from media_bot.platforms.common import gallery_runner, yt_runner
         url = 'https://www.youtube.com/watch?v=Abc123_X-yZ'
         final = self.root / 'Abc123_X-yZ_00_.mp4'
         def extract(downloader, url, **kwargs):
@@ -110,7 +110,7 @@ class RuntimeTests(unittest.TestCase):
                              ['youtube'])
 
     def test_youtube_http_429_sets_only_youtube_cooldown(self):
-        from media_bot import yt_runner
+        from media_bot.platforms.common import yt_runner
         response = Mock(status=429, headers={'Retry-After': '1200'})
         def extract(downloader, url, **kwargs):
             downloader.urlopen(url)
@@ -405,7 +405,7 @@ class RuntimeTests(unittest.TestCase):
                 self.assertIn(english, message)
 
     def test_saved_instagram_cooldown_reports_verified_or_missing_reason_without_a_request(self):
-        from media_bot.instagram.limits import extend_cooldown
+        from media_bot.platforms.instagram.limits import extend_cooldown
         until = time.time() + 900
         c.setting('instagram_cooldown', until)
         for index, reason in enumerate(('原因未記錄', 'HTTP 429')):

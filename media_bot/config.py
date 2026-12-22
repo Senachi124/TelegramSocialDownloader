@@ -70,7 +70,7 @@ def token():
 
 def cookies(platform):
     if platform == 'bilibili':
-        from .bilibili import parse_cookies
+        from .platforms.bilibili import parse_cookies
         raw = _read_external('BILIBILI_COOKIES_FILE', optional=True)
         if raw is None:return {}
         try:return parse_cookies(raw)
@@ -78,7 +78,7 @@ def cookies(platform):
     if platform == 'youtube':
         raw = _read_external('YOUTUBE_COOKIES_FILE', optional=True)
         if raw is None:return {}
-        from .youtube_cookies import parse
+        from .platforms.youtube.cookies import parse
         try:return parse(raw)
         except ValueError:raise ConfigurationError('YOUTUBE_COOKIES_FILE requires valid Netscape cookies') from None
     if platform not in _FILES:

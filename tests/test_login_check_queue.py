@@ -7,8 +7,9 @@ import unittest
 from unittest.mock import patch
 
 with tempfile.TemporaryDirectory() as bootstrap, patch.dict(os.environ, {'MEDIA_BOT_DATA': bootstrap}):
-    from media_bot import core, login_health as checks, youtube_maintenance
-    from media_bot.instagram import maintenance as instagram_maintenance
+    from media_bot import core, login_health as checks
+    from media_bot.platforms.youtube import maintenance as youtube_maintenance
+    from media_bot.platforms.instagram import maintenance as instagram_maintenance
 
 
 class CheckQueueTests(unittest.TestCase):
@@ -157,7 +158,7 @@ class CheckQueueTests(unittest.TestCase):
             self.assertEqual(probe.call_count, 3)
 
     def test_cancellation_during_a_browser_check_keeps_only_the_account_minimum(self):
-        from media_bot.instagram import limits
+        from media_bot.platforms.instagram import limits
 
         key = ('instagram', 'selected')
         self.add(*key).update(browser_profile='instagram-5', cookie_set=False)

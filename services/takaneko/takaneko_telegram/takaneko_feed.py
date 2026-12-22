@@ -357,7 +357,7 @@ def enabled_for(delivery):
 
 def send_part(delivery,part,send):
     from .transport import TelegramError
-    from media_bot import video
+    from media_bot.platforms.common import video
     data={'chat_id':delivery['user_id']}
     if part['kind']=='text':
         return send('sendMessage',{**data,'text':part['html'],'parse_mode':'HTML','link_preview_options':{'is_disabled':True}})

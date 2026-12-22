@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 from ..accounts import usage as account_usage, pool as accounts, pool_checks
 from ..bridges import archive_bridge
 from .. import core as c
-from ..core import error_log, features, limits, links, storage
+from ..core import error_log, features, limits, links, notifications, storage
 from ..browser import jobs as profile_jobs
 from ..telegram import access, group_menu, inbox, polling, preferences
 from ..telegram.api import TelegramError
@@ -100,6 +100,7 @@ def _select_account(job, platform):
 
 def _pause_for_browser(job, account_id):
     job['account_id'] = account_id
+    notifications.record_context(job, stage='account', message=accounts.BROWSER_WAIT)
     polling.transition(job, accounts.BROWSER_WAIT, state='paused', account_id=account_id)
 
 
@@ -107,6 +108,8 @@ def _accept_capture(job, credential, result):
     platform = job['platform']
     if platform == 'bilibili':
         if credential is None and c.rpc(c.SECRET_SOCKET, '/accounts')[platform]['items'] != []:
+            notifications.record_context(job, stage='download', credential=credential, result=result,
+                                         message='Bilibili 帳號設定已變更，請重試。')
             polling.transition(job, 'Bilibili 帳號設定已變更，請重試。', state='paused')
             return False
         if result.get('code') == 0 and (
@@ -134,6 +137,8 @@ def _accept_capture(job, credential, result):
                 revision += 1
             if item['revision'] == revision:
                 return True
+    notifications.record_context(job, stage='download', credential=credential, result=result,
+                                 message='Download sign-in method or account changed. Retry the job.')
     polling.transition(job, 'Download sign-in method or account changed. Retry the job.', state='paused')
     return False
 
@@ -258,7 +263,9 @@ def download(job):
         _pause_for_browser(job, credential['waiting_account'])
         return False
     if credential is not None and not (cookies or job.get('browser_profile')):
-        polling.transition(job, label + ' 帳號池沒有可用的登入資料，請管理員更新或啟用已綁定帳號', state='paused')
+        msg = label + ' 帳號池沒有可用的登入資料，請管理員更新或啟用已綁定帳號'
+        notifications.record_context(job, stage='account', credential=credential, message=msg)
+        polling.transition(job, msg, state='paused')
         return False
     disk_ok()
     polling.status(job, _capture_status(platform, label, cookies))
@@ -275,7 +282,9 @@ def download(job):
     if _defer_capture(job, result):
         return False
     if platform in ('instagram', 'twitter', 'threads', 'youtube', 'bilibili') and credential is not None and result['auth_required']:
-        polling.transition(job, _login_message(label, credential), state='paused')
+        msg = _login_message(label, credential)
+        notifications.record_context(job, stage='download', credential=credential, result=result, message=msg)
+        polling.transition(job, msg, state='paused')
         return False
     add_files(job, result['files'])
     reason = tiktok.failure_message(result.get('failure'), job['mode']) if platform == 'tiktok' and result['code'] else ''
@@ -300,8 +309,12 @@ def download(job):
         polling.transition(job, '此 ' + label + ' 貼文沒有圖片或影片', state='completed', delivered=time.time())
         return False
     if result['code'] and not result['files']:
-        polling.transition(job, reason or label + ' 擷取失敗；請檢查 Cookie、網址或平台限制', state='failed')
+        msg = reason or label + ' 擷取失敗；請檢查 Cookie、網址或平台限制'
+        notifications.record_context(job, stage='download', credential=credential, result=result, message=msg)
+        polling.transition(job, msg, state='failed')
         return False
+    if result['code']:
+        notifications.record_context(job, stage='download', credential=credential, result=result, message=reason)
     c.setting('partial:' + job['id'], bool(result['code']))
     c.setting('partial_reason:' + job['id'], reason)
     return True
@@ -436,26 +449,34 @@ def process_batch(job):
             return
         if credential is not None and not (cookies or job.get('browser_profile')):
             if platform in accounts.OPTIONAL_POOLS:
-                polling.transition(job, label + ' 此工作帳號不可用，請更新或啟用已綁定帳號', state='paused')
+                msg = label + ' 此工作帳號不可用，請更新或啟用已綁定帳號'
+                notifications.record_context(job, stage='batch', credential=credential, item=item, message=msg)
+                polling.transition(job, msg, state='paused')
                 return
             raise ValueError(label + ' 帳號池沒有可用 Cookie，請管理員更新')
         try:
             disk_ok()
         except ValueError as error:
+            notifications.record_context(job, stage='batch', credential=credential, item=item, error=error, message=str(error))
             polling.transition(job, str(error), state='paused')
             return
-        except OSError:
+        except OSError as error:
+            notifications.record_context(job, stage='batch', credential=credential, item=item, error=error,
+                                         message='媒體儲存空間不可用，已保留工作待恢復')
             polling.transition(job, '媒體儲存空間不可用，已保留工作待恢復', state='paused')
             return
         polling.status(job, _capture_status(platform, label, cookies))
         capture_job = dict(job, url=item['url'], platform=platform, mode=item['mode'], _batch_position=item['position'])
         try:
             result = capture(capture_job, cookies)
-        except OSError:
+        except OSError as error:
+            notifications.record_context(job, stage='batch', credential=credential, item=item, error=error,
+                                         message='媒體儲存空間不可用，已保留工作待恢復')
             polling.transition(job, '媒體儲存空間不可用，已保留工作待恢復', state='paused')
             return
         except ValueError as error:
             if isinstance(error, (CaptureTimeout, CaptureStorageError)) or str(error) == '下載逾時或磁碟空間不足，已保留檔案':
+                notifications.record_context(job, stage='batch', credential=credential, item=item, error=error, message=str(error))
                 polling.transition(job, str(error), state='paused')
                 return
             raise
@@ -471,7 +492,9 @@ def process_batch(job):
         if _defer_capture(job, result):
             return
         if platform in accounts.OPTIONAL_POOLS and credential is not None and result.get('auth_required'):
-            polling.transition(job, _login_message(label, credential), state='paused')
+            msg = _login_message(label, credential)
+            notifications.record_context(job, stage='batch', credential=credential, result=result, item=item, message=msg)
+            polling.transition(job, msg, state='paused')
             return
         reason = ''
         if result.get('auth_required'):
@@ -500,6 +523,11 @@ def process_batch(job):
             )
         elif not result['files']:
             reason = '沒有目前可見的媒體'
+        if reason:
+            notifications.record_context(
+                job, stage='batch', credential=credential, result=result,
+                item={**item, 'error': reason}, message=reason,
+            )
         # Files and completion are committed together. A crash before this
         # transaction safely resumes from the item's own download directory.
         with c.db() as db:
@@ -513,6 +541,7 @@ def process_batch(job):
         if c.is_busy(error):
             raise
         reason = str(error) if isinstance(error, ValueError) else '下載服務暫時失敗，請管理員重試'
+        notifications.record_context(job, stage='batch', error=error, item={**item, 'error': reason}, message=reason)
         with c.db() as db:
             db.execute("UPDATE batch_items SET state='failed',error=? WHERE job=? AND position=?",
                        (reason, job['id'], item['position']))
@@ -655,11 +684,10 @@ def platform_loop(platform, stop=None):
             else:
                 try:
                     if job is not None:
-                        polling.transition(
-                            job,
-                            str(error) if isinstance(error, ValueError) else '下載服務暫時失敗，請管理員重試',
-                            state='failed',
-                        )
+                        msg = str(error) if isinstance(error, ValueError) else '下載服務暫時失敗，請管理員重試'
+                        stage = 'resolve' if job.get('mode') == 'resolve' else 'download'
+                        notifications.record_context(job, stage=stage, error=error, message=msg)
+                        polling.transition(job, msg, state='failed')
                 except Exception as failure:
                     polling._report_worker_error('Download failure checkpoint', failure)
                 polling._report_worker_error('Download worker', error)
@@ -755,6 +783,7 @@ def _run_main():
             STOP.wait(30)
     finally:
         STOP.set()
+        notifications.WAKE.set()
         for event in WAKE.values():
             event.set()
         inbox.READY.set()

@@ -11,7 +11,7 @@ import time
 import requests
 
 from .. import core as c
-from ..core import error_log, limits, links
+from ..core import error_log, limits, links, notifications
 from ..platforms.common import video
 from ..ai.translations import albums as translation_albums
 from .api import AmbiguousAlbumError, InvalidTelegramResponse, TelegramError
@@ -41,6 +41,8 @@ def _mark_file_states(files, state):
 
 def _save_file_rejection(job, files, error):
     retry_at = time.time() + max(5, error.retry)
+    if error.code != 429:
+        notifications.record_context(job, stage='deliver', error=error, message='Telegram 拒絕傳送，檔案保留待重試')
 
     def save(db):
         for file in files:
@@ -79,6 +81,11 @@ def _mark_delivery_uncertain(job, error=None, *, acknowledged=False):
     elif isinstance(error, TelegramError) and error.code >= 500:
         reason = 'send_server_error'
     message = error_log.DOWNLOAD_SEND_MESSAGES.get(reason, '傳送結果未明，檔案已保留。')
+    notifications.record_context(
+        job, stage='deliver', error=error,
+        result={'failure': reason or 'download_receipt'},
+        message=message,
+    )
     c.retry_write(
         lambda db: db.execute(
             "UPDATE jobs SET state='partial',message=? WHERE id=? AND cancel=0 AND state!='cancelled'",

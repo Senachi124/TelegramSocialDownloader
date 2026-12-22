@@ -314,6 +314,112 @@ class ErrorLogTests(unittest.TestCase):
         row, = error_log.recent()
         self.assertEqual((row['source'], row['message']), ('Takaneko media', 'The media request failed (HTTP 429).'))
 
+    def test_owner_alert_includes_request_and_sanitized_diagnostics_without_secrets(self):
+        alerts.clear_context()
+        self.addCleanup(alerts.clear_context)
+        url = 'https://www.instagram.com/p/Dg9uU0Spvaj/'
+        with core.db() as db:
+            db.execute("INSERT INTO bot_users(id,name,username,state,requested,last_seen) VALUES (42,'Owner','owner_u','owner',0,0)")
+            db.execute("INSERT INTO bot_users(id,name,username,state,requested,last_seen) VALUES (77,'Sena','senachi','approved',0,0)")
+            db.execute("DELETE FROM admin_alert_queue WHERE reason='user'")
+            db.execute(
+                """INSERT INTO jobs(id,chat,url,platform,mode,state,message,account_id,preferences,group_chat_id,message_thread_id)
+                   VALUES ('abcdef1234567890',77,?,'instagram','post','running','','acct-ig-5',?, -10012345, 9)""",
+                (url, json.dumps({'instagram': {'content': 'post', 'quality': 'best'}})),
+            )
+            job = dict(db.execute("SELECT * FROM jobs WHERE id='abcdef1234567890'").fetchone())
+        alerts.record_context(
+            job,
+            stage='download',
+            credential={'id': 'acct-ig-5', 'browser_profile': 'instagram-5', 'cookies': {'sessionid': 'SUPER-SECRET'}},
+            result={
+                'code': 1,
+                'failure': 'media_transfer',
+                'http_errors': [403, 502],
+                'requests': 4,
+                'media_attempts': 2,
+                'files': [],
+                'instagram_diagnostic': {
+                    'stage': 'media_download',
+                    'status': 403,
+                    'cookie': 'LEAK-COOKIE',
+                    'auth_token': 'LEAK-TOKEN',
+                },
+                'profile_diagnostic': {'slot': 'instagram-5', 'session_id': 'LEAK-SESSION'},
+            },
+            message='Instagram 擷取失敗；請檢查 Cookie、網址或平台限制',
+        )
+        core.update('abcdef1234567890', state='failed', message='Instagram 擷取失敗；請檢查 Cookie、網址或平台限制')
+        with core.db() as db:
+            queue_dump = json.dumps([dict(r) for r in db.execute('SELECT * FROM admin_alert_queue')])
+            self.assertNotIn(url, queue_dump)
+            self.assertNotIn('SUPER-SECRET', queue_dump)
+        sent = []
+        alerts.tick(lambda method, payload: sent.append(payload) or {'message_id': 99}, now=1800000000)
+        self.assertEqual(len(sent), 1)
+        text = sent[0]['text']
+        self.assertEqual(sent[0]['chat_id'], 42)
+        self.assertIn('[請求資訊]', text)
+        self.assertIn('#abcdef12 (failed · 2027-01-15 16:00:00 HKT)', text)
+        self.assertIn('instagram / post', text)
+        self.assertIn('Sena @senachi 77 · 群組 -10012345 / 話題 9', text)
+        self.assertIn(url, text)
+        self.assertIn('acct-ig-5 (browser: instagram-5)', text)
+        self.assertIn('content=post, quality=best', text)
+        self.assertIn('[錯誤詳情]', text)
+        self.assertIn('media_transfer | exit=1 | http=403,502 | req=4 | attempts=2 | files=0', text)
+        self.assertIn('stage=media_download, status=403', text)
+        self.assertIn('slot=instagram-5', text)
+        for secret in ('SUPER-SECRET', 'LEAK-COOKIE', 'LEAK-TOKEN', 'LEAK-SESSION'):
+            self.assertNotIn(secret, text)
+
+    def test_owner_alert_batch_failures_retry_keeps_context_and_caps_length(self):
+        alerts.clear_context()
+        self.addCleanup(alerts.clear_context)
+        with core.db() as db:
+            db.execute("INSERT INTO bot_users(id,name,username,state,requested,last_seen) VALUES (42,'Owner','','owner',0,0)")
+            db.execute("INSERT INTO jobs(id,chat,url,platform,mode,state,message) VALUES ('batch00011112222',42,'','instagram','batch','running','')")
+            for idx in range(8):
+                db.execute(
+                    """INSERT INTO batch_items(job,position,original_url,url,platform,mode,state,error)
+                       VALUES ('batch00011112222',?,?,?,?,?,'failed',?)""",
+                    (idx, f'https://www.instagram.com/p/Item{idx}/', f'https://www.instagram.com/p/Item{idx}/',
+                     'instagram', 'post', f'項目 {idx} 擷取失敗 ' + ('x' * 120)),
+                )
+            db.execute("INSERT INTO files(job,path,name,size,state) VALUES ('batch00011112222','/tmp/a','a.jpg',10,'sent')")
+            db.execute("INSERT INTO files(job,path,name,size,state) VALUES ('batch00011112222','/tmp/b','b.jpg',10,'uncertain')")
+        job = core.job_by_id('batch00011112222')
+        alerts.record_context(job, stage='deliver', error=api.TelegramError(502, http_status=502),
+                              result={'failure': 'send_server_error'})
+        core.update('batch00011112222', state='partial', message='Telegram 服務回報錯誤，送達結果待確認。')
+        # Simulate HTTP 429 on first alert attempt: context must survive until retry succeeds.
+        alerts.tick(Mock(side_effect=api.TelegramError(429, retry=10)), now=1800000000)
+        sent = []
+        alerts.tick(lambda method, payload: sent.append(payload) or {'message_id': 100}, now=1800000050)
+        self.assertEqual(len(sent), 1)
+        text = sent[0]['text']
+        self.assertLessEqual(len(text), alerts.MAX_ALERT_CHARS)
+        self.assertIn('[失敗項目]', text)
+        self.assertIn('共 8 個連結，失敗 8 個', text)
+        self.assertIn('其餘 2 個失敗項目已省略', text)
+        self.assertIn('總計 2（sent=1, uncertain=1）', text)
+        self.assertIn('TelegramError | code=502 | http=502', text)
+
+    def test_alert_queue_upgrades_legacy_table_without_job_id_column(self):
+        with core.db() as db:
+            db.execute('DROP TABLE admin_alert_queue')
+            db.execute("""CREATE TABLE admin_alert_queue(
+                          id INTEGER PRIMARY KEY, reason TEXT NOT NULL, platform TEXT NOT NULL DEFAULT '',
+                          state TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
+                          next_attempt REAL NOT NULL DEFAULT 0)""")
+            db.execute("INSERT INTO admin_alert_queue(reason,platform) VALUES ('network','instagram')")
+        alerts.initialize()
+        with core.db() as db:
+            cols = {row[1] for row in db.execute('PRAGMA table_info(admin_alert_queue)')}
+            self.assertIn('job_id', cols)
+            row = db.execute('SELECT reason,platform,job_id FROM admin_alert_queue').fetchone()
+            self.assertEqual(tuple(row), ('network', 'instagram', ''))
+
 
 if __name__ == '__main__':
     unittest.main()

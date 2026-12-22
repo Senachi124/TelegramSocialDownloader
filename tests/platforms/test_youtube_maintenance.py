@@ -10,7 +10,9 @@ import unittest
 from unittest.mock import patch
 
 with tempfile.TemporaryDirectory() as bootstrap, patch.dict(os.environ, {'MEDIA_BOT_DATA': bootstrap}):
-    from media_bot import cookie_maintenance, core, features
+    from media_bot.accounts import cookie_maintenance
+    from media_bot import core
+    from media_bot.core import features
     from media_bot.platforms.youtube import cookies as youtube_cookies, maintenance
 
 

@@ -5,7 +5,8 @@ from pathlib import Path
 import sys
 import time
 from email.utils import parsedate_to_datetime
-from ... import core as c, download_size
+from ... import core as c
+from ...core import download_size
 from . import media_format, media_preferences, video
 
 _IMAGE_EXTENSIONS = ('.jpg','.jpeg','.png','.webp','.gif','.heic','.heif','.avif')

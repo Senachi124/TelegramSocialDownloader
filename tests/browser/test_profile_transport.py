@@ -145,7 +145,7 @@ class ProfileTransportTests(unittest.TestCase):
         sleep.assert_called_once_with(10)
 
     def test_media_denial_is_distinct_from_rejected_profile(self):
-        from media_bot import pool_checks
+        from media_bot.accounts import pool_checks
         state, detail = pool_checks._outcome(dict(code=1, failure='unknown', files=[],
             profile_diagnostic={'stage':'provider_extraction', 'reason':'human_verification'}),
             self.root, platform='youtube', public=False, deadline=0)

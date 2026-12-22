@@ -10,7 +10,9 @@ import time
 
 import requests
 
-from .. import core, error_log, limits, push_socket
+from .. import core
+from ..core import error_log, limits
+from ..bridges import push_socket
 from . import access
 
 
@@ -166,7 +168,7 @@ def dispatch(entry, request, fd, send=None, slug=None):
 
 
 def web_panel(hidden, test_result=None):
-    from ..admin import fanclub_session, views as layout
+    from ..web.admin import fanclub_session, views as layout
 
     configured = providers()
     if not configured:
@@ -235,7 +237,7 @@ def web_post(form):
     if form.get('action') == 'set_session':
         if entry is None or form.get('provider') != 'takaneko':
             raise ValueError('Unknown session provider')
-        from ..admin import fanclub_session
+        from ..web.admin import fanclub_session
         fanclub_session.save_refresh_token(entry, form)
         return
     if form.get('action'):

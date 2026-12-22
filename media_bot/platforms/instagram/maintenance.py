@@ -1,7 +1,8 @@
 """Queue scheduled sign-in checks for linked Instagram browser profiles."""
 import json
 
-from ... import core, login_health
+from ... import core
+from ...accounts import login_health
 
 
 def run(account_id=None, revision=None):

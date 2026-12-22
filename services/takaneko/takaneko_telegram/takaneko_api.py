@@ -27,7 +27,7 @@ import stat
 import time
 import uuid
 from urllib.parse import parse_qs, quote, urlencode, urljoin, urlsplit
-from media_bot import download_size
+from media_bot.core import download_size
 
 API_HOST = 'api.takanekofc.com'
 SITE = 'https://takanekofc.com/'

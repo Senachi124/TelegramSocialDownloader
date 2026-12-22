@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 with tempfile.TemporaryDirectory() as bootstrap, patch.dict(os.environ, {'MEDIA_BOT_DATA': bootstrap}):
-    from media_bot import accounts
+    from media_bot.accounts import pool as accounts
 from media_bot.browser import ownership, profiles as browser_profiles, protocol as profile_protocol, service as profile_service
 
 

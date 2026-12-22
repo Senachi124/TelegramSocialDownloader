@@ -17,7 +17,8 @@ from twscrape.account import Account
 from twscrape.accounts_pool import AccountsPool
 from twscrape.logger import logger
 import httpx
-from ... import core as c, download_size
+from ... import core as c
+from ...core import download_size
 from .. import twitter
 
 

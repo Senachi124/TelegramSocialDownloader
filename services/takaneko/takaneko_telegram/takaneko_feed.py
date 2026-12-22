@@ -22,8 +22,7 @@ import time
 from urllib.parse import urlsplit
 
 from . import state as c, transport
-from media_bot import limits
-from media_bot import download_size
+from media_bot.core import download_size, limits
 
 POLL_SECONDS = 300
 EXCLUDED_POSTS = frozenset(filter(None, os.getenv('TAKANEKO_EXCLUDED_POSTS', '').split(',')))

@@ -13,7 +13,8 @@ from urllib3.response import HTTPResponse
 from yt_dlp.networking._requests import RequestsResponseAdapter
 
 with tempfile.TemporaryDirectory() as bootstrap, patch.dict(os.environ, {'MEDIA_BOT_DATA': bootstrap}):
-    from media_bot import core, login_health
+    from media_bot import core
+    from media_bot.accounts import login_health
     from media_bot.platforms.common import yt_runner
     from media_bot.platforms.youtube import cookies as youtube_cookies, maintenance as youtube_maintenance
 

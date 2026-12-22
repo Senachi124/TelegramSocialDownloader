@@ -14,10 +14,10 @@ import time
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from .. import (
-    account_usage, accounts, archive_bridge, core as c, error_log, features,
-    limits, links, pool_checks, storage,
-)
+from ..accounts import usage as account_usage, pool as accounts, pool_checks
+from ..bridges import archive_bridge
+from .. import core as c
+from ..core import error_log, features, limits, links, storage
 from ..browser import jobs as profile_jobs
 from ..telegram import access, group_menu, inbox, polling, preferences
 from ..telegram.api import TelegramError
@@ -667,7 +667,8 @@ def platform_loop(platform, stop=None):
 
 
 def _ensure_workers(workers):
-    from .. import admin_notifications, login_health, maintenance_incidents
+    from ..core import notifications as admin_notifications
+    from ..accounts import login_health, maintenance_incidents
     specs = [('telegram-poll', polling.poll, (STOP,))]
     specs += [('telegram-translation', polling._translation_loop, ())]
     specs += [('admin-notifications', admin_notifications.run, (polling.telegram, STOP))]

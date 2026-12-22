@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import sys
 from yt_dlp import YoutubeDL
-from media_bot import download_size
+from media_bot.core import download_size
 from media_bot.platforms.common import media_preferences
 
 

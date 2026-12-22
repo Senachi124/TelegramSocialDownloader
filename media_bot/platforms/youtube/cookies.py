@@ -234,7 +234,7 @@ def apply_response(cookies, url, headers):
 
 
 def _account(data, key):
-    from ... import accounts
+    from ...accounts import pool as accounts
     if not isinstance(key, str) or not 0 < len(key) <= 128:
         raise ValueError(ERROR)
     return next((a for a in accounts.pool(data, 'youtube')['items']
@@ -242,7 +242,7 @@ def _account(data, key):
 
 
 def refresh_snapshot(data, request):
-    from ... import accounts
+    from ...accounts import pool as accounts
     if not isinstance(request, dict):
         raise ValueError(ERROR)
     if set(request) == {'id'}:

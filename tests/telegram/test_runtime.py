@@ -12,7 +12,9 @@ _TEST_ROOT = Path(__file__).resolve().parents[2] / '.test-work'
 _TEST_ROOT.mkdir(exist_ok=True)
 _BOOTSTRAP = tempfile.TemporaryDirectory(prefix='import-', dir=_TEST_ROOT)
 with patch.dict(os.environ, {'MEDIA_BOT_DATA': _BOOTSTRAP.name}):
-    from media_bot import core as c, config, features, pool_checks
+    from media_bot import core as c
+    from media_bot.core import config, features
+    from media_bot.accounts import pool_checks
 from media_bot.platforms import worker as w
 from media_bot.telegram import access, api as tg_api, inbox, polling
 
@@ -301,7 +303,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.telegram.call_args_list[0].args[1]['text'], saved['message'])
 
         future = unanswered['created'] + 86401
-        with patch('media_bot.retention.time.time', return_value=future):
+        with patch('media_bot.core.retention.time.time', return_value=future):
             c.cleanup()
         self.assertIsNone(c.job_by_id(unanswered['id']))
         with c.db() as db:
@@ -336,7 +338,7 @@ class RuntimeTests(unittest.TestCase):
             pool_checks.start('tiktok', 'https://www.tiktok.com/@example/video/123')
         self.assertEqual(pool_checks._run({'platform': 'tiktok'}), ('skipped', pool_checks.FORM_ERRORS['feature']))
         url = 'https://vt.tiktok.com/example/'
-        with patch.object(c.socket, 'getaddrinfo') as dns:
+        with patch.object(c.urls.socket, 'getaddrinfo') as dns:
             self.assertEqual(w._resolve_download(url), (url, 'tiktok', 'resolve'))
             dns.assert_not_called()
 

@@ -1,7 +1,8 @@
 """Owner-requested verification and conditional binding of a service browser profile."""
 import time
 
-from .. import account_usage, core, login_health
+from ..accounts import usage as account_usage, login_health
+from .. import core
 from . import profiles as browser_profiles, protocol as profile_protocol
 
 
@@ -13,13 +14,13 @@ def choose_browser(platform, account_id, slot, expected_revision, generation):
 
 
 def resume_browser_waits(platform, account_id):
-    from ..admin.actions import resume_accounts
+    from ..web.admin.actions import resume_accounts
     resume_accounts(platform, account_id, browser_wait_only=True)
 
 
 def reconcile_browser_waits():
     """Recover an interrupted handoff from the broker to the download queue."""
-    from .. import accounts
+    from ..accounts import pool as accounts
     with core.db() as db:
         waiting = db.execute("""SELECT DISTINCT platform, account_id FROM jobs
             WHERE state='paused' AND cancel=0 AND account_id<>'' AND message=?""",

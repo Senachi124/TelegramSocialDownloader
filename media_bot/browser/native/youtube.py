@@ -6,7 +6,7 @@ import re
 import shutil
 from urllib.parse import urljoin, urlsplit
 
-from ... import download_size
+from ...core import download_size
 from ...platforms.common import media_preferences
 from . import common
 from .common import (

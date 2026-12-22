@@ -9,7 +9,7 @@ import stat
 import tempfile
 import threading
 
-from media_bot.push_socket import _pack
+from media_bot.bridges.push_socket import _pack
 from .credentials import normalize_credentials, normalize_session
 
 ROOT = Path(os.getenv('TAKANEKO_CREDENTIALS_DIR', '/var/lib/telegram-takaneko-credentials'))
@@ -136,7 +136,7 @@ def request(uid, req, fd):
 
 
 def main():
-    from media_bot.push_socket import serve
+    from media_bot.bridges.push_socket import serve
     path = os.getenv('TAKANEKO_SECRET_SOCKET', '/run/telegram-takaneko-broker/broker.sock')
     worker = pwd.getpwnam(os.getenv('TAKANEKO_WORKER_USER', 'telegram-takaneko')).pw_uid
     serve(path, {0, worker}, request)

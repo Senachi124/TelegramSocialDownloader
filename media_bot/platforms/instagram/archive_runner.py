@@ -12,7 +12,8 @@ import sys
 import tempfile
 import time
 
-from ... import core as c, download_size
+from ... import core as c
+from ...core import download_size
 from ...browser import protocol as wire
 from ..common import media_format
 from . import install as install_instagram, options as instagram_options

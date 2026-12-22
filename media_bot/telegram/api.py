@@ -9,7 +9,8 @@ import time
 import requests
 from requests_toolbelt.multipart.encoder import MultipartEncoder
 
-from .. import core as c, limits
+from .. import core as c
+from ..core import limits
 
 
 class TelegramError(Exception):

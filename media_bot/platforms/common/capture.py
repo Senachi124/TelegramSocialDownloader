@@ -9,7 +9,8 @@ import subprocess
 import sys
 import time
 
-from ... import core as c, limits, storage
+from ... import core as c
+from ...core import limits, storage
 from . import video
 
 

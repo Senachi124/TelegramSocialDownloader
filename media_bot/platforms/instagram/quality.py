@@ -10,7 +10,7 @@ import shutil
 import time
 from urllib.parse import urlsplit
 from xml.etree import ElementTree as ET
-from ... import download_size
+from ...core import download_size
 from ..common import media_preferences
 
 

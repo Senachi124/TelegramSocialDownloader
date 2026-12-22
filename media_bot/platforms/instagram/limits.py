@@ -89,7 +89,7 @@ def sync_window_cooldown(window):
 
 def clear_cooldown(expected_until):
     """Clear the pause displayed to the owner without discarding request history."""
-    from ...login_health import REQUEST_COOLDOWN
+    from ...accounts.login_health import REQUEST_COOLDOWN
     from .policy import RequestWindow
 
     try:

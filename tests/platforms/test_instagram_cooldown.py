@@ -159,7 +159,7 @@ class InstagramCooldownTests(unittest.TestCase):
     def test_dash_transfer_preserves_observed_429(self):
         from yt_dlp import YoutubeDL
         from yt_dlp.networking.exceptions import HTTPError
-        from media_bot import download_size
+        from media_bot.core import download_size
         from media_bot.platforms.instagram import quality
 
         result = {'requests': 0}
@@ -179,8 +179,8 @@ class InstagramCooldownTests(unittest.TestCase):
         first, limited = Mock(status=302), Mock(status=429)
         first.getheader.return_value = 'https://www.instagram.com/share/example/link/'
         limited.getheader.return_value = '1500'
-        with patch.object(self.core.socket, 'getaddrinfo', return_value=[(0, 0, 0, '', ('8.8.8.8', 443))]), \
-                patch.object(self.core.http.client, 'HTTPSConnection') as connect:
+        with patch.object(self.core.urls.socket, 'getaddrinfo', return_value=[(0, 0, 0, '', ('8.8.8.8', 443))]), \
+                patch.object(self.core.urls.http.client, 'HTTPSConnection') as connect:
             connect.return_value.getresponse.side_effect = [first, limited]
             with self.assertRaises(self.core.RateLimited) as caught:
                 self.core.resolve('https://vm.tiktok.com/example/')

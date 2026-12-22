@@ -9,7 +9,8 @@ import time
 import unittest
 from unittest.mock import Mock,patch
 from .test_runtime import _TEST_ROOT
-from media_bot import core as c, config, limits, links
+from media_bot import core as c
+from media_bot.core import config, limits, links
 from media_bot.platforms import worker as w
 from media_bot.telegram import access, api as tg_api, bot_ui, polling, preferences
 

@@ -8,7 +8,8 @@ import unittest
 from unittest.mock import patch
 
 with tempfile.TemporaryDirectory() as bootstrap, patch.dict(os.environ, {'MEDIA_BOT_DATA': bootstrap}):
-    from media_bot import accounts, broker, core, login_health
+    from media_bot.accounts import pool as accounts, broker, login_health
+    from media_bot import core
 from media_bot.platforms import worker
 from media_bot.telegram import polling
 from media_bot.browser import client as profile_client, jobs as profile_jobs, ownership as profile_ownership, profiles as browser_profiles

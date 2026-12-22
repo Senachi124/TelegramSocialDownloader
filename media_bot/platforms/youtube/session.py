@@ -3,7 +3,8 @@ from email.message import Message
 import logging
 import time
 
-from ... import core, login_health
+from ... import core
+from ...accounts import login_health
 from . import cookies as youtube_cookies
 
 

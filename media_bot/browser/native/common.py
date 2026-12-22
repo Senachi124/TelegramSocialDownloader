@@ -15,7 +15,7 @@ import stat
 import time
 from urllib.parse import parse_qs, urljoin, urlsplit
 
-from ... import download_size
+from ...core import download_size
 from ...platforms.common import media_format, media_preferences
 
 

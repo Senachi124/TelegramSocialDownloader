@@ -6,7 +6,9 @@ import shutil
 import time
 from zoneinfo import ZoneInfo
 
-from .. import accounts, core as c, limits
+from ..accounts import pool as accounts
+from .. import core as c
+from ..core import limits
 from . import access
 from ..platforms.instagram.limit_messages import describe as instagram_limit_message
 
@@ -92,7 +94,7 @@ def button(label, data):return {'text':label,'callback_data':'ui:'+data}
 
 
 def help_text():
-    from .. import links
+    from ..core import links
     text = HELP
     if not limits.local_api_enabled():
         text = text.replace('500 MB','49 MiB')

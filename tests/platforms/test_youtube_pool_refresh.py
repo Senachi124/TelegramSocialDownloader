@@ -9,7 +9,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from media_bot import accounts
+from media_bot.accounts import pool as accounts
 from media_bot.platforms.youtube import cookies as yc
 
 
@@ -132,7 +132,8 @@ class BrokerRefreshTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
                 'MEDIA_BOT_DATA': directory, 'MEDIA_BOT_SECRET_DIR': str(Path(directory)/'private'),
                 'MEDIA_BOT_MAINTENANCE_PROFILES': str(Path(directory)/'no-profiles.json')}):
-            from media_bot import broker, core
+            from media_bot.accounts import broker
+            from media_bot import core
             key = 'fixture-account'
             data = {}
             accounts.update_primary(data, 'youtube', yc.parse(EXPORT))

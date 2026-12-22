@@ -4,7 +4,8 @@ from pathlib import Path
 import re
 from urllib.parse import parse_qs, urlsplit
 
-from .. import core, limits
+from .. import core
+from ..core import limits
 
 STATES = {'verified', 'identity_unavailable', 'forbidden', 'login_required', 'challenge', 'rate_limited', 'unknown'}
 FAILURES = {'', 'identity_unavailable', 'challenge', 'bot_verification', 'login_required', 'rate_limited', 'region_restricted',

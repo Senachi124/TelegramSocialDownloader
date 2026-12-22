@@ -11,11 +11,13 @@ import unittest
 from unittest.mock import Mock, patch
 
 with tempfile.TemporaryDirectory() as bootstrap, patch.dict(os.environ, {'MEDIA_BOT_DATA':bootstrap}):
-    from media_bot import accounts, broker, core as c, features, pool_checks
+    from media_bot.accounts import pool as accounts, broker, pool_checks
+    from media_bot import core as c
+    from media_bot.core import features
     from media_bot.platforms import worker
     from media_bot.telegram import polling, preferences
     from media_bot.platforms.common import gallery_runner, video, yt_runner
-    from media_bot.admin import actions
+    from media_bot.web.admin import actions
 
 BV = 'BV1Test00001'
 URL = 'https://www.bilibili.com/video/'+BV
@@ -34,8 +36,8 @@ class Offline(unittest.TestCase):
                                                  'TMPDIR':str(self.root),'MEDIA_BOT_MAINTENANCE_PROFILES':'/nonexistent-profiles.json',
                                                  'MEDIA_BOT_ALLOWED_USERS':'123'}, clear=True))
         self.enterContext(patch.object(c,'DATA',self.root))
-        self.enterContext(patch.object(c.socket,'getaddrinfo',side_effect=AssertionError('network')))
-        self.enterContext(patch.object(c.socket.socket,'connect',side_effect=AssertionError('network')))
+        self.enterContext(patch.object(c.urls.socket,'getaddrinfo',side_effect=AssertionError('network')))
+        self.enterContext(patch.object(c.urls.socket.socket,'connect',side_effect=AssertionError('network')))
         self.send = self.enterContext(patch.object(polling,'telegram',return_value={'message_id':7}))
         self.enterContext(patch.object(worker,'disk_ok'))
         self.data = {}
@@ -69,8 +71,8 @@ class Offline(unittest.TestCase):
                 c.validate_url(bad)
 
     def test_short_link_pinned_and_restricted(self):
-        with patch.object(c.socket,'getaddrinfo',return_value=[(0,0,0,'',('8.8.8.8',443))]) as lookup, \
-                patch.object(c.http.client,'HTTPSConnection') as connection:
+        with patch.object(c.urls.socket,'getaddrinfo',return_value=[(0,0,0,'',('8.8.8.8',443))]) as lookup, \
+                patch.object(c.urls.http.client,'HTTPSConnection') as connection:
             response = connection.return_value.getresponse.return_value
             response.status = 302
             response.getheader.side_effect = [SHORT+'x',URL+'/?p=3&source=x']
@@ -587,8 +589,8 @@ class Offline(unittest.TestCase):
             process.assert_not_called()
 
     def test_admin_import_ui_and_error_source(self):
-        from media_bot.admin import forms, views
-        from media_bot import error_log
+        from media_bot.web.admin import forms, views
+        from media_bot.core import error_log
         from requests_toolbelt import MultipartEncoder
         form = MultipartEncoder({'platform':PLATFORM,'action':'save','label':'fixture',
                                  'bilibili_cookie_file':('fixture.txt',NETSCAPE,'text/plain')})
@@ -678,7 +680,7 @@ class Offline(unittest.TestCase):
         self.assertNotIn('Cookie:', received[0])
 
     def test_session_subdir_manifests_and_scratch_are_cleaned_on_retire_and_expiry(self):
-        from media_bot import retention
+        from media_bot.core import retention
 
         job_id = '0123456789abcdef'
         sess = 'session-' + 'a' * 64
@@ -818,7 +820,7 @@ class Offline(unittest.TestCase):
     def test_wbi_api_direct_engine_risk_cookie_bootstrap_retry_and_cooldown_cancel(self):
         from urllib.parse import urlsplit
         from media_bot.platforms import bilibili
-        from media_bot.admin import views
+        from media_bot.web.admin import views
         from yt_dlp.networking import Request
 
         # 1. Full .bilibili.com risk cookies are preserved while unknown/cross-site keys stay filtered/rejected
@@ -916,7 +918,7 @@ class Offline(unittest.TestCase):
                 '/x/frontend/finger/spi': {'b_3': 'BOOT-B3-infoc', 'b_4': 'BOOT-B4-val'},
                 '/bapis/bilibili.api.ticket.v1.Ticket/GenWebTicket': {
                     'ticket': 'eyJ.bootstrapped.ticket',
-                    'created_at': int(c.time.time()),
+                    'created_at': int(c.jobs.time.time()),
                     'ttl': 259200,
                     'nav': {'img': images['img_url'], 'sub': images['sub_url']},
                 },
@@ -988,7 +990,7 @@ class Offline(unittest.TestCase):
         self.assertEqual(attempts_412.count('/x/web-interface/wbi/view'), 2)
 
         # 4. Admin Panel Bilibili cooldown status, 1-click cancel, and auto-clear on cookie save
-        deadline = round(c.time.time() + 900, 3)
+        deadline = round(c.jobs.time.time() + 900, 3)
         c.setting('bilibili_cooldown', deadline)
         job_id = c.enqueue('cd-job', 123, URL)
         c.update(job_id, state='cooldown', retry_at=deadline)
@@ -1005,17 +1007,18 @@ class Offline(unittest.TestCase):
         self.assertEqual(c.job_by_id(job_id)['retry_at'], 0)
 
         # Saving a Bilibili cookie also clears any active bilibili_cooldown automatically
-        c.setting('bilibili_cooldown', c.time.time() + 900)
+        c.setting('bilibili_cooldown', c.jobs.time.time() + 900)
         with patch.object(actions, 'edit_account', return_value={'id': 'b1'}):
             actions.manage('account', {'platform': PLATFORM, 'action': 'save', 'label': 'sena', 'cookie': HEADER})
         self.assertEqual(c.get_setting('bilibili_cooldown', 0), 0)
 
     def test_omniget_cookie_health_json_import_verify_and_qr_login(self):
         from urllib.parse import urlsplit
-        from media_bot import account_usage, web
+        from media_bot.accounts import usage as account_usage
+        from media_bot.web import server as web
         from media_bot.platforms import bilibili
         from media_bot.platforms.bilibili import qr_svg
-        from media_bot.admin import forms, views
+        from media_bot.web.admin import forms, views
 
         # 1. Pure-Python QR SVG renders crisp inline SVG and preserves strict JS-free CSP
         qr_url = 'https://passport.bilibili.com/h5-app/passport/login/scan?navhide=1&qrcode_key=' + 'a1b2' * 8
@@ -1029,7 +1032,7 @@ class Offline(unittest.TestCase):
         self.assertNotIn('script-src', web_source)
 
         # 2. Multi-format JSON cookie import + embedded SESSDATA timestamp & 7d/28d health states
-        now = int(c.time.time())
+        now = int(c.jobs.time.time())
         future_exp = now + 45 * 86400
         sess_token = f'synthid%2C{future_exp}%2Csynthsig*b1'
         self.assertEqual(bilibili.sessdata_expires_at(sess_token), future_exp)

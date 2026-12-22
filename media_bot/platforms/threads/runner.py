@@ -21,7 +21,7 @@ import uuid
 from ... import core as c
 from .. import threads
 from ..common import media_preferences
-from ... import download_size
+from ...core import download_size
 from ..common import video
 
 PAGE_LIMIT = 8 * 1024**2
@@ -299,7 +299,7 @@ def post_assets(post):
 
 
 def storage_guard():
-    from ... import storage
+    from ...core import storage
     now = time.monotonic()
     refresh = now >= getattr(storage_guard, 'until', 0)
     try:

@@ -6,7 +6,7 @@ import pwd
 import re
 import threading
 
-from media_bot.push_socket import exchange
+from media_bot.bridges.push_socket import exchange
 
 from . import state
 

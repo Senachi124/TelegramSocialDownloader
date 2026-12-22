@@ -12,7 +12,7 @@ def main():
     parser.add_argument('component', nargs='?', default='worker',
                         choices=('worker', 'web', 'broker', 'push', 'refresh-cookies'))
     args = parser.parse_args()
-    from . import config
+    from .core import config
     os.umask(0o077)
     try:
         if args.env_file:
@@ -26,10 +26,10 @@ def main():
     logging.basicConfig(level=logging.WARNING, format='%(levelname)s %(message)s')
     modules = {
         'worker': '.platforms.worker',
-        'web': '.web',
-        'broker': '.broker',
+        'web': '.web.server',
+        'broker': '.accounts.broker',
         'push': '.telegram.push',
-        'refresh-cookies': '.cookie_maintenance',
+        'refresh-cookies': '.accounts.cookie_maintenance',
     }
     component = importlib.import_module(modules[args.component], __package__)
     if args.component == 'web':

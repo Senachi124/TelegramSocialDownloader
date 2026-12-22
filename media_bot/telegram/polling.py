@@ -5,8 +5,11 @@ from queue import Empty, Full, Queue
 import threading
 import time
 
-from .. import accounts, ask, core as c, features
-from ..translations import commands as translation
+from ..accounts import pool as accounts
+from ..ai import ask
+from .. import core as c
+from ..core import features
+from ..ai.translations import commands as translation
 from . import access, bot_ui, group_download, group_menu, inbox, preferences
 from .api import TelegramError, _transport, telegram
 

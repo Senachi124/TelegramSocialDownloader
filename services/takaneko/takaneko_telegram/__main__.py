@@ -11,7 +11,7 @@ from . import state, takaneko_feed as feed, transport
 
 
 def worker():
-    from media_bot import push_socket
+    from media_bot.bridges import push_socket
 
     state.validate_link_base()
     state.storage_guard()

@@ -4,7 +4,7 @@ import logging
 import re
 import time
 
-from ... import download_size
+from ...core import download_size
 from ...platforms.common import media_preferences
 from . import common, instagram, youtube
 from .common import (

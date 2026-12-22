@@ -11,7 +11,7 @@ from requests.cookies import create_cookie
 from yt_dlp import YoutubeDL
 from yt_dlp.networking.exceptions import HTTPError
 from yt_dlp.networking.impersonate import ImpersonateTarget
-from ... import download_size
+from ...core import download_size
 from .. import bilibili
 from . import media_preferences, video
 

@@ -13,8 +13,10 @@ import time
 from urllib.request import Request
 from zoneinfo import ZoneInfo
 
-from ... import core, features, login_health
-from ...pool_checks import frozen
+from ... import core
+from ...core import features
+from ...accounts import login_health
+from ...accounts.pool_checks import frozen
 from . import cookies as youtube_cookies
 from .bootstrap import ConfigParser
 

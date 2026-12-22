@@ -85,7 +85,7 @@ class MediaFormatSniffTests(unittest.TestCase):
 
     def test_pool_checks_probe_formats_include_modern_images(self):
         with tempfile.TemporaryDirectory() as data, patch.dict(os.environ, {'MEDIA_BOT_DATA': data}):
-            from media_bot import pool_checks
+            from media_bot.accounts import pool_checks
             for ext in ('.heic', '.heif', '.avif'):
                 self.assertEqual(pool_checks.PROBE_FORMATS.get(ext), 'mov')
 
@@ -178,7 +178,7 @@ class ProfileNativeInstagramMismatchTests(unittest.TestCase):
 
         if shutil.which('ffprobe') and shutil.which('ffmpeg'):
             with tempfile.TemporaryDirectory() as data, patch.dict(os.environ, {'MEDIA_BOT_DATA': data}):
-                from media_bot import pool_checks
+                from media_bot.accounts import pool_checks
                 pool_result = {
                     'code': 0,
                     'cookie_used': True,

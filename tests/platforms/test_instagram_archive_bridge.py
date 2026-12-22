@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 with tempfile.TemporaryDirectory() as _bootstrap, mock.patch.dict(os.environ, MEDIA_BOT_DATA=_bootstrap):
-    from media_bot import archive_bridge
+    from media_bot.bridges import archive_bridge
     from media_bot.browser import native as profile_native, protocol as wire, service as profile_service
     from media_bot.platforms.instagram import archive_common, avatar, reels
 
@@ -211,7 +211,7 @@ class ArchiveBridgeSocketTests(unittest.TestCase):
     def test_status_and_archive_over_unix_socket(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             with mock.patch.dict(os.environ, {'MEDIA_BOT_DATA': tmpdir}):
-                from media_bot import archive_bridge
+                from media_bot.bridges import archive_bridge
             sock_path = Path(tmpdir) / 'bridge.sock'
             fake_pool = {
                 'instagram': {

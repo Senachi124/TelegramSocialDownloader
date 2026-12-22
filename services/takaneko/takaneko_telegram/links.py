@@ -7,7 +7,7 @@ import shutil
 import socketserver
 from urllib.parse import quote, urlsplit
 
-from media_bot.local_socket import reserve
+from media_bot.core.local_socket import reserve
 
 from . import takaneko_feed as feed
 

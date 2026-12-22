@@ -62,6 +62,9 @@ HEALTH = {
 }
 
 
+TAKANEKO_OWNER_ALERTS = frozenset({'fanclub_agreement_required', 'fanclub_empty_content', 'fanclub_unauthorized'})
+
+
 def report_health(slug, code):
     if not isinstance(code, str) or (code not in HEALTH and not
             (slug == 'takaneko' and (code in error_log.FANCLUB or error_log.provider_http_status(code)))):
@@ -80,8 +83,10 @@ def report_health(slug, code):
             except Exception as error:
                 logging.getLogger(__name__).warning('Provider diagnostic unavailable (%s)', type(error).__name__)
         enabled = db.execute("SELECT value FROM settings WHERE key='failure_alerts'").fetchone()
-        if slug != 'takaneko' and code != 'ok' and (not enabled or enabled[0] == 'true'):
-            db.execute('INSERT INTO admin_alert_queue(reason,platform) VALUES (?,?)', (code, 'push_provider'))
+        alertable_takaneko = slug == 'takaneko' and code in TAKANEKO_OWNER_ALERTS
+        if (slug != 'takaneko' or alertable_takaneko) and code != 'ok' and (not enabled or enabled[0] == 'true'):
+            db.execute('INSERT INTO admin_alert_queue(reason,platform) VALUES (?,?)',
+                       (code, 'takaneko' if slug == 'takaneko' else 'push_provider'))
     return {'ok': True}
 
 

@@ -163,3 +163,53 @@ class FanclubFeatureTests(unittest.TestCase):
             self.assertEqual([call.args[0] for call in outgoing.call_args_list], ['sendPhoto', 'sendDocument', 'sendPhoto'])
         with state.db() as db:
             self.assertEqual(db.execute('SELECT state FROM tk_deliveries').fetchone()[0], 'sent')
+
+    def test_expired_agreement_holds_post_without_caching_empty_stub_and_delivers_after_reacceptance(self):
+        from takaneko_telegram import takaneko_api as api
+        self.control('set_session', session={'accessToken': 'fixture'})
+        feed.set_enabled(True)
+        feed.set_subscription(42, True)
+        post_id = 'notification:Hh7JFK4bJRRiRirVmeYNW'
+        feed.record_inventory([])
+        feed.record_inventory([{'id': post_id, 'title': '', 'published': 1797953596.109}])
+        media_root = state.CONTROL / 'media'
+        media_root.mkdir()
+        self.enterContext(patch.object(state, 'MEDIA', media_root))
+        self.enterContext(patch.object(feed, 'storage_guard'))
+        self.enterContext(patch.object(transport, 'file_limit', return_value=1024 * 1024))
+        self.enterContext(patch.object(transport, 'allowed', return_value=True))
+        stub = {
+            'username': '00000000-0000-0000-0000-000000000000',
+            'createDate': 1797953604715,
+            'releaseDate': 1797953596109,
+            'notificationId': 'TlxwsH7fv50C6hR0ipcJO',
+            'notificationType': 'message',
+            'notificationReservationId': 'Hh7JFK4bJRRiRirVmeYNW',
+            'sendingOfficialUserId': '2Ssu8-WzAOXlFZkeD01VU',
+        }
+        outgoing = Mock(return_value={'message_id': 901})
+        with patch.object(api.Client, '_get', side_effect=[stub, {}]), patch.object(transport, 'telegram', outgoing):
+            feed.process_once()
+        outgoing.assert_not_called()
+        post_dir = feed.post_directory(post_id)
+        self.assertFalse((post_dir / 'source.json').exists())
+        self.assertFalse((post_dir / 'article-layout-v3.json').exists())
+        with state.db() as db:
+            row = db.execute('SELECT state, plan, error, retry_at FROM tk_posts WHERE id=?', (post_id,)).fetchone()
+            self.assertEqual(row['state'], 'pending')
+            self.assertIsNone(row['plan'])
+            self.assertIn('messageBox', row['error'])
+            self.assertGreater(row['retry_at'], 0)
+            self.assertEqual(db.execute('SELECT state FROM tk_deliveries WHERE post_id=?', (post_id,)).fetchone()[0], 'pending')
+            db.execute('UPDATE tk_posts SET retry_at=0 WHERE id=?', (post_id,))
+        full = {**stub, 'title': 'やぽ🎤', 'body01': '<p>おやすみ！</p>', 'author_name': '松本ももな'}
+        with patch.object(api.Client, '_get', return_value=full), patch.object(transport, 'telegram', outgoing):
+            feed.process_once()
+        outgoing.assert_called_once()
+        sent_html = outgoing.call_args.args[1]['text']
+        self.assertIn('標題：やぽ🎤', sent_html)
+        self.assertIn('おやすみ！', sent_html)
+        self.assertNotIn('（無文字）', sent_html)
+        with state.db() as db:
+            self.assertEqual(db.execute('SELECT state, error FROM tk_posts WHERE id=?', (post_id,)).fetchone()[:], ('ready', ''))
+            self.assertEqual(db.execute('SELECT state FROM tk_deliveries WHERE post_id=?', (post_id,)).fetchone()[0], 'sent')

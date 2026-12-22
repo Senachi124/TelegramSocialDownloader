@@ -55,6 +55,16 @@ class FanclubLoginRejected(FanclubError):
     pass
 
 
+class FanclubAgreementRequired(FanclubError):
+    def __init__(self, message='Fanclub messageBox agreement required'):
+        super().__init__(message, status=403)
+
+
+class FanclubEmptyContentError(FanclubError):
+    def __init__(self, message='Fanclub detail returned no content'):
+        super().__init__(message)
+
+
 class FanclubHTTPError(FanclubError):
     """An upstream HTTP failure carrying a content-free diagnostic."""
 
@@ -311,6 +321,12 @@ class Client:
     def _count(self):
         return self._validated_count(self._get('/auth/notifications/count'))
 
+    def has_messagebox_agreement(self):
+        result = self._get('/auth/agreements')
+        if not isinstance(result, dict):
+            raise FanclubError('Invalid Fanclub agreements response')
+        return 'messageBox' in result
+
     def check_session(self, checkpoint):
         """Check saved access against the protected count without listing content."""
         access = self._session.get('accessToken') or self._session.get('token')
@@ -500,7 +516,21 @@ class Client:
                     raise FanclubError('Unsupported movie source')
         if not isinstance(body, str):
             raise FanclubError('Invalid source HTML')
-        return {'id': summary['id'], 'title': str(data.get('title') or data.get('subject') or summary.get('title') or ''),
+        from .takaneko_content import ordered_blocks
+        raw_title = str(data.get('title') or data.get('subject') or '')
+        resolved_title = str(raw_title or summary.get('title') or '')
+        content_blocks = ordered_blocks({'html': body, 'attachments': attachments}, include_header=False)
+        if (kind == 'notification' and not raw_title.strip() and not content_blocks) or (
+                not resolved_title.strip() and not content_blocks):
+            if kind == 'notification':
+                try:
+                    agreed = self.has_messagebox_agreement()
+                except FanclubError:
+                    agreed = None
+                if agreed is False:
+                    raise FanclubAgreementRequired()
+            raise FanclubEmptyContentError()
+        return {'id': summary['id'], 'title': resolved_title,
                 'url': self._summary(kind, {('notificationReservationId' if kind == 'notification' else 'id'): summary['id'].split(':', 1)[1]})['url'],
                 'html': body, 'attachments': attachments, 'source_fields': source_fields,
                 'published': self._summary(kind, {**data, ('notificationReservationId' if kind == 'notification' else 'id'): summary['id'].split(':', 1)[1]})['published'] or summary.get('published', 0),

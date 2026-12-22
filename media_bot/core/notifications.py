@@ -584,7 +584,9 @@ def tick(send, now=None):
             snapshot = _snapshot_job(db, job_id)
         db.execute("UPDATE admin_alert_queue SET state='uncertain',attempts=attempts+1 WHERE id=?", (alert['id'],))
     message = MESSAGES.get(alert['reason'], MESSAGES['previous'])
-    if alert['platform'] in ('push', 'push_provider'):
+    if alert['platform'] == 'takaneko':
+        message = 'Takaneko Fanclub · ' + error_log.FANCLUB.get(alert['reason'], MESSAGES['previous'])
+    elif alert['platform'] in ('push', 'push_provider'):
         from ..telegram.push import HEALTH
         message = 'Push · ' + HEALTH.get(alert['reason'], MESSAGES['previous'])
     elif alert['platform'] == 'instagram' and alert['reason'] == 'rate_limit':

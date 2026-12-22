@@ -155,6 +155,8 @@ def report_health(*, credentials_unavailable=False):
             reason = {
                 '來源登入失效（401）；已跳過，請更新登入憑證': 'fanclub_unauthorized',
                 '來源拒絕存取（403）；已跳過，保留待重試': 'fanclub_forbidden',
+                'Fanclub 特約需重新同意（messageBox）；已暫停推播，保留待重試': 'fanclub_agreement_required',
+                'Fanclub 回傳空內容；已跳過，保留待重試': 'fanclub_empty_content',
                 '來源讀取失敗；已跳過，保留待重試': 'fanclub_read',
                 'OpenAI 翻譯失敗；已跳過，保留待重試': 'translation',
             }.get(failed[0], 'fanclub_format')

@@ -291,6 +291,42 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(detail['attachments'], [])
         self.assertEqual(detail['source_fields']['videoId'], '123/abc')
 
+    def test_stripped_http200_notification_detects_expired_messagebox_agreement_or_empty_stub(self):
+        stub = {
+            'username': '00000000-0000-0000-0000-000000000000',
+            'createDate': 1797953604715,
+            'releaseDate': 1797953596109,
+            'notificationId': 'TlxwsH7fv50C6hR0ipcJO',
+            'notificationType': 'message',
+            'notificationReservationId': 'Hh7JFK4bJRRiRirVmeYNW',
+            'sendingOfficialUserId': '2Ssu8-WzAOXlFZkeD01VU',
+        }
+        for agreements, summary, expected in [
+            ({}, {'id': 'notification:Hh7JFK4bJRRiRirVmeYNW', 'title': ''}, api.FanclubAgreementRequired),
+            ({'chatRoom': 1}, {'id': 'notification:Hh7JFK4bJRRiRirVmeYNW', 'title': 'cached-before-expiry'}, api.FanclubAgreementRequired),
+            ({'messageBox': 1}, {'id': 'notification:Hh7JFK4bJRRiRirVmeYNW', 'title': ''}, api.FanclubEmptyContentError),
+            (api.FanclubHTTPError(503), {'id': 'notification:Hh7JFK4bJRRiRirVmeYNW', 'title': ''}, api.FanclubEmptyContentError),
+        ]:
+            with self.subTest(agreements=agreements, expected=expected.__name__):
+                c = self.client()
+                c._get = Mock(side_effect=[stub, agreements])
+                with self.assertRaises(expected):
+                    c.detail(summary)
+                self.assertEqual([call.args[0] for call in c._get.call_args_list],
+                                 ['/auth/notifications/Hh7JFK4bJRRiRirVmeYNW', '/auth/agreements'])
+        # Whitespace-only HTML without title or media is also blocked.
+        c = self.client()
+        c._get = Mock(side_effect=[{**stub, 'body01': '<p>&nbsp; </p>'}, {}])
+        with self.assertRaises(api.FanclubAgreementRequired):
+            c.detail({'id': 'notification:Hh7JFK4bJRRiRirVmeYNW'})
+        # Legitimate photo-only, video-only, and title-only notifications do not query /auth/agreements.
+        for payload in [{'image01': '/only.jpg'}, {'videoId': '12345'}, {'title': 'お知らせ'}]:
+            c = self.client()
+            c._get = Mock(return_value={**stub, **payload})
+            detail = c.detail({'id': 'notification:Hh7JFK4bJRRiRirVmeYNW'})
+            c._get.assert_called_once_with('/auth/notifications/Hh7JFK4bJRRiRirVmeYNW')
+            self.assertEqual(detail['id'], 'notification:Hh7JFK4bJRRiRirVmeYNW')
+
 
 if __name__ == '__main__':
     unittest.main()

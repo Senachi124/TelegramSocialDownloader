@@ -258,23 +258,32 @@ def embedded_video(url, directory, position):
 
 def prepare_post(post, config=None):
     require_allowed_post(post['id'])
-    from .takaneko_api import Client
-    from .takaneko_content import article_blocks
+    from .takaneko_api import Client, FanclubEmptyContentError
+    from .takaneko_content import article_blocks, ordered_blocks
     config=config or credentials()
     storage_guard()
     directory=post_directory(post['id']);directory.mkdir(parents=True,exist_ok=True,mode=0o700)
     client=Client(config.get('session',{}))
     source=directory/'source.json'
-    if source.exists():detail=json.loads(source.read_text())
-    else:
+    translated=directory/'article-layout-v3.json'
+    detail=None
+    if source.exists():
+        cached=json.loads(source.read_text())
+        if (cached.get('title') or '').strip() or ordered_blocks(cached, include_header=False):
+            detail=cached
+        else:
+            source.unlink(missing_ok=True)
+            translated.unlink(missing_ok=True)
+    if detail is None:
         with _AUTH_LOCK:
             original=credentials().get('session',{})
             client=Client(original)
             try:detail=client.detail(json.loads(post['summary']))
             finally:persist_session(client,original)
+        if not (detail.get('title') or '').strip() and not ordered_blocks(detail, include_header=False):
+            raise FanclubEmptyContentError()
         atomic_json(source,detail)
         (directory/'source.html').write_text(detail.get('html',''))
-    translated=directory/'article-layout-v3.json'
     if translated.exists():blocks=json.loads(translated.read_text())
     else:
         blocks=article_blocks(detail,config)
@@ -617,10 +626,19 @@ def process_once():
                 db.execute("UPDATE tk_deliveries SET state='cancelled',error=? WHERE post_id=? AND state IN ('pending','ready','paused')",(message,post['id']))
             c.setting('takaneko_error',message)
         except Exception as error:
-            from .takaneko_api import FanclubError, FanclubHTTPError
+            from .takaneko_api import (
+                FanclubAgreementRequired,
+                FanclubEmptyContentError,
+                FanclubError,
+                FanclubHTTPError,
+            )
             from .takaneko_content import TranslationError
             if isinstance(error, FanclubHTTPError):
                 message = error.status_message
+            elif isinstance(error, FanclubAgreementRequired):
+                message = 'Fanclub 特約需重新同意（messageBox）；已暫停推播，保留待重試'
+            elif isinstance(error, FanclubEmptyContentError):
+                message = 'Fanclub 回傳空內容；已跳過，保留待重試'
             elif isinstance(error,FanclubError) and error.status==403:
                 message='來源拒絕存取（403）；已跳過，保留待重試'
             elif isinstance(error,FanclubError) and error.status==401:

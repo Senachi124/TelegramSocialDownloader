@@ -313,6 +313,29 @@ class ErrorLogTests(unittest.TestCase):
         push.report_health('takaneko', 'media_read_http_429')
         row, = error_log.recent()
         self.assertEqual((row['source'], row['message']), ('Takaneko media', 'The media request failed (HTTP 429).'))
+        with core.db() as db:
+            db.execute("INSERT INTO bot_users(id,state,requested,last_seen) VALUES (42,'owner',0,0)")
+        for err_msg, code, snippet in [
+            ('Fanclub 特約需重新同意（messageBox）；已暫停推播，保留待重試', 'fanclub_agreement_required', 'messageBox agreement expired'),
+            ('Fanclub 回傳空內容；已跳過，保留待重試', 'fanclub_empty_content', 'empty post'),
+        ]:
+            with state.db() as db:
+                db.execute('UPDATE tk_posts SET error=?', (err_msg,))
+            transport.report_health()
+            call.assert_called_with({'op': 'health', 'status': code})
+            self.assertEqual(push.report_health('takaneko', code), {'ok': True})
+            # Repeated polls while still waiting on re-acceptance must not duplicate owner alerts.
+            self.assertEqual(push.report_health('takaneko', code), {'ok': True})
+            latest = error_log.recent()[0]
+            self.assertEqual(latest['source'], 'Takaneko Fanclub')
+            self.assertIn(snippet, latest['message'])
+        sent_alerts = []
+        alerts.tick(lambda method, payload: sent_alerts.append(payload['text']) or {'message_id': 1})
+        alerts.tick(lambda method, payload: sent_alerts.append(payload['text']) or {'message_id': 2})
+        self.assertEqual(len(sent_alerts), 2)
+        self.assertTrue(sent_alerts[0].startswith('Takaneko Fanclub · '))
+        self.assertIn('messageBox agreement expired', sent_alerts[0])
+        self.assertIn('empty post', sent_alerts[1])
 
     def test_owner_alert_includes_request_and_sanitized_diagnostics_without_secrets(self):
         alerts.clear_context()

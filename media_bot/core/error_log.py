@@ -43,6 +43,8 @@ FANCLUB = {
     'broker_unavailable': 'The credential broker did not confirm whether a Fanclub login is configured.',
     'fanclub_unauthorized': 'The Fanclub source rejected authorization (401).',
     'fanclub_forbidden': 'The Fanclub source denied access (403).',
+    'fanclub_agreement_required': 'The Fanclub messageBox agreement expired and requires re-acceptance on takanekofc.com/mypage.',
+    'fanclub_empty_content': 'The Fanclub source returned an empty post without title, text, or media.',
     'fanclub_read': 'The provider could not read the Fanclub source.',
     'fanclub_poll': 'The provider could not complete the Fanclub inventory poll.',
     'fanclub_format': 'The provider could not prepare the Fanclub content.',

@@ -468,3 +468,25 @@ class ProviderLoginReplacementTests(unittest.TestCase):
             zh_body,
             '給 {{nickname}} ！！！\n \n今天呀，因為很早就醒了\n所以吃了麥當勞早餐唷🍔\n \n \n明天見囉！<b>晚安</b>！！',
         )
+
+    def test_article_blocks_prepends_sender_hashtag(self):
+        from takaneko_telegram import takaneko_content as content
+
+        self.assertEqual(content._sender_hashtag('松本ももな'), '#松本ももな')
+        self.assertEqual(content._sender_hashtag('松本 ももな'), '#松本ももな')
+        self.assertEqual(content._sender_hashtag('Rain Tree (公式)'), '#RainTree公式')
+        self.assertEqual(content._sender_hashtag('未提供'), '')
+        self.assertEqual(content._sender_hashtag('   '), '')
+
+        known = content.article_blocks(
+            {'title': 'テスト', 'author_name': '松本 ももな', 'html': '<p>hello</p>'},
+            {},
+        )
+        self.assertTrue(known[0]['html'].startswith('#松本ももな\n標題：テスト'))
+
+        unknown = content.article_blocks(
+            {'title': 'テスト', 'author_name': '', 'html': '<p>hello</p>'},
+            {},
+        )
+        self.assertTrue(unknown[0]['html'].startswith('標題：テスト'))
+

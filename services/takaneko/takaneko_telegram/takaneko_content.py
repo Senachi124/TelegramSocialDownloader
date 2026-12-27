@@ -526,6 +526,15 @@ def translate_blocks(blocks, credentials, request=None):
     return result
 
 
+def _sender_hashtag(sender):
+    """Build a safe Telegram hashtag from a sender name, or empty string if unknown."""
+    raw = str(sender or '').strip()
+    if not raw or raw == '未提供':
+        return ''
+    tag = re.sub(r'[^\w]', '', raw, flags=re.UNICODE)
+    return f'#{tag}' if tag else ''
+
+
 def article_blocks(detail, credentials, request=None):
     """Metadata, whole Japanese body, whole Chinese body, then ordered media."""
     blocks = ordered_blocks(detail, include_header=False)
@@ -538,13 +547,15 @@ def article_blocks(detail, credentials, request=None):
     sender_file = os.getenv('TAKANEKO_SENDERS_FILE')
     if sender_file:
         sender = json.loads(Path(sender_file).read_text()).get(detail.get('author_id'), sender)
+    hashtag = _sender_hashtag(sender)
     try:
         timestamp = float(detail.get('published') or 0)
         date = (datetime.fromtimestamp(timestamp, ZoneInfo('Asia/Hong_Kong')).strftime('%Y-%m-%d %H:%M（香港時間）')
                 if timestamp > 0 else '未提供')
     except (ValueError, TypeError, OverflowError, OSError):
         date = '未提供'
-    body = ('標題：' + escape(detail.get('title') or '未提供') + '\n發送者：' + escape(sender) +
+    header = (escape(hashtag) + '\n') if hashtag else ''
+    body = (header + '標題：' + escape(detail.get('title') or '未提供') + '\n發送者：' + escape(sender) +
             '\n日期：' + date + '\n\n\n日文：\n' + (japanese or '（無文字）'))
     if has_translation:
         body += '\n\n----------\n中文：\n' + (chinese or '（無文字）')

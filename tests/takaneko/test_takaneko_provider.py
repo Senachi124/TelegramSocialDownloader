@@ -468,3 +468,114 @@ class ProviderLoginReplacementTests(unittest.TestCase):
             zh_body,
             '給 {{nickname}} ！！！\n \n今天呀，因為很早就醒了\n所以吃了麥當勞早餐唷🍔\n \n \n明天見囉！<b>晚安</b>！！',
         )
+
+    def test_article_blocks_prepends_sender_hashtag(self):
+        from takaneko_telegram import takaneko_content as content
+
+        self.assertEqual(content._sender_hashtag('松本ももな'), '#松本ももな')
+        self.assertEqual(content._sender_hashtag('松本 ももな'), '#松本ももな')
+        self.assertEqual(content._sender_hashtag('Rain Tree (公式)'), '#RainTree公式')
+        self.assertEqual(content._sender_hashtag('未提供'), '')
+        self.assertEqual(content._sender_hashtag('   '), '')
+
+        known = content.article_blocks(
+            {'title': 'テスト', 'author_name': '松本 ももな', 'html': '<p>hello</p>'},
+            {},
+        )
+        self.assertTrue(known[0]['html'].startswith('#松本ももな\n標題：テスト'))
+
+        unknown = content.article_blocks(
+            {'title': 'テスト', 'author_name': '', 'html': '<p>hello</p>'},
+            {},
+        )
+        self.assertTrue(unknown[0]['html'].startswith('標題：テスト'))
+
+    def test_push_dispatch_edit_text(self):
+        from media_bot.telegram import push
+
+        sent = []
+
+        def fake_send(method, data, files=None):
+            sent.append((method, data))
+            return {'message_id': data['message_id']}
+
+        with patch.object(push.access, 'allowed', return_value=True), \
+             patch.object(push, 'control', return_value={'ok': True, 'enabled': True}), \
+             patch.object(push.core, 'get_setting', return_value=True):
+            ok = push.dispatch(
+                {'uid': 1000, 'control': '/run/takaneko/control.sock'},
+                {'op': 'edit', 'kind': 'text', 'user_id': 81, 'message_id': 555, 'text': '#松本ももな\n標題：測試', 'html': True},
+                None,
+                send=fake_send,
+                slug='takaneko',
+            )
+            self.assertEqual(ok, {'ok': True, 'message_id': 555})
+            self.assertEqual(sent[0][0], 'editMessageText')
+            self.assertEqual(sent[0][1]['message_id'], 555)
+            self.assertEqual(sent[0][1]['parse_mode'], 'HTML')
+
+            bad = push.dispatch(
+                {'uid': 1000, 'control': '/run/takaneko/control.sock'},
+                {'op': 'edit', 'kind': 'text', 'user_id': 81, 'message_id': 0, 'text': 'hi', 'html': True},
+                None,
+                send=fake_send,
+                slug='takaneko',
+            )
+            self.assertEqual(bad, {'ok': False, 'code': 400})
+
+    def test_backfill_sent_posts_dry_run_edit_and_idempotent(self):
+        from takaneko_telegram import backfill_tags
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(state, 'CONTROL', Path(tmp)), \
+             patch.object(state, 'MEDIA', Path(tmp)):
+            state.initialize()
+            feed.initialize()
+            with state.db() as db:
+                db.execute("INSERT INTO tk_posts(id,summary,state,discovered) VALUES ('p1','{}','done',1)")
+                db.execute("INSERT INTO tk_posts(id,summary,state,discovered) VALUES ('p2','{}','done',2)")
+                db.execute("INSERT INTO tk_posts(id,summary,state,discovered) VALUES ('p3','{}','done',3)")
+                db.execute("INSERT INTO tk_deliveries(id,post_id,user_id,state,created) VALUES (1,'p1',81,'sent',1)")
+                db.execute("INSERT INTO tk_deliveries(id,post_id,user_id,state,created) VALUES (2,'p2',81,'sent',2)")
+                db.execute("INSERT INTO tk_deliveries(id,post_id,user_id,state,created) VALUES (3,'p3',81,'sent',3)")
+                # p1: missing source.json -> falls back to 發送者： line
+                db.execute(
+                    "INSERT INTO tk_parts(delivery_id,position,payload,state,telegram_id) VALUES (1,0,?,'sent','101')",
+                    (json.dumps({'kind': 'text', 'html': '標題：A\n發送者：松本 ももな\n日期：2026-12-20'}, ensure_ascii=False),),
+                )
+                # p2: already tagged -> skipped
+                db.execute(
+                    "INSERT INTO tk_parts(delivery_id,position,payload,state,telegram_id) VALUES (2,0,?,'sent','102')",
+                    (json.dumps({'kind': 'text', 'html': '#松本ももな\n標題：B\n發送者：松本ももな'}, ensure_ascii=False),),
+                )
+                # p3: unknown sender -> skipped
+                db.execute(
+                    "INSERT INTO tk_parts(delivery_id,position,payload,state,telegram_id) VALUES (3,0,?,'sent','103')",
+                    (json.dumps({'kind': 'text', 'html': '標題：C\n發送者：未提供'}, ensure_ascii=False),),
+                )
+
+            dry = backfill_tags.backfill_sent_posts(dry_run=True)
+            self.assertEqual(dry['candidates'], 1)
+            self.assertEqual(dry['edited'], 0)
+            self.assertEqual(dry['items'][0]['hashtag'], '#松本ももな')
+
+            calls = []
+
+            def fake_edit(method, data):
+                calls.append((method, data))
+                return {'ok': True, 'message_id': data['message_id']}
+
+            res = backfill_tags.backfill_sent_posts(dry_run=False, delay=0, edit_fn=fake_edit, sleep_fn=lambda _: None)
+            self.assertEqual(res['edited'], 1)
+            self.assertEqual(res['failed'], 0)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][0], 'editMessageText')
+            self.assertTrue(calls[0][1]['text'].startswith('#松本ももな\n標題：A'))
+
+            # Second run must be idempotent (0 candidates)
+            res2 = backfill_tags.backfill_sent_posts(dry_run=False, delay=0, edit_fn=fake_edit, sleep_fn=lambda _: None)
+            self.assertEqual(res2['candidates'], 0)
+            self.assertEqual(res2['edited'], 0)
+            self.assertEqual(len(calls), 1)
+
+

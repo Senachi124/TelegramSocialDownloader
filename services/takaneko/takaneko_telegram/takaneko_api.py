@@ -281,11 +281,16 @@ class Client:
                 # Match the original import behavior only for a definitive invalid
                 # refresh; a rate limit/network failure must not trigger more calls.
                 fallback = self._session.get('accessToken')
-                if error.status == 400 and not allow_fallback:
+                if error.status == 400 and (not allow_fallback or not isinstance(fallback, str) or not fallback):
                     raise FanclubLoginRejected('Fanclub refused the login refresh') from None
-                if error.status != 400 or not isinstance(fallback, str) or not fallback:
+                if error.status != 400:
                     raise
-                self._request('/auth/notifications/count', token=fallback)
+                try:
+                    self._request('/auth/notifications/count', token=fallback)
+                except FanclubError as fallback_error:
+                    if fallback_error.status in (401, 403):
+                        raise FanclubLoginRejected('Fanclub login expired') from None
+                    raise
                 result = {'accessToken': fallback}
             if not isinstance(result, dict) or not isinstance(result.get('accessToken'), str) or not result['accessToken']:
                 raise FanclubError('Fanclub refresh returned no token')
@@ -335,7 +340,7 @@ class Client:
                 self._validated_count(self._request('/auth/notifications/count', token=access))
                 return
             except FanclubError as error:
-                if error.status != 401 or not (self._session.get('refreshToken') or self._session.get('cookies')):
+                if error.status not in (401, 403) or not (self._session.get('refreshToken') or self._session.get('cookies')):
                     raise
         # An existing access token was already checked. Only a newly refreshed
         # one can establish a different result for this test.

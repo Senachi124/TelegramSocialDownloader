@@ -327,6 +327,25 @@ class ClientTests(unittest.TestCase):
             c._get.assert_called_once_with('/auth/notifications/Hh7JFK4bJRRiRirVmeYNW')
             self.assertEqual(detail['id'], 'notification:Hh7JFK4bJRRiRirVmeYNW')
 
+    def test_expired_refresh_token_raises_login_rejected_on_missing_or_rejected_fallback(self):
+        c = api.Client({'refreshToken': 'expired'})
+        c._request = Mock(side_effect=api.FanclubHTTPError(400))
+        with self.assertRaises(api.FanclubLoginRejected):
+            c._authenticate()
+        c._request.assert_called_once()
+        for fallback_status in (401, 403):
+            with self.subTest(fallback_status=fallback_status):
+                c = api.Client({'refreshToken': 'expired', 'accessToken': 'expired-access'})
+                c._request = Mock(side_effect=[api.FanclubHTTPError(400), api.FanclubHTTPError(fallback_status)])
+                with self.assertRaises(api.FanclubLoginRejected):
+                    c._authenticate()
+                self.assertIsNone(c._token)
+        c = api.Client({'refreshToken': 'expired', 'accessToken': 'saved'})
+        c._request = Mock(side_effect=[api.FanclubHTTPError(400), api.FanclubHTTPError(503)])
+        with self.assertRaises(api.FanclubHTTPError) as raised:
+            c._authenticate()
+        self.assertEqual(raised.exception.status, 503)
+
 
 if __name__ == '__main__':
     unittest.main()

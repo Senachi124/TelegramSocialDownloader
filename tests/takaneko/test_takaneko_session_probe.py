@@ -107,6 +107,16 @@ class SessionProbeTests(unittest.TestCase):
         with patch.object(api.Client, '_request', side_effect=[api.FanclubHTTPError(401), api.FanclubHTTPError(400)]) as req:
             self.assertEqual(session_probe.check(), 'unauthorized')
             self.assertEqual(req.call_count, 2)
+        # FaveConnect also returns HTTP 403 for expired access JWTs; probe must refresh once before reporting unauthorized.
+        self.save({'accessToken': 'expired', 'refreshToken': 'before'})
+        with patch.object(api.Client, '_request', side_effect=[
+                api.FanclubHTTPError(403), {'accessToken': 'after', 'refreshToken': 'rotated'}, {'count': 0}]) as req:
+            self.assertEqual(session_probe.check(), 'connected')
+        self.assertEqual([c.args[0] for c in req.call_args_list], [
+            '/auth/notifications/count', '/auth/refresh', '/auth/notifications/count'])
+        with patch.object(api.Client, '_request', side_effect=[api.FanclubHTTPError(403), api.FanclubHTTPError(400)]) as req:
+            self.assertEqual(session_probe.check(), 'unauthorized')
+            self.assertEqual(req.call_count, 2)
 
     def test_oversized_rotations_never_replace_readable_credential_file(self):
         session = {'cookies': [{'domain': '.takanekofc.com', 'path': '/', 'name': f'fixture{i}', 'value': 'x' * 12000}

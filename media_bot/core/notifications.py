@@ -585,7 +585,13 @@ def tick(send, now=None):
         db.execute("UPDATE admin_alert_queue SET state='uncertain',attempts=attempts+1 WHERE id=?", (alert['id'],))
     message = MESSAGES.get(alert['reason'], MESSAGES['previous'])
     if alert['platform'] == 'takaneko':
-        message = 'Takaneko Fanclub · ' + error_log.FANCLUB.get(alert['reason'], MESSAGES['previous'])
+        detail = error_log.FANCLUB.get(alert['reason'])
+        if not detail:
+            status = error_log.provider_http_status(alert['reason'])
+            if status:
+                operation = 'inventory' if status[1] == 'fanclub_poll' else 'content'
+                detail = f'The Fanclub {operation} request failed (HTTP {status[2]}).'
+        message = 'Takaneko Fanclub · ' + (detail or MESSAGES['previous'])
     elif alert['platform'] in ('push', 'push_provider'):
         from ..telegram.push import HEALTH
         message = 'Push · ' + HEALTH.get(alert['reason'], MESSAGES['previous'])

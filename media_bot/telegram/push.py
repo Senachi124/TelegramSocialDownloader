@@ -62,7 +62,14 @@ HEALTH = {
 }
 
 
-TAKANEKO_OWNER_ALERTS = frozenset({'fanclub_agreement_required', 'fanclub_empty_content', 'fanclub_unauthorized'})
+TAKANEKO_OWNER_ALERTS = frozenset({
+    'fanclub_agreement_required',
+    'fanclub_empty_content',
+    'fanclub_session_expired',
+    'fanclub_unauthorized',
+    'fanclub_poll_http_401',
+    'fanclub_read_http_401',
+})
 
 
 def report_health(slug, code):

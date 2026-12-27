@@ -41,6 +41,7 @@ HEALTH = {
 }
 FANCLUB = {
     'broker_unavailable': 'The credential broker did not confirm whether a Fanclub login is configured.',
+    'fanclub_session_expired': 'The Fanclub login session or refresh token expired. Sign in to takanekofc.com and save a new refresh token in /subscriptions.',
     'fanclub_unauthorized': 'The Fanclub source rejected authorization (401).',
     'fanclub_forbidden': 'The Fanclub source denied access (403).',
     'fanclub_agreement_required': 'The Fanclub messageBox agreement expired and requires re-acceptance on takanekofc.com/mypage.',

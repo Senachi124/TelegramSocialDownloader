@@ -213,3 +213,30 @@ class FanclubFeatureTests(unittest.TestCase):
         with state.db() as db:
             self.assertEqual(db.execute('SELECT state, error FROM tk_posts WHERE id=?', (post_id,)).fetchone()[:], ('ready', ''))
             self.assertEqual(db.execute('SELECT state FROM tk_deliveries WHERE post_id=?', (post_id,)).fetchone()[0], 'sent')
+
+    def test_expired_refresh_token_records_session_expired_and_set_session_triggers_immediate_poll(self):
+        from takaneko_telegram import takaneko_api as api
+
+        feed.set_enabled(True)
+        stop = Mock()
+        stop.is_set.side_effect = [False, True]
+        with patch.object(feed, 'poll_once', side_effect=api.FanclubLoginRejected('Fanclub login expired')), self.assertLogs(feed._LOG):
+            feed.poll_loop(stop)
+        self.assertEqual(state.get_setting('takaneko_poll_error'), feed.SESSION_EXPIRED_MESSAGE)
+        self.assertGreater(state.get_setting('takaneko_next_poll', 0), 0)
+
+        feed.set_subscription(42, True)
+        feed.record_inventory([])
+        feed.record_inventory([{'id': 'notification:exp1'}])
+        with patch.object(feed, 'prepare_post', side_effect=api.FanclubLoginRejected('Fanclub login expired')):
+            feed.process_once()
+        with state.db() as db:
+            row = db.execute("SELECT state, error, retry_at FROM tk_posts WHERE id='notification:exp1'").fetchone()
+            self.assertEqual(row['state'], 'pending')
+            self.assertEqual(row['error'], feed.SESSION_EXPIRED_MESSAGE)
+            self.assertGreater(row['retry_at'], 0)
+
+        self.assertEqual(self.control('set_session', session={'refreshToken': 'fresh-token'}), {'ok': True})
+        self.assertEqual(state.get_setting('takaneko_next_poll'), 0)
+        with state.db() as db:
+            self.assertEqual(db.execute("SELECT retry_at FROM tk_posts WHERE id='notification:exp1'").fetchone()[0], 0)

@@ -337,6 +337,30 @@ class ErrorLogTests(unittest.TestCase):
         self.assertIn('messageBox agreement expired', sent_alerts[0])
         self.assertIn('empty post', sent_alerts[1])
 
+        # Expired refresh token during inventory poll and raw HTTP 401 both alert owner once per transition.
+        from takaneko_telegram import takaneko_feed as feed
+        with state.db() as db:
+            db.execute("UPDATE tk_posts SET error=''")
+        state.setting('takaneko_poll_error', feed.SESSION_EXPIRED_MESSAGE)
+        transport.report_health()
+        call.assert_called_with({'op': 'health', 'status': 'fanclub_session_expired'})
+        self.assertEqual(push.report_health('takaneko', 'fanclub_session_expired'), {'ok': True})
+        self.assertEqual(push.report_health('takaneko', 'fanclub_session_expired'), {'ok': True})
+        latest = error_log.recent()[0]
+        self.assertEqual(latest['source'], 'Takaneko Fanclub')
+        self.assertIn('refresh token expired', latest['message'])
+
+        self.assertEqual(push.report_health('takaneko', 'fanclub_poll_http_401'), {'ok': True})
+        self.assertEqual(push.report_health('takaneko', 'fanclub_poll_http_401'), {'ok': True})
+        sent_more = []
+        alerts.tick(lambda method, payload: sent_more.append(payload['text']) or {'message_id': 3})
+        alerts.tick(lambda method, payload: sent_more.append(payload['text']) or {'message_id': 4})
+        alerts.tick(lambda method, payload: sent_more.append(payload['text']) or {'message_id': 5})
+        self.assertEqual(len(sent_more), 2)
+        self.assertTrue(sent_more[0].startswith('Takaneko Fanclub · '))
+        self.assertIn('refresh token expired', sent_more[0])
+        self.assertEqual(sent_more[1], 'Takaneko Fanclub · The Fanclub inventory request failed (HTTP 401).')
+
     def test_owner_alert_includes_request_and_sanitized_diagnostics_without_secrets(self):
         alerts.clear_context()
         self.addCleanup(alerts.clear_context)

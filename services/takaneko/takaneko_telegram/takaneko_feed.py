@@ -26,6 +26,7 @@ from media_bot.core import download_size, limits
 
 POLL_SECONDS = 300
 EXCLUDED_POSTS = frozenset(filter(None, os.getenv('TAKANEKO_EXCLUDED_POSTS', '').split(',')))
+SESSION_EXPIRED_MESSAGE = 'Fanclub 登入憑證已過期（refresh token 失效）；請重新登入官網並於後台更新 refresh token'
 
 
 def require_allowed_post(post_id):
@@ -110,6 +111,21 @@ def set_enabled(enabled):
         db.execute("INSERT OR REPLACE INTO settings VALUES ('takaneko_enabled', ?)", (json.dumps(enabled),))
         if enabled:
             db.execute("INSERT OR REPLACE INTO settings VALUES ('takaneko_next_poll', '0')")
+
+
+def schedule_immediate_poll():
+    """Wake poll and pending post retries immediately after replacing credentials."""
+    if not (c.CONTROL / 'state.sqlite3').exists():
+        return
+    try:
+        with c.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute("SELECT value FROM settings WHERE key='takaneko_next_poll'").fetchone()
+            if row is not None and row[0] != '0':
+                db.execute("UPDATE settings SET value='0' WHERE key='takaneko_next_poll'")
+            db.execute("UPDATE tk_posts SET retry_at=0 WHERE plan IS NULL AND retry_at>0")
+    except (OSError, sqlite3.Error):
+        pass
 
 
 def record_inventory(posts):
@@ -631,9 +647,12 @@ def process_once():
                 FanclubEmptyContentError,
                 FanclubError,
                 FanclubHTTPError,
+                FanclubLoginRejected,
             )
             from .takaneko_content import TranslationError
-            if isinstance(error, FanclubHTTPError):
+            if isinstance(error, FanclubLoginRejected):
+                message = SESSION_EXPIRED_MESSAGE
+            elif isinstance(error, FanclubHTTPError):
                 message = error.status_message
             elif isinstance(error, FanclubAgreementRequired):
                 message = 'Fanclub 特約需重新同意（messageBox）；已暫停推播，保留待重試'
@@ -666,8 +685,10 @@ def process_once():
 def _report_error(key,message,error):
     # Diagnostics must remain available when the database itself is unavailable.
     # Never log exception text: upstream exceptions may contain private data.
-    from .takaneko_api import FanclubHTTPError
-    if isinstance(error, FanclubHTTPError):
+    from .takaneko_api import FanclubHTTPError, FanclubLoginRejected
+    if isinstance(error, FanclubLoginRejected):
+        message = SESSION_EXPIRED_MESSAGE
+    elif isinstance(error, FanclubHTTPError):
         message = error.status_message
     _LOG.warning('Takaneko %s failed (%s); will retry',key,type(error).__name__)
     try:c.setting(key,message)

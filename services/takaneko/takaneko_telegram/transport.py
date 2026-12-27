@@ -132,7 +132,7 @@ def feature_control(enabled=None):
 
 
 def report_health(*, credentials_unavailable=False):
-    from . import state as c
+    from . import state as c, takaneko_feed as feed
     if credentials_unavailable:
         return _call({'op': 'health', 'status': 'broker_unavailable'})
     # Send only stable reasons for open work, independent of article contents.
@@ -153,6 +153,7 @@ def report_health(*, credentials_unavailable=False):
             reason = status[1].lower() + '_read_http_' + status[2]
         else:
             reason = {
+                feed.SESSION_EXPIRED_MESSAGE: 'fanclub_session_expired',
                 '來源登入失效（401）；已跳過，請更新登入憑證': 'fanclub_unauthorized',
                 '來源拒絕存取（403）；已跳過，保留待重試': 'fanclub_forbidden',
                 'Fanclub 特約需重新同意（messageBox）；已暫停推播，保留待重試': 'fanclub_agreement_required',
@@ -161,8 +162,11 @@ def report_health(*, credentials_unavailable=False):
                 'OpenAI 翻譯失敗；已跳過，保留待重試': 'translation',
             }.get(failed[0], 'fanclub_format')
     elif poll_error:
-        status = re.fullmatch(r'Fanclub HTTP ([45][0-9]{2})', poll_error) if isinstance(poll_error, str) else None
-        reason = 'fanclub_poll_http_' + status[1] if status else 'fanclub_poll'
+        if poll_error == feed.SESSION_EXPIRED_MESSAGE:
+            reason = 'fanclub_session_expired'
+        else:
+            status = re.fullmatch(r'Fanclub HTTP ([45][0-9]{2})', poll_error) if isinstance(poll_error, str) else None
+            reason = 'fanclub_poll_http_' + status[1] if status else 'fanclub_poll'
     elif paused:
         reason = 'paused'
     elif uncertain:
@@ -192,6 +196,7 @@ def control(uid, request, fd):
         return feature_control(request['enabled'])
     if op == 'set_session':
         secret('set_session', {'session': request.get('session')})
+        feed.schedule_immediate_poll()
         return {'ok': True}
     if op == 'list':
         with c.db() as db:

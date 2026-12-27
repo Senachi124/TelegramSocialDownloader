@@ -26,6 +26,7 @@ Use `push_socket.exchange(path, bot_uid, request, stream=None, timeout=15)` for 
 | `{"op":"limits"}` | Current `file_limit` in bytes |
 | `{"op":"allowed","user_id":101}` | Current recipient eligibility |
 | `{"op":"send","kind":"text","user_id":101,"text":"New article","html":false}` | Telegram message ID |
+| `{"op":"edit","kind":"text","user_id":101,"message_id":123,"text":"Updated","html":false}` | Edits an existing text message (`editMessageText`) and returns its Telegram message ID |
 | `{"op":"send","kind":"photo","user_id":101,"name":"cover.jpg"}` | Telegram message ID; also supports video, audio, animation and document |
 | `{"op":"health","status":"network"}` | Updates provider health. Failures appear in the admin Error log. |
 

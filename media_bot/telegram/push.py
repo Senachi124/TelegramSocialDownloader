@@ -118,13 +118,26 @@ def dispatch(entry, request, fd, send=None, slug=None):
         return {'ok': True}
     if not core.get_setting('enabled', False):
         return {'ok': False, 'code': 403}
-    if request.get('op') != 'send':
+    op = request.get('op')
+    if op not in ('send', 'edit'):
         return {'ok': False, 'code': 400}
     send = send or telegram
     kind = request.get('kind')
     data = {'chat_id': chat}
     try:
-        if kind == 'text' and fd is None:
+        if op == 'edit':
+            if kind != 'text' or fd is not None:
+                return {'ok': False, 'code': 400}
+            message_id = request.get('message_id')
+            text = request.get('text')
+            if (type(message_id) is not int or not 0 < message_id <= 2**31 - 1 or
+                    not isinstance(text, str) or not 1 <= len(text) <= 16384):
+                return {'ok': False, 'code': 400}
+            data.update(message_id=message_id, text=text, link_preview_options={'is_disabled': True})
+            if request.get('html') is True:
+                data['parse_mode'] = 'HTML'
+            reply = send('editMessageText', data)
+        elif kind == 'text' and fd is None:
             text = request.get('text')
             if not isinstance(text, str) or not 1 <= len(text) <= 16384:
                 return {'ok': False, 'code': 400}

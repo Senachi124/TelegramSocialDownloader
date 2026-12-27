@@ -84,6 +84,10 @@ def telegram(method, data, files=None):
         request = dict(op='send', kind='text', user_id=data['chat_id'], text=data['text'],
                        html=data.get('parse_mode') == 'HTML')
         result = _call(request, timeout=60)
+    elif method == 'editMessageText':
+        request = dict(op='edit', kind='text', user_id=data['chat_id'], message_id=int(data['message_id']),
+                       text=data['text'], html=data.get('parse_mode') == 'HTML')
+        result = _call(request, timeout=60)
     else:
         kind = method.removeprefix('send').lower()
         name, stream, _ = files[kind]

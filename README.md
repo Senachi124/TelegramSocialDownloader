@@ -10,8 +10,9 @@ Download media in Telegram and receive subscriptions from connected services. Th
 | Send a supported link, or several links together | Receive the media in the chat. The bot groups compatible photos and videos into albums and can deliver other files as documents. |
 | Use `/download` in a registered group | Download from the message or its quoted content. The worker checks the requesting member’s access. |
 | Change download preferences | Choose Instagram and TikTok content scope, Instagram Story scope, and supported video quality and HDR preferences for new requests. |
-| Request a translation | Translate text or supported images in a private chat or registered group when a translation API key is configured. |
-| Receive updates from a subscribed service | The provider selects recipients and submits updates for delivery through the bot. |
+| Request a translation | Translate text or supported images (including multi-image albums) in a private chat or registered group when a Gemini or OpenAI API key is configured. |
+| Ask a question with `/ask` | Run multi-turn Gemini Q&A (6-hour session TTL, Google Search grounding by default, and quoted or uploaded media up to 20 MB) in private chats or registered groups. |
+| Receive updates from a subscribed service | The provider selects recipients and submits updates (such as Takaneko Fanclub posts with clickable sender hashtags, optional translation, and media) for delivery through the bot. |
 | Read a status or failure message | See the result in Telegram, including the reason when a request cannot finish. |
 
 ## Bilibili videos
@@ -22,9 +23,9 @@ Use `/settings bilibili` to choose a resolution preference and HDR priority for 
 
 Telegram results and successful admin simulations distinguish anonymous access from verified sign-in and show the selected video dimensions and frame rate when available. Verified sign-in confirms a valid session. It does not establish premium membership or guarantee the highest quality. Retries keep completed files, separate tracks and partial downloads isolated by account and credential revision, and clean up `session-*` manifests on expiry.
 
-Page and API responses support gzip with an 8 MiB limit both before and after decompression. Media requests use yt-dlp’s native HTTP ranges of up to 4 MiB over pinned HTTPS streams (preserving stream ownership across HTTP/1.1 `keep-alive` edges), include `Origin: https://www.bilibili.com`, and never send login cookies. The only allowed host on `akamaized.net` is `upos-hz-mirrorakam.akamaized.net`. All ranges and both tracks share one quota reservation and a combined 2000 MB limit. Media downloads stop on unrecoverable HTTP 403, 412 or 429. An HTTP 412 or 429 starts a Bilibili cooldown.
+Page and API responses support gzip with an 8 MiB limit both before and after decompression. Single-video extraction prefers signed WBI API-direct endpoints (`/x/web-interface/wbi/view` and `/x/player/wbi/playurl`, with webpage fallback), auto-bootstrapping and caching 3-day official anonymous risk cookies and 30-minute WBI signing keys. Media requests use yt-dlp’s native HTTP ranges of up to 4 MiB over pinned HTTPS streams (preserving stream ownership across HTTP/1.1 `keep-alive` edges), include `Origin: https://www.bilibili.com`, and never send login cookies. The only allowed host on `akamaized.net` is `upos-hz-mirrorakam.akamaized.net`. All ranges and both tracks share one quota reservation and a combined 2000 MB limit. Media downloads stop on unrecoverable HTTP 403, 412 or 429. An HTTP 412 or 429 starts a Bilibili cooldown, which administrators can clear from **Accounts → Bilibili** (**Cancel cooldown** or saving fresh cookies).
 
-In **Accounts → Bilibili**, leave the pool empty for anonymous access. To sign in, paste a Bilibili Cookie header or upload a Netscape export from the provider. Only the login field `SESSDATA` is used. An export must cover the root path and subdomains of `.bilibili.com`, be marked secure and have a valid lifetime. The broker also accepts a private external `BILIBILI_COOKIES_FILE` during initial import. Keep credentials outside the repository and chat.
+In **Accounts → Bilibili**, leave the pool empty for anonymous access. To sign in, paste a Bilibili Cookie header, upload a Netscape `cookies.txt` or browser JSON cookie export (`[...]` or `{"cookies": [...]}`), or scan the built-in zero-JS SVG QR code with the Bilibili mobile app to add or refresh an account in place. Scoped `.bilibili.com` browser and risk cookies are retained alongside `SESSDATA`, and each card tracks cookie expiry and health (`Fresh`, `Aging`, `Expired`) with a 1-click **Verify sign-in** check against `/x/web-interface/nav`. The broker also accepts a private external `BILIBILI_COOKIES_FILE` during initial import. Keep credentials outside the repository and chat.
 
 Use **Simulate Telegram request** with a video URL to check the pool policy or one enabled account. The worker verifies sign-in with Bilibili before extraction. Disabled, missing or expired credentials on a configured or pinned account stop that download. Replace expired cookies in the account editor. Retry connection failures later. The worker never borrows another platform’s session or opens a browser.
 
@@ -32,13 +33,13 @@ Use **Simulate Telegram request** with a video URL to check the pool policy or o
 
 | Control | Actions |
 | --- | --- |
-| Features | Enable or pause Instagram, TikTok, X, Threads, YouTube and Bilibili downloads independently. Switch Telegram translation and OCR on or off, and control the installed Takaneko provider. |
+| Features | Enable or pause Instagram, TikTok, X, Threads, YouTube and Bilibili downloads independently. Switch `/ask`, Telegram translation and OCR on or off, and control the installed Takaneko provider. |
 | Users and groups | Review requests, approve or revoke users, set the access policy and manage registered groups. The configured owner has additional Telegram controls. |
-| Takaneko subscriptions | Save a Fanclub refresh token, test the connection and manage subscribed recipients. |
-| Error log | Read the latest 100 entries for failed, partial or paused downloads, Telegram push errors and provider health reports. Each entry shows its source, message and time when known. |
-| Accounts | Choose imported cookies or a dedicated noVNC browser for each Instagram and YouTube account. Manage sign-in, switch the primary account or rotation policy, and test downloads. |
-| API credentials | Set up the Telegram Local Bot API and add, rotate or disable translation API keys. |
-| Bot connection | Add or replace the bot token, check the connection, enable polling, set media limits and manage owner failure alerts. Each form saves its own settings. |
+| Takaneko subscriptions | Save a Fanclub refresh token (triggering an immediate recovery poll), test the connection and manage subscribed recipients. |
+| Error log | Read the latest 100 entries for failed, partial or paused downloads, Telegram push errors and provider health reports (including Takaneko session or agreement expiry). Each entry shows its source, message and time when known. |
+| Accounts | Choose imported cookies or a dedicated noVNC browser for each Instagram and YouTube account; manage Bilibili cookie imports, QR sign-in, health checks and cooldowns; switch the primary account or rotation policy; and simulate downloads. |
+| API credentials | Set up the Telegram Local Bot API, manage Gemini and OpenAI API keys, configure `/ask` model, reasoning level and Google Search grounding, and simulate `/translate` and `/ask`. |
+| Bot connection | View the running version, add or replace the bot token, check the connection, enable polling, set media limits and manage owner failure alerts (with structured request context, sanitized diagnostics and Takaneko session/agreement alerts). Each form saves its own settings. |
 
 Open **Features** in the web console and choose **Pause** or **Enable** beside the function you want to change. The setting takes effect without a restart and survives upgrades. An existing batch waits when it reaches a paused platform and resumes in order when you enable it again. Work already in progress can finish. If a new message includes links from a paused platform, the bot names the platform so the user can resend the other links. Account pools, API keys and subscriptions are managed separately.
 
@@ -110,7 +111,7 @@ For YouTube accounts using imported cookies, successful downloads and scheduled 
 
 ### Takaneko Fanclub
 
-Takaneko is optional. For a bot that only downloads media, you can skip the provider installation and Fanclub credentials. To send Fanclub updates, install the bundled provider, paste your Fanclub refresh token in **Takaneko subscriptions**, save it and choose **Test connection**. Subscribe approved Telegram users on the same page, then choose **Enable** beside **Takaneko Fanclub** in **Features**. The first successful poll records a baseline. Subsequent posts go to eligible subscribers. See the [Takaneko setup guide](docs/takaneko.md).
+Takaneko is optional. For a bot that only downloads media, you can skip the provider installation and Fanclub credentials. To send Fanclub updates, install the bundled provider, paste your Fanclub refresh token in **Takaneko subscriptions**, save it (which immediately schedules a recovery poll) and choose **Test connection**. Subscribe approved Telegram users on the same page, then choose **Enable** beside **Takaneko Fanclub** in **Features**. The first successful poll records a baseline. Subsequent posts go to eligible subscribers with a clickable Telegram sender hashtag (for example `#松本ももな`, sanitized and omitted when the sender is empty or `未提供`, and kept outside AI translation requests) prepended above the title/sender/date header, optional line-preserving Traditional Chinese translation, and attached media. When a refresh token expires (`fanclub_session_expired`) or FaveConnect's periodic 30-day `messageBox` agreement expires (`fanclub_agreement_required`, holding stripped HTTP 200 responses in `pending` instead of delivering empty stubs), the provider records the diagnostic in **Error log** and sends a deduplicated owner Telegram alert when failure alerts are enabled. See the [Takaneko setup guide](docs/takaneko.md).
 
 ### Source layout
 

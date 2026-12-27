@@ -31,7 +31,7 @@ Use `push_socket.exchange(path, bot_uid, request, stream=None, timeout=15)` for 
 
 Health values are `ok`, `account`, `storage`, `rate_limit`, `access`, `network`, `uncertain`, `format` and `paused`. The socket verifies peer credentials in both directions.
 
-Takaneko reports errors to **Error log**. Other providers can also notify the owner when failure alerts are enabled. Older versions queued push alerts without a provider name. On upgrade, pending alerts attributed solely to Takaneko are retired. If both Takaneko and other providers reported health, the upgrade retires ambiguous missing-receipt reminders and preserves the other pending alerts.
+Takaneko reports errors to **Error log** and, when owner failure alerts are enabled, sends deduplicated owner Telegram alerts on state transitions for actionable Fanclub session and content errors (`fanclub_session_expired`, `fanclub_unauthorized`, `fanclub_poll_http_401`, `fanclub_read_http_401`, `fanclub_agreement_required`, `fanclub_empty_content`). Other providers can also notify the owner when failure alerts are enabled. Older versions queued push alerts without a provider name. On upgrade, pending alerts attributed solely to Takaneko are retired. If both Takaneko and other providers reported health, the upgrade retires ambiguous missing-receipt reminders and preserves the other pending alerts.
 
 Checkpoint an attempted delivery in the producer before the send. A successful send returns `{"ok":true,"message_id":123}`. A confirmed rejection returns an HTTP-style 4xx `code` and may include `retry_after`. A timeout, malformed reply, or other failure after dispatch leaves delivery uncertain. Resolve it before retrying.
 

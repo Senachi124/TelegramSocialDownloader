@@ -28,8 +28,8 @@ Each installation can poll the Fanclub using its operator's account and push new
 ## Connect a Fanclub account
 
 1. Sign in to your [Fanclub account](https://takanekofc.com/). In your browser’s developer tools, open **Application → Local Storage**, select the Fanclub origin and copy the value of `refreshToken`.
-2. Open **Takaneko subscriptions** in the bot web console, paste the value into **Refresh token** and choose **Save refresh token**. The provider uses it to obtain an access token and saves a replacement refresh token when the Fanclub issues one.
-3. Choose **Test connection** to check the saved login immediately. The test requests the Fanclub notification count and works even when polling and delivery are paused.
+2. Open **Takaneko subscriptions** in the bot web console, paste the value into **Refresh token** and choose **Save refresh token**. The provider uses it to obtain an access token, saves a replacement refresh token when the Fanclub issues one, and immediately resets the next poll timer (`takaneko_next_poll`) and pending post `retry_at` timestamps so recovery polling runs without waiting for the 5-minute interval.
+3. Choose **Test connection** to check the saved login immediately. The test requests the Fanclub notification count (retrying once with a token refresh on HTTP 401 or 403 so expired sessions accurately report `unauthorized`) and works even when polling and delivery are paused.
 
 To switch Fanclub accounts, save the new account’s refresh token in the same field. To check the new login before polling, pause **Takaneko Fanclub** in **Features** first. Saving replaces the previous Fanclub credentials and preserves Telegram subscriptions, pending deliveries and the existing article inventory. When polling resumes, articles visible for the first time can be sent to existing subscribers, including older posts exclusive to the new account.
 
@@ -37,7 +37,11 @@ In **Users & groups**, approve each Telegram user who should receive updates. In
 
 Choose **Pause** in **Features** to suspend polling and delivery while keeping the Fanclub session, subscriptions and pending deliveries. Choose **Enable** to resume. To remove one recipient, choose **Unsubscribe** in **Takaneko subscriptions**. This cancels eligible outstanding deliveries and revokes the user's download links.
 
-The provider sends original text by default. To enable automatic Traditional Chinese translation (defaulting to Gemini `gemini-4-carbon` with `medium` reasoning, falling back to OpenAI when configured), supply `gemini_keys` and/or `openai_keys` in the provider credential object (or point `TAKANEKO_SHARED_TRANSLATION_SECRETS` at the root-owned bot `secrets.json` file). An example schema is shown below. Use your own session and keys. An import replaces the provider credentials, including the active Fanclub session and translation-key lists.
+### Post format and translation
+
+Each delivered post message starts with a clickable Telegram sender hashtag (for example `#松本ももな`) above the `標題：` / `發送者：` / `日期：` metadata header, followed by the original Japanese body, optional Traditional Chinese translation, and ordered media. The hashtag is derived from the resolved sender name (including any `TAKANEKO_SENDERS_FILE` mapping) with non-word characters stripped for valid Telegram hashtags, is omitted when the sender is empty or `未提供`, and is kept outside the AI translation payload so models cannot alter tags.
+
+The provider sends original text by default. To enable automatic Traditional Chinese translation (defaulting to Gemini `gemini-4-carbon` with `medium` reasoning, falling back to OpenAI when configured, and segmenting paragraphs line-by-line so `<p>`, `<br>`, `<hr>`, and blank lines are preserved), supply `gemini_keys` and/or `openai_keys` in the provider credential object (or point `TAKANEKO_SHARED_TRANSLATION_SECRETS` at the root-owned bot `secrets.json` file). An example schema is shown below. Use your own session and keys. An import replaces the provider credentials, including the active Fanclub session and translation-key lists.
 
 ```json
 {
@@ -60,6 +64,11 @@ sudo env TAKANEKO_SECRET_SOCKET=/run/telegram-social-takaneko-broker/broker.sock
 ### Read delivery errors
 
 Open **Error log** in the admin console to see the source and error message. A Fanclub login or polling error occurs while the provider is reading Fanclub. A missing Telegram receipt occurs later, during delivery to a subscriber. Telegram may already have accepted that send. The worker holds the affected delivery and continues with other eligible subscribers.
+
+When **Owner failure alerts** are enabled, the bot sends deduplicated owner Telegram alerts on state transitions for actionable Fanclub health errors:
+
+- **Expired refresh token (`fanclub_session_expired`, `fanclub_unauthorized`, `fanclub_poll_http_401`, `fanclub_read_http_401`)**: Raised when `/auth/refresh` fails with HTTP 400 and no usable access token remains (including when FaveConnect rejects an expired access token with HTTP 403 or 401) or when polling/content fetches receive HTTP 401. Paste a fresh `refreshToken` in **Takaneko subscriptions** to trigger immediate recovery polling.
+- **Expired 30-day `messageBox` agreement (`fanclub_agreement_required` / `fanclub_empty_content`)**: When FaveConnect's periodic 30-day agreement expires, `GET /auth/notifications/<id>` can return a stripped HTTP 200 response with no title, text or media. The provider verifies content before caching, probes `GET /auth/agreements`, holds affected posts in `pending` without delivering empty stubs, and recovers them automatically after you re-accept the agreement on `takanekofc.com/mypage`.
 
 Use **Takaneko subscriptions** to update the Fanclub session or manage recipients.
 

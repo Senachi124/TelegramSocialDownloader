@@ -6,10 +6,20 @@ def uses_yt_dlp(payload):
     return (payload.get('platform')=='tiktok' and payload.get('mode')=='post'
             and bool(re.fullmatch(r'/@[\w.-]+/video/\d+/?',urlsplit(payload['url']).path)))
 
+def _user_agent():
+    """Avoid gallery-dl's spoofed browser headers, which trigger TikTok SlardarWAF 403."""
+    try:
+        from requests.utils import default_user_agent
+        return default_user_agent()
+    except Exception:
+        return 'python-requests/2'
+
+
 def options(cookies):
     return {'cookies':cookies,'include':['stories'],'videos':True,
             'photos':True,'audio':False,'covers':False,'cookies-update':False,
-            'username':None,'password':None,'netrc':False}
+            'username':None,'password':None,'netrc':False,
+            'browser':False,'user-agent':_user_agent()}
 
 def install(result,preferences=None):
     """Only an explicit successful empty Story list proves no visible stories."""

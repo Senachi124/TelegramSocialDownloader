@@ -154,10 +154,15 @@ def main():
                 data.pop('_instagram_range', None)
             elif (cap:=media_preferences.quality(preferences)) and int(data.get('height') or 0)>cap:
                 media_preferences.record_notice(result,'來源沒有偏好的畫質，已改為下載最接近的可用畫質。')
+        if platform=='tiktok' and data.get('type')=='image' and isinstance(data.get('image'),dict):
+            url_list=(data['image'].get('imageURL') or {}).get('urlList')
+            fallbacks=[u for u in (url_list or ()) if isinstance(u,str) and u and u!=url]
+            if fallbacks:data['_fallback']=fallbacks
+            else:data.pop('_fallback',None)
         completed_transfer = None
         value=handle_url(self,url,data)
         path=Path(self.pathfmt.realpath)
-        if platform == 'instagram' and path.is_file() and not path.is_symlink():
+        if platform in ('instagram', 'tiktok') and path.is_file() and not path.is_symlink():
             path = _normalize_media_extension(path, root)
         if path.is_file() and not path.is_symlink() and path not in ordered:
             ordered.append(path)

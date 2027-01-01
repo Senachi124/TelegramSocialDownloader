@@ -35,6 +35,9 @@ class RoutingAndSelectionTests(unittest.TestCase):
         self.assertFalse(options['netrc'])
         self.assertIsNone(options['password'])
         self.assertEqual(options['cookies'], {'sessionid': 'fixture'})
+        self.assertFalse(options['browser'])
+        self.assertTrue(options['user-agent'].startswith('python-requests/'))
+        self.assertNotIn('Mozilla/', options['user-agent'])
 
     def test_instagram_keeps_media_downloader_and_disables_previews(self):
         options = instagram.options({'sessionid': 'fixture'})
@@ -478,6 +481,98 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(ranges, [])
         self.assertEqual((root / '123_00_.mp4').read_bytes(), body)
         self.assertEqual(marker.read_bytes(), before)
+
+    def test_tiktok_gallery_session_avoids_browser_headers(self):
+        from gallery_dl import config
+        from gallery_dl.extractor.tiktok import TiktokPostExtractor
+
+        config.clear()
+        config.set((), 'extractor', {'tiktok': tiktok.options({'sessionid': 'fixture'})})
+        try:
+            extractor = TiktokPostExtractor.from_url('https://www.tiktok.com/@example/photo/123456')
+            extractor.initialize()
+            headers = dict(extractor.session.headers)
+        finally:
+            config.clear()
+        self.assertTrue(headers['User-Agent'].startswith('python-requests/'))
+        self.assertNotIn('Sec-Fetch-Mode', headers)
+        self.assertNotIn('Sec-Fetch-Dest', headers)
+
+    def test_tiktok_photo_runner_adds_fallbacks_without_leakage_and_normalizes_extension(self):
+        import io
+        from gallery_dl import job as gjob
+        from media_bot.platforms.common import gallery_runner
+
+        root = self.root / 'tiktok-photo'
+        jpeg_bytes = b'\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00'
+        seen_fallbacks = []
+
+        class FakeDownloadJob:
+            def __init__(self, source):
+                self.source = source
+                self.pathfmt = NS(realpath='', temppath='')
+
+            def download(self, url):
+                return True
+
+            def handle_url(self, url, data):
+                seen_fallbacks.append((data['num'], list(data.get('_fallback') or [])))
+                out = root / f"{data['id']}_{data['num']:02}_{data['file_id']}.{data['extension']}"
+                out.write_bytes(jpeg_bytes)
+                self.pathfmt.realpath = str(out)
+                return None
+
+            def run(self):
+                shared = {
+                    'id': '7725667826907942151',
+                    'type': 'image',
+                    'imagePost': {'images': [{}, {}]},
+                }
+                shared.update({
+                    'num': 1,
+                    'file_id': 'img1',
+                    'extension': 'webp',
+                    'image': {'imageURL': {'urlList': [
+                        'https://p16-common-sign.tiktokcdn.com/img1.webp',
+                        'https://p19-common-sign.tiktokcdn.com/img1.webp',
+                    ]}},
+                })
+                self.handle_url('https://p16-common-sign.tiktokcdn.com/img1.webp', shared)
+                shared.update({
+                    'num': 2,
+                    'file_id': 'img2',
+                    'extension': 'jpg',
+                    'image': {'imageURL': {'urlList': [
+                        'https://p16-common-sign.tiktokcdn.com/img2.jpg',
+                    ]}},
+                })
+                self.handle_url('https://p16-common-sign.tiktokcdn.com/img2.jpg', shared)
+                return 0
+
+        payload = {
+            'platform': 'tiktok',
+            'mode': 'post',
+            'url': 'https://www.tiktok.com/@example/photo/7725667826907942151',
+            'root': str(root),
+            'cookies': {'sessionid': 'fixture'},
+            'preferences': {'content': 'post_all'},
+        }
+        with patch.object(gjob, 'DownloadJob', FakeDownloadJob), \
+                patch.object(gallery_runner.sys, 'stdin', io.StringIO(json.dumps(payload))):
+            gallery_runner.main()
+
+        result = json.loads((root / 'result.json').read_text())
+        self.assertEqual(result['code'], 0)
+        self.assertEqual(result['failure'], '')
+        self.assertEqual(seen_fallbacks, [
+            (1, ['https://p19-common-sign.tiktokcdn.com/img1.webp']),
+            (2, []),
+        ])
+        self.assertEqual(
+            [item['name'] for item in result['files']],
+            ['7725667826907942151_01_img1.jpg', '7725667826907942151_02_img2.jpg'],
+        )
+        self.assertFalse((root / '7725667826907942151_01_img1.webp').exists())
 
 
 if __name__ == '__main__':
